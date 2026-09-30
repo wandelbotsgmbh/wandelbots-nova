@@ -195,6 +195,9 @@ class TrajectoryExecutor:
                 start=cursor.forward,
                 pause=cursor.pause,
                 paused_on_io=lambda results: any(r.paused_on_io for r in results.values()),
+                resume_not_taken_up=lambda results: any(
+                    r.resume_not_taken_up for r in results.values()
+                ),
                 location=lambda: cursor.current_location,
                 wait_for_release=(
                     functools.partial(watcher.wait_until_released, pause_on_io) if resume else None
