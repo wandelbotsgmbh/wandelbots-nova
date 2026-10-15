@@ -20,6 +20,7 @@ Examples on how to use the wandelbots-nova library.
 14. [Pose transformations with `@` and `~`](pose_transformations.py)
 15. [Robot-robot interlock: two robots, one shared zone](interlock_two_robots.py)
 16. [Plan and execute trajectories with direction constraints on the TCP](direction_constrained.py)
+17. [Run a CommandRoutine from a dataset](command_routine.py)
 
 ## Usage
 
