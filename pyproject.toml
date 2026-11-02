@@ -243,3 +243,13 @@ build-backend = "hatchling.build"
 # LeRobot lifts it. Drop the override once it does.
 [tool.uv]
 override-dependencies = ["pillow>=13.0.0"]
+
+# Dev build of the API client with the command routine execution endpoints; only that package is
+# taken from this index. Remove once wandelbots-api-client 26.9.0 is on PyPI.
+[[tool.uv.index]]
+name = "wandelbots-dev"
+url = "https://code.wabo.run/api/v4/projects/889/packages/pypi/simple"
+explicit = true
+
+[tool.uv.sources]
+wandelbots-api-client = { index = "wandelbots-dev" }
