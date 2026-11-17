@@ -35,3 +35,19 @@ the BA teams owns the novaflow side. how much stuff do we need to do there? we c
 ---
 
 the BA teams owns the novaflow side. how much stuff do we need to do there? we can still create prs in novaflow if needed
+
+---
+
+the end picture would be that for every program in the sdk it shows one node per program. the app container is basically a service in novaflow
+
+one service - X programs
+
+ensure this is the end picture
+
+---
+
+the end picture would be that for every program in the sdk it shows one node per program. the app container is basically a service in novaflow
+
+one service - X programs
+
+ensure this is the end picture
