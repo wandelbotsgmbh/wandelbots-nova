@@ -15,7 +15,12 @@ from nova_rerun_bridge.robot_visualizer import RobotVisualizer
 from nova_rerun_bridge.urdf_visualizer import UrdfRobotVisualizer
 
 
-def log_joint_positions_once(motion_group_id: str, robot: DHRobot, joint_position: list[float]):
+def log_joint_positions_once(
+    motion_group_id: str,
+    robot: DHRobot,
+    joint_position: list[float],
+    recording: rr.RecordingStream | None = None,
+):
     """Compute and log joint positions for a robot."""
     joint_positions = robot.calculate_joint_positions(joint_position)
     line_segments = [
@@ -24,7 +29,9 @@ def log_joint_positions_once(motion_group_id: str, robot: DHRobot, joint_positio
     segment_colors = [colors.colors[i % len(colors.colors)] for i in range(len(line_segments))]
 
     rr.log(
-        f"{motion_group_id}/dh_parameters", rr.LineStrips3D(line_segments, colors=segment_colors)
+        f"{motion_group_id}/dh_parameters",
+        rr.LineStrips3D(line_segments, colors=segment_colors),
+        recording=recording,
     )
 
 
@@ -48,7 +55,9 @@ class MotionGroupProcessor:
 
         return False
 
-    def log_tcp_orientation(self, motion_group_id: str, tcp_pose: Pose):
+    def log_tcp_orientation(
+        self, motion_group_id: str, tcp_pose: Pose, recording: rr.RecordingStream | None = None
+    ):
         """Log TCP orientation and position."""
         rotation_vector = tcp_pose.orientation.to_tuple()
         rotation = R.from_rotvec(rotation_vector)
@@ -62,6 +71,7 @@ class MotionGroupProcessor:
                 rotation=rr.RotationAxisAngle(axis=axis_angle, angle=angle),
             ),
             static=True,
+            recording=recording,
         )
 
 
@@ -73,6 +83,7 @@ async def stream_motion_group(
     target_frequency: float | None = 1.0 / 0.033,
     show_collision: bool | None = False,
     tool_assets: dict[str, str] | None = None,
+    recording: rr.RecordingStream | None = None,
 ) -> None:
     """Stream individual motion group state to Rerun.
 
@@ -82,6 +93,7 @@ async def stream_motion_group(
         motion_group: Motion group to stream
         tcp_name: Optional TCP name
         target_frequency: Target frequency in Hz for downsampling. Default is ~30.3 Hz (33ms interval).
+        recording: Recording stream to log to; the global one by default.
     """
     processor = MotionGroupProcessor()
 
@@ -106,9 +118,11 @@ async def stream_motion_group(
             mounting=mounting,
             kinematic_chain_offset=motion_group_description.kinematic_chain_offset,
         )
-        rr.reset_time()
-        rr.set_time(TIME_REALTIME_NAME, timestamp=time.time())
-        urdf = await UrdfRobotVisualizer.for_motion_group(motion_group, tool_assets=tool_assets)
+        rr.reset_time(recording=recording)
+        rr.set_time(TIME_REALTIME_NAME, timestamp=time.time(), recording=recording)
+        urdf = await UrdfRobotVisualizer.for_motion_group(
+            motion_group, recording=recording, tool_assets=tool_assets
+        )
         visualizer = RobotVisualizer(
             urdf=urdf,
             robot=robot,
@@ -119,6 +133,7 @@ async def stream_motion_group(
             base_entity_path=motion_group.id,
             albedo_factor=[0, 255, 100],
             show_collision=show_collision,
+            recording=recording,
         )
 
         logger.info(f"Started streaming motion group {motion_group.id}")
@@ -127,17 +142,20 @@ async def stream_motion_group(
             current_joint_position = state.joint_position
             tcp_pose = Pose(state.tcp_pose)
             if processor.tcp_pose_changed(motion_group_id=motion_group.id, tcp_pose=tcp_pose):
-                rr.reset_time()
-                rr.set_time(TIME_REALTIME_NAME, timestamp=time.time())
+                rr.reset_time(recording=recording)
+                rr.set_time(TIME_REALTIME_NAME, timestamp=time.time(), recording=recording)
                 log_joint_positions_once(
                     motion_group_id=motion_group.id,
                     robot=robot,
                     joint_position=current_joint_position,
+                    recording=recording,
                 )
                 visualizer.log_robot_geometry(
                     joint_position={motion_group.id: current_joint_position}
                 )
-                processor.log_tcp_orientation(motion_group_id=motion_group.id, tcp_pose=tcp_pose)
+                processor.log_tcp_orientation(
+                    motion_group_id=motion_group.id, tcp_pose=tcp_pose, recording=recording
+                )
 
         await asyncio.sleep(0.01)  # Prevents CPU overuse
     except asyncio.CancelledError:
