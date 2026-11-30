@@ -1,0 +1,30 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "39fdcbe6f6b1",
+  "strategy": "manual-commit",
+  "branch": "feat/robust-standstill",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "nova/actions/container.py",
+    "nova/cell/motion_group.py",
+    "nova/cell/movement_controller/move_forward.py",
+    "nova/cell/movement_controller/trajectory_cursor.py",
+    "nova/cell/trajectory_executor.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/39/fdcbe6f6b1/0/metadata.json",
+      "transcript": "/39/fdcbe6f6b1/0/full.jsonl",
+      "compact_transcript": "/39/fdcbe6f6b1/0/transcript.jsonl",
+      "content_hash": "/39/fdcbe6f6b1/0/content_hash.txt",
+      "prompt": "/39/fdcbe6f6b1/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
