@@ -117,7 +117,9 @@ async def _final(nova: Nova, run: api.models.CommandRoutineRun, seen: list | Non
             if seen is not None:
                 seen.append(run.current_command_index)
             await asyncio.sleep(0.1)
-            run = await routines.get_command_routine_run(cell=nova.cell().cell_id, run=run.run)
+            run = await routines.get_command_routine_run(
+                cell=nova.cell().cell_id, controller=run.controller, run=run.run
+            )
     return run
 
 
@@ -134,7 +136,7 @@ async def _watch_runs(nova: Nova):
         updates.append(api.models.CommandRoutineRun.model_validate_json(message.data))
 
     subscription = await nova.nats.subscribe(
-        f"nova.v2.cells.{nova.cell().cell_id}.command-routines.runs.*", cb=collect
+        f"nova.v2.cells.{nova.cell().cell_id}.controllers.*.command-routines.runs.*", cb=collect
     )
     try:
         yield updates
@@ -162,7 +164,9 @@ async def _on_command(nova: Nova, run: api.models.CommandRoutineRun, index: int)
     async with asyncio.timeout(30):
         while run.current_command_index != index:
             await asyncio.sleep(0.05)
-            run = await routines.get_command_routine_run(cell=nova.cell().cell_id, run=run.run)
+            run = await routines.get_command_routine_run(
+                cell=nova.cell().cell_id, controller=run.controller, run=run.run
+            )
     return run
 
 
@@ -178,7 +182,9 @@ async def _stop_active_runs(nova: Nova):
     cell = nova.cell().cell_id
     for run in (await routines.list_command_routine_runs(cell=cell)).runs:
         if run.state not in _FINAL:
-            await routines.stop_command_routine_run(cell=cell, run=run.run)
+            await routines.stop_command_routine_run(
+                cell=cell, controller=run.controller, run=run.run
+            )
 
 
 @pytest.fixture
