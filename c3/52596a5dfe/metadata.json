@@ -1,0 +1,47 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "c352596a5dfe",
+  "strategy": "manual-commit",
+  "branch": "feat/pause-on-io",
+  "checkpoints_count": 7,
+  "files_touched": [
+    "tests/cell/test_move_forward_adapter.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/c3/52596a5dfe/0/metadata.json",
+      "transcript": "/c3/52596a5dfe/0/full.jsonl",
+      "compact_transcript": "/c3/52596a5dfe/0/transcript.jsonl",
+      "content_hash": "/c3/52596a5dfe/0/content_hash.txt",
+      "prompt": "/c3/52596a5dfe/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 96,
+    "cache_creation_tokens": 37019,
+    "cache_read_tokens": 7266062,
+    "output_tokens": 17951,
+    "api_call_count": 42,
+    "subagent_tokens": {
+      "input_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 0,
+      "api_call_count": 0
+    }
+  },
+  "redaction": {
+    "replacements": 50,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 30,
+      "credentialed_uri": 0,
+      "entropy": 18,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
