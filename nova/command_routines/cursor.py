@@ -71,6 +71,10 @@ class ArrivalNotSeen(ErrorDuringMovement):
     """The controller's state did not show the robot at its target within the motion's deadline."""
 
 
+class PauseFailed(ErrorDuringMovement):
+    """The robot did not stop for a ``pause_on_io`` in time. The session is over."""
+
+
 class CommandFailed(Exception):
     """A command at a stop failed. The session goes on: the next ``forward`` runs it again.
 
@@ -289,6 +293,7 @@ class CommandRoutineCursor:
             CommandFailed: A command at a stop failed. The robot stands there.
             MotionInterrupted: The robot stopped before its target without a pause.
             ArrivalNotSeen: The robot was not seen at its target within the motion's deadline.
+            PauseFailed: The robot did not stop for a ``pause_on_io``. The session is over.
             ErrorDuringMovement: The controller reported an error, or the session is closed.
         """
         target = self.end_location if to is None else to
@@ -448,6 +453,17 @@ class CommandRoutineCursor:
                         return moving.result()
                     self._holding = True
                     self._pause_motion()
+                    await asyncio.wait({moving}, timeout=STOP_STANDSTILL_TIMEOUT)
+                    if not moving.done():
+                        # A robot that does not stop must not wait for the signal: ending the
+                        # session closes the connection, which stops it.
+                        self._fail(
+                            PauseFailed(
+                                f"The robot did not stop for a pause_on_io within "
+                                f"{STOP_STANDSTILL_TIMEOUT:.0f} s (last seen at "
+                                f"{self._location:.3f})"
+                            )
+                        )
                     if await moving:
                         return True  # it arrived while the pause was on its way
                     held = watching.result()

@@ -18,6 +18,7 @@ from nova.command_routines.cursor import (
     CommandStarted,
     HeldOnIO,
     MotionInterrupted,
+    PauseFailed,
     ReleasedFromIO,
     TravelOutcome,
     attach_command_routine,
@@ -1008,3 +1009,22 @@ async def test_a_condition_that_cannot_be_watched_pauses_the_robot_and_fails_its
             await result_of(travel)
         assert failure.value.index == 3
         assert session.cursor.location == 0.9
+
+
+async def test_a_robot_that_does_not_stop_for_a_pause_on_io_ends_the_session(monkeypatch):
+    monkeypatch.setattr(cursor_module, "STOP_STANDSTILL_TIMEOUT", 0.05)
+    async with Session(planned(pauses_on_io=[pause_on_io(3, 0.5)])) as session:
+        session.io.set_input("GUARD", False)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.7))
+        await result_of(session.cursor.reached(0.7))
+
+        session.io.set_input("GUARD", True)
+        await session.controller.received(api.models.PauseMovementRequest)
+
+        with pytest.raises(PauseFailed):
+            await result_of(travel)
+        await result_of(session.controller.closed.wait())
+        with pytest.raises(PauseFailed):
+            await session.cursor.forward()
