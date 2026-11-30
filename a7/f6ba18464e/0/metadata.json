@@ -1,0 +1,109 @@
+{
+  "cli_version": "0.9.0",
+  "checkpoint_id": "a7f6ba18464e",
+  "session_id": "e473cd03-221d-4e7d-85d9-82da4b4a63b8",
+  "strategy": "manual-commit",
+  "created_at": "2026-11-30T09:18:22.460705Z",
+  "branch": "feat/command-routine-execution",
+  "checkpoints_count": 2,
+  "save_step_count": 2,
+  "files_touched": [
+    "docs/command_routines.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "1435c129fa50",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 176,
+    "cache_creation_tokens": 378142,
+    "cache_read_tokens": 8155712,
+    "output_tokens": 31349,
+    "api_call_count": 88
+  },
+  "session_metrics": {
+    "turn_count": 2
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-11-30T09:18:22.336917Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 3,
+    "human_modified": 4,
+    "human_removed": 0,
+    "total_committed": 3,
+    "total_lines_changed": 7,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 2412,
+      "user_lines_removed": 68,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        ".claude/settings.local.json": 29,
+        ".specs/command-routine/execution/issues/01-tracer-run-code-built-motion-routine.md": 19,
+        ".specs/command-routine/execution/issues/03-set-io-in-routines.md": 15,
+        ".specs/command-routine/execution/issues/04-real-controller-validation-and-docs.md": 16,
+        ".specs/command-routine/execution/issues/05-run-routines-through-nova-execution-api.md": 21,
+        ".specs/command-routine/execution/spec.md": 6,
+        ".specs/command-routine/pose-resolution/issues/02-run-routines-from-dataset.md": 16,
+        ".specs/command-routine/pose-resolution/spec.md": 70,
+        "AGENTS.md": 22,
+        "docs/command_routines.md": 4,
+        "examples/09_trajectory_cursor.py": 194,
+        "examples/abb-irb-1300-demo.json": 681,
+        "examples/command_routine_collision_free.py": 201,
+        "examples/command_routine_plan.py": 218,
+        "examples/start_here.py": 5,
+        "examples/start_here_cr.py": 112,
+        "nova-26.8-regressions.md": 48,
+        "nova/command_routines/command_routines.py": 15,
+        "pyproject.toml": 1,
+        "scripts/repro_stale_abort_execution.sh": 47,
+        "scripts/repro_stale_trajectory_frames.py": 210,
+        "scripts/repro_stale_watch_state.sh": 22,
+        "scripts/repro_virtual_tcp_motion_group.sh": 102,
+        "scripts/repro_welding_tcp_restart.py": 114,
+        "tests/command_routines/test_routine_execution.py": 18,
+        "tests/nova/cell/motion_group/test_execute_routine.py": 10,
+        "trajectory_cursor_overview.md": 192,
+        "uv.lock": 4
+      },
+      "user_removed_per_file": {
+        ".specs/command-routine/execution/spec.md": 6,
+        ".vscode/settings.json": 2,
+        "docs/command_routines.md": 3,
+        "examples/start_here.py": 4,
+        "nova/command_routines/command_routines.py": 19,
+        "pyproject.toml": 11,
+        "tests/command_routines/test_routine_execution.py": 15,
+        "tests/nova/cell/motion_group/test_execute_routine.py": 4,
+        "uv.lock": 4
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 29,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2383,
+      "agent_lines_removed": 68,
+      "user_added_per_file": {
+        ".claude/settings.local.json": 29
+      }
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 29,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2325,
+      "agent_lines_removed": 6,
+      "user_added_per_file": {
+        ".claude/settings.local.json": 29
+      }
+    }
+  ]
+}
