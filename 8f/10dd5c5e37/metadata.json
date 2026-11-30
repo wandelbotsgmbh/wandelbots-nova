@@ -1,0 +1,39 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "8f10dd5c5e37",
+  "strategy": "manual-commit",
+  "branch": "feat/pause-on-io",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "nova/cell/motion_group.py",
+    "nova/cell/multi_motion_group.py",
+    "nova/cell/robot_cell.py",
+    "nova/cell/simulation.py",
+    "nova/cell/trajectory_executor.py",
+    "tests/cell/test_multi_motion_group.py",
+    "uv.lock"
+  ],
+  "sessions": [
+    {
+      "metadata": "/8f/10dd5c5e37/0/metadata.json",
+      "transcript": "/8f/10dd5c5e37/0/full.jsonl",
+      "compact_transcript": "/8f/10dd5c5e37/0/transcript.jsonl",
+      "content_hash": "/8f/10dd5c5e37/0/content_hash.txt",
+      "prompt": "/8f/10dd5c5e37/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 68,
+    "cache_creation_tokens": 90686,
+    "cache_read_tokens": 2630406,
+    "output_tokens": 15143,
+    "api_call_count": 28,
+    "subagent_tokens": {
+      "input_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 0,
+      "api_call_count": 0
+    }
+  }
+}
