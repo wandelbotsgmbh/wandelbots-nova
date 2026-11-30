@@ -30,6 +30,16 @@ class PlannedCommand(pydantic.BaseModel, frozen=True):
     command: StopCommand
 
 
+class PlannedPauseOnIO(pydantic.BaseModel, frozen=True):
+    """A ``pause_on_io``: from ``location`` to the end of the routine, the robot stands while
+    the command's condition is true."""
+
+    index: int
+    """Its index in the routine's ``commands``."""
+    location: float
+    command: api.models.PauseOnIOCommand
+
+
 class Stop(pydantic.BaseModel, frozen=True):
     """A place where the robot stands while the cursor runs commands in the routine's order."""
 
@@ -55,3 +65,4 @@ class PlannedCommandRoutine(pydantic.BaseModel, frozen=True):
     passing: list[PlannedCommand]
     """The commands the robot passes without stopping, in the order of their locations: an
     output of ``set_outputs`` or a marker. The cursor reports each as the robot passes it."""
+    pauses_on_io: list[PlannedPauseOnIO] = []

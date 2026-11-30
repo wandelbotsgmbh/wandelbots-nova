@@ -16,11 +16,19 @@ from nova.command_routines.cursor import (
     CommandPassed,
     CommandRoutineCursor,
     CommandStarted,
+    HeldOnIO,
     MotionInterrupted,
+    ReleasedFromIO,
     TravelOutcome,
     attach_command_routine,
 )
-from nova.command_routines.planned import Leg, PlannedCommand, PlannedCommandRoutine, Stop
+from nova.command_routines.planned import (
+    Leg,
+    PlannedCommand,
+    PlannedCommandRoutine,
+    PlannedPauseOnIO,
+    Stop,
+)
 from nova.exceptions import ErrorDuringMovement, InitMovementFailed
 
 TRAJECTORY = "traj-1"
@@ -63,17 +71,32 @@ def wait_for_io(timeout_ms: int | None = None) -> api.models.WaitForIOCommand:
     return api.models.WaitForIOCommand(condition=comparison, timeout_ms=timeout_ms)
 
 
+def pause_on_io(index: int, location: float, io: str = "GUARD") -> PlannedPauseOnIO:
+    """A pause while the input ``io`` is set, applying from ``location``."""
+    comparison = api.models.IOConditionExpression(
+        type="condition",
+        io_origin=api.models.IOOrigin.CONTROLLER,
+        io=api.models.IOBooleanValue(io=io, value=True),
+        comparator=api.models.Comparator.COMPARATOR_EQUALS,
+    )
+    return PlannedPauseOnIO(
+        index=index, location=location, command=api.models.PauseOnIOCommand(condition=comparison)
+    )
+
+
 def planned(
     stops: list[Stop] | None = None,
     outputs: list[api.models.SetIO] | None = None,
     passing: list[PlannedCommand] | None = None,
     joints: list[list[float]] | None = None,
+    pauses_on_io: list[PlannedPauseOnIO] | None = None,
 ) -> PlannedCommandRoutine:
     return PlannedCommandRoutine(
         legs=[Leg(joint_trajectory=trajectory(joints), tcp="Flange")],
         stops=stops or [],
         set_outputs=outputs or [],
         passing=passing or [],
+        pauses_on_io=pauses_on_io or [],
     )
 
 
@@ -181,19 +204,54 @@ class FakeController:
 
 
 class FakeIO:
+    """Outputs are recorded. An input the test has set is evaluated; a wait on any other input
+    ends when the test sets ``released``."""
+
     def __init__(self) -> None:
         self.done: list[str] = []
         self.released = asyncio.Event()
         self.fail_wait: Exception | None = None
+        self.inputs: dict[str, bool] = {}
+        self.fail_input: Exception | None = None
+        self._changed = asyncio.Event()
+
+    def set_input(self, io: str, value: bool) -> None:
+        self.inputs[io] = value
+        self._changed.set()
+        self._changed = asyncio.Event()
+
+    def fail_inputs(self, error: Exception) -> None:
+        self.fail_input = error
+        self._changed.set()
+        self._changed = asyncio.Event()
 
     async def write(self, command: api.models.SetIOCommand) -> None:
         self.done.append(f"write {command.io_value.io}")
 
+    async def holds(self, condition: api.models.IOExpression) -> bool:
+        if self.fail_input is not None:
+            raise self.fail_input
+        if isinstance(condition, api.models.IONotExpression):
+            return not await self.holds(condition.operand)
+        assert isinstance(condition, api.models.IOConditionExpression)
+        return self.inputs[condition.io.io] == condition.io.value
+
     async def wait_until(self, condition: api.models.IOExpression, timeout: float | None) -> None:
-        self.done.append("wait")
-        if self.fail_wait is not None:
-            raise self.fail_wait
-        await self.released.wait()
+        if _input_of(condition) not in self.inputs:
+            self.done.append("wait")
+            if self.fail_wait is not None:
+                raise self.fail_wait
+            await self.released.wait()
+            return
+        while not await self.holds(condition):
+            await self._changed.wait()
+
+
+def _input_of(condition: api.models.IOExpression) -> str:
+    if isinstance(condition, api.models.IONotExpression):
+        return _input_of(condition.operand)
+    assert isinstance(condition, api.models.IOConditionExpression)
+    return condition.io.io
 
 
 class Session:
@@ -838,3 +896,115 @@ async def test_a_speed_outside_one_to_a_hundred_percent_is_refused(percent):
         with pytest.raises(ValueError):
             session.cursor.set_speed(percent)
         assert session.cursor.speed is None
+
+
+# -- Pause on IO ---------------------------------------------------------------------------------
+
+
+async def test_a_condition_that_becomes_true_holds_the_robot_until_it_clears():
+    async with Session(planned(pauses_on_io=[pause_on_io(3, 0.5)])) as session:
+        session.io.set_input("GUARD", False)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.7))
+        await result_of(session.cursor.reached(0.7))
+
+        session.io.set_input("GUARD", True)
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(paused(0.9))
+        assert await result_of(session.cursor.events.get()) == HeldOnIO(3, 0.9)
+        assert not travel.done()
+
+        session.io.set_input("GUARD", False)
+        await session.moving_to(2.0, starts=2)
+        assert await result_of(session.cursor.events.get()) == ReleasedFromIO(3, 0.9)
+        session.controller.feed(running(1.5), ended(2.0))
+
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_condition_does_not_apply_before_the_robot_reached_its_location():
+    async with Session(planned(pauses_on_io=[pause_on_io(3, 1.5)])) as session:
+        session.io.set_input("GUARD", True)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.0))
+        await result_of(session.cursor.reached(1.0))
+        await asyncio.sleep(0.05)
+        assert not session.controller.of(api.models.PauseMovementRequest)
+
+        session.controller.feed(running(1.6))
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(paused(1.7))
+        assert await result_of(session.cursor.events.get()) == HeldOnIO(3, 1.7)
+
+        session.io.set_input("GUARD", False)
+        await session.moving_to(2.0, starts=2)
+        session.controller.feed(running(1.9), ended(2.0))
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_condition_that_is_true_where_the_robot_stands_keeps_it_standing():
+    async with Session(planned(pauses_on_io=[pause_on_io(0, 0.0)])) as session:
+        session.io.set_input("GUARD", True)
+        travel = asyncio.create_task(session.cursor.forward())
+
+        assert await result_of(session.cursor.events.get()) == HeldOnIO(0, 0.0)
+        assert not session.controller.starts
+
+        session.io.set_input("GUARD", False)
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.0), ended(2.0))
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_robot_that_arrives_while_the_pause_is_on_its_way_is_not_held():
+    async with Session(planned(pauses_on_io=[pause_on_io(3, 0.5)])) as session:
+        session.io.set_input("GUARD", False)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.9))
+        await result_of(session.cursor.reached(1.9))
+
+        session.io.set_input("GUARD", True)
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(ended(2.0))
+
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+        assert session.cursor.events.empty()
+
+
+async def test_a_pause_while_the_robot_is_held_ends_the_travel_and_the_next_forward_holds_again():
+    async with Session(planned(pauses_on_io=[pause_on_io(0, 0.0)])) as session:
+        session.io.set_input("GUARD", True)
+        travel = asyncio.create_task(session.cursor.forward())
+        assert await result_of(session.cursor.events.get()) == HeldOnIO(0, 0.0)
+
+        await result_of(session.cursor.pause())
+
+        assert (await result_of(travel)).outcome is TravelOutcome.PAUSED
+        assert not session.controller.starts
+        again = asyncio.create_task(session.cursor.forward())
+        assert await result_of(session.cursor.events.get()) == HeldOnIO(0, 0.0)
+        session.io.set_input("GUARD", False)
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.0), ended(2.0))
+        assert (await result_of(again)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_condition_that_cannot_be_watched_pauses_the_robot_and_fails_its_command():
+    async with Session(planned(pauses_on_io=[pause_on_io(3, 0.5)])) as session:
+        session.io.set_input("GUARD", False)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.7))
+        await result_of(session.cursor.reached(0.7))
+
+        session.io.fail_inputs(RuntimeError("the input stream is gone"))
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(paused(0.9))
+
+        with pytest.raises(CommandFailed, match="input stream is gone") as failure:
+            await result_of(travel)
+        assert failure.value.index == 3
+        assert session.cursor.location == 0.9

@@ -7,7 +7,9 @@ robot's progress from the motion group's state stream, with the same state machi
 
 It moves the robot forward from stop to stop. At a stop the robot stands and the cursor runs
 that stop's commands in the routine's order. Every other output travels with a start, and the
-controller writes it as the robot passes.
+controller writes it as the robot passes. A ``pause_on_io`` holds the robot from its location
+on while its condition is true: the cursor watches the condition, pauses the robot on its path
+and starts it again.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import contextlib
 import logging
 import time
 from bisect import bisect_left
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Protocol
@@ -33,7 +35,7 @@ from nova.cell.movement_controller.trajectory_cursor import (
     init_movement_gen,
 )
 from nova.cell.movement_controller.trajectory_state_machine import TrajectoryExecutionMachine
-from nova.command_routines.planned import PlannedCommandRoutine, Stop
+from nova.command_routines.planned import PlannedCommandRoutine, PlannedPauseOnIO, Stop
 from nova.exceptions import ErrorDuringMovement, UnexpectedTrajectoryState
 from nova.types import ExecuteTrajectoryRequestStream, ExecuteTrajectoryResponseStream
 
@@ -82,7 +84,7 @@ class CommandFailed(Exception):
 
 
 class CommandRoutineIO(Protocol):
-    """The inputs and outputs a cursor reads and writes at a stop."""
+    """The inputs and outputs a cursor reads and writes."""
 
     async def write(self, command: api.models.SetIOCommand) -> None:
         """Write the output of ``command``."""
@@ -90,6 +92,10 @@ class CommandRoutineIO(Protocol):
 
     async def wait_until(self, condition: api.models.IOExpression, timeout: float | None) -> None:
         """Return once ``condition`` is true; raise when ``timeout`` [s] passes first."""
+        ...
+
+    async def holds(self, condition: api.models.IOExpression) -> bool:
+        """Whether ``condition`` is true now."""
         ...
 
 
@@ -124,7 +130,23 @@ class CommandPassed:
     location: float
 
 
-CommandRoutineEvent = CommandStarted | CommandPassed
+@dataclass(frozen=True)
+class HeldOnIO:
+    """The robot stands at ``location`` because the condition of a ``pause_on_io`` is true."""
+
+    index: int
+    location: float
+
+
+@dataclass(frozen=True)
+class ReleasedFromIO:
+    """The condition that held the robot is no longer true."""
+
+    index: int
+    location: float
+
+
+CommandRoutineEvent = CommandStarted | CommandPassed | HeldOnIO | ReleasedFromIO
 
 
 @dataclass
@@ -143,8 +165,9 @@ class CommandRoutineCursor:
     """One planned command routine on one motion group, driven forward from stop to stop.
 
     Nothing moves until :meth:`forward`. :meth:`pause` stops the robot on its path,
-    :meth:`stop` ends the session. ``events`` holds every :class:`CommandStarted` and
-    :class:`CommandPassed`, in order and without loss.
+    :meth:`stop` ends the session. ``events`` holds every :class:`CommandStarted`,
+    :class:`CommandPassed`, :class:`HeldOnIO` and :class:`ReleasedFromIO`, in order and without
+    loss.
     """
 
     def __init__(
@@ -207,6 +230,8 @@ class CommandRoutineCursor:
 
         self._travel: asyncio.Future[None] | None = None
         self._pausing = False
+        self._holding = False
+        """The cursor pauses the motion in progress for a ``pause_on_io``."""
         self._interrupted = asyncio.Event()
         self._start_sent = False
         self._speed: int | None = None
@@ -296,16 +321,20 @@ class CommandRoutineCursor:
             return
         self._pausing = True
         self._interrupted.set()
-        if self._operations.in_progress():
-            if self._start_sent:
-                self._machine.request_pause()
-                self._set_intent(Intent(operation_type=OperationType.PAUSE))
-            else:
-                # The start has not gone out: take it back, nothing has moved.
-                self._intent = None
-                self._intent_event.clear()
-                self._operations.complete(final_location=self._location)
+        self._pause_motion()
         await asyncio.shield(travel)
+
+    def _pause_motion(self) -> None:
+        if not self._operations.in_progress():
+            return
+        if self._start_sent:
+            self._machine.request_pause()
+            self._set_intent(Intent(operation_type=OperationType.PAUSE))
+        else:
+            # The start has not gone out: take it back, nothing has moved.
+            self._intent = None
+            self._intent_event.clear()
+            self._operations.complete(final_location=self._location)
 
     def set_speed(self, percent: int) -> None:
         """Move at ``percent`` of the planned speed from now on, also in a motion in progress.
@@ -403,7 +432,98 @@ class CommandRoutineCursor:
             await asyncio.gather(waiting, interrupted, return_exceptions=True)
 
     async def _move_to(self, target: float) -> bool:
-        """Move the robot to ``target``; ``False`` when a pause stopped it before."""
+        """Move the robot to ``target``; ``False`` when a pause stopped it before.
+
+        A ``pause_on_io`` applies once the robot has reached its location. While its condition
+        is true the robot stands: it is paused on its path, or not started.
+        """
+        while True:
+            held = await self._held_here()
+            if held is None:
+                moving = asyncio.ensure_future(self._move_once(target))
+                watching = asyncio.ensure_future(self._first_to_hold(target))
+                try:
+                    await asyncio.wait({moving, watching}, return_when=asyncio.FIRST_COMPLETED)
+                    if not watching.done():
+                        return moving.result()
+                    self._holding = True
+                    self._pause_motion()
+                    if await moving:
+                        return True  # it arrived while the pause was on its way
+                    held = watching.result()
+                finally:
+                    self._holding = False
+                    for task in (moving, watching):
+                        task.cancel()
+                    await asyncio.gather(moving, watching, return_exceptions=True)
+            if self._pausing or not await self._hold(held):
+                return False
+
+    async def _held_here(self) -> PlannedPauseOnIO | None:
+        """A ``pause_on_io`` that applies where the robot stands and whose condition is true."""
+        for pause in self._planned.pauses_on_io:
+            if pause.location <= self._location + AT_LOCATION:
+                if await self._watched(pause, self._io.holds(pause.command.condition)):
+                    return pause
+        return None
+
+    async def _first_to_hold(self, target: float) -> PlannedPauseOnIO:
+        """The first ``pause_on_io`` before ``target`` that applies and whose condition is true."""
+
+        async def applies_and_holds(pause: PlannedPauseOnIO) -> PlannedPauseOnIO:
+            await self.reached(pause.location)
+            await self._watched(pause, self._io.wait_until(pause.command.condition, None))
+            return pause
+
+        watching = [
+            asyncio.ensure_future(applies_and_holds(pause))
+            for pause in self._planned.pauses_on_io
+            if pause.location < target - AT_LOCATION
+        ]
+        if not watching:
+            await asyncio.Future()  # nothing can hold this motion
+        try:
+            done, _ = await asyncio.wait(watching, return_when=asyncio.FIRST_COMPLETED)
+            return next(iter(done)).result()
+        finally:
+            for task in watching:
+                task.cancel()
+            await asyncio.gather(*watching, return_exceptions=True)
+
+    async def _hold(self, pause: PlannedPauseOnIO) -> bool:
+        """Stand until the condition of ``pause`` is no longer true; ``False`` when paused first."""
+        self.events.put_nowait(HeldOnIO(pause.index, self._location))
+        released = asyncio.ensure_future(
+            self._watched(
+                pause,
+                self._io.wait_until(
+                    api.models.IONotExpression(type="not", operand=pause.command.condition), None
+                ),
+            )
+        )
+        interrupted = asyncio.ensure_future(self._interrupted.wait())
+        try:
+            await asyncio.wait({released, interrupted}, return_when=asyncio.FIRST_COMPLETED)
+            if not released.done():
+                return False
+            released.result()
+            self.events.put_nowait(ReleasedFromIO(pause.index, self._location))
+            return True
+        finally:
+            for task in (released, interrupted):
+                task.cancel()
+            await asyncio.gather(released, interrupted, return_exceptions=True)
+
+    async def _watched[T](self, pause: PlannedPauseOnIO, reading: Awaitable[T]) -> T:
+        try:
+            return await reading
+        except Exception as error:
+            raise CommandFailed(
+                pause.index, f"Command {pause.index} (pause_on_io): {error}"
+            ) from error
+
+    async def _move_once(self, target: float) -> bool:
+        """Start the robot towards ``target``; ``False`` when it was paused before it arrived."""
         self._raise_if_failed()
         start = self._location
         planned = self._planned_time(start, target)
@@ -465,7 +585,7 @@ class CommandRoutineCursor:
 
         if arrival.by_joints or self._location >= target - AT_LOCATION:
             return True
-        if self._pausing:
+        if self._pausing or self._holding:
             return False
         raise MotionInterrupted(f"The robot stopped at location {self._location:.3f}")
 
@@ -604,7 +724,7 @@ class CommandRoutineCursor:
                 or machine.is_pausing
             )
             if at_rest:
-                machine.expect_start(pause_requested=self._pausing)
+                machine.expect_start(pause_requested=self._pausing or self._holding)
             if machine.is_pending and self._operations.is_commanded():
                 machine.arm()
 
@@ -651,11 +771,12 @@ class CommandRoutineCursor:
             _distance(list(state.joint_position), arrival.target_joints) <= ARRIVAL_JOINT_TOLERANCE
         )
         has_run = arrival.running or arrival.leaves_target or self._clock() >= arrival.has_run_by
-        if at_target and (has_run or self._pausing):
+        paused = self._pausing or self._holding
+        if at_target and (has_run or paused):
             arrival.by_joints = True
             self._moved_to(arrival.target)
             self._operations.complete(final_location=self._location)
-        elif self._pausing:
+        elif paused:
             self._operations.complete(final_location=self._location)
         elif arrival.running:
             self._operations.complete(
