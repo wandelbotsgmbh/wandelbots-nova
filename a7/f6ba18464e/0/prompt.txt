@@ -504,3 +504,25 @@ This is the codebase you are working in for this session. File search, @-mention
 
 [CURRENT USER REQUEST -- respond to this]
 okay, commit and push these changes
+
+---
+
+[RUNTIME] KiroCrew dashboard
+This is the interface carrying the current user message and is authoritative for this turn, even if the session originated on another interface.
+
+[PROJECT] Active project directory: /Users/mkhe/NDX/wandelbots-nova
+This is the codebase you are working in for this session. File search, @-mentions, and code references are scoped to this directory. Prefer files and patterns from this project when answering questions.
+
+[CURRENT USER REQUEST -- respond to this]
+[Tool refusal -- automatic recovery]
+One or more tool calls in your previous turn were blocked by a Kiro Crew safety policy. This was NOT a user action -- do not treat it as a cancellation or interruption by the user. That turn already put text on screen for the user, so this note is for awareness: carry on from there rather than starting over.
+No part of a blocked call ran: if it chained several shell commands, none of them ran, the earlier ones included.
+
+Blocked:
+  - uv run ruff format docs/command_routines.md && git diff --stat && git add docs/command_routines.md && git commit -q -m "chore: format command routines docs
+
+Co-Authored-By: Claude <noreply@anthropic.com>" && git push origin feat/command-routine-execution 2>&1 | tail -1: blocked by rule git-publish-push-brace-expansion-refspec. Blocked by security policy: .*git\s+(-\S+\s+[^-]\S*\s+|-\S+\s+)*push\s+[^&|;\n]*\{[^{}]*(,|\.\.)[^{}]*\}
+Matched structurally on the command's argv, not by the pattern text above: shell substitution or expansion fuses text into the push target, so the destination branch cannot be determined before the push runs.
+Refusal diagnostic: rule=git-publish-target-unverifiable component=git-publish-floor span=0..269 shape=len=269,seen=269,upper=4,lower=192,digit=3,sep=3,space=35,symbol=32,other=0
+
+Do NOT repeat, restate or re-derive what you already sent -- the user has read it. If the task is NOT finished, continue from there: use an allowed alternative that does not reach the same effect (for a shell command, a read-only variant; for a publish, a branch and a pull request), and say what it changed. Only if the task IS finished and the block left nothing missing, open with a one-line recap of the outcome of the work (the one restatement allowed here: this reply becomes the last message the user sees), then one short line noting the block, and stop.
