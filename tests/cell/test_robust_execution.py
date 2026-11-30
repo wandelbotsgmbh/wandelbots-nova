@@ -560,6 +560,7 @@ async def test_no_start_is_sent_after_the_window_without_a_new_edge(caplog):
 
 @pytest.mark.asyncio
 async def test_a_condition_that_holds_again_is_an_ordinary_pause(caplog):
+    caplog.set_level("INFO", logger="nova")  # CI runs with LOG_LEVEL=WARNING
     states, signal, requests = _FedStates(), _Signal(), []
     run = asyncio.create_task(
         _collect(move_forward(_supervised_context(states, signal, _FAST)), requests)
