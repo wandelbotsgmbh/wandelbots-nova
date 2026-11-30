@@ -1,0 +1,770 @@
+"""The ``CommandRoutineCursor`` against a faked controller: the test feeds every state frame."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+
+import pytest
+
+from nova import api
+from nova.command_routines import cursor as cursor_module
+from nova.command_routines.cursor import (
+    ArrivalNotSeen,
+    CommandFailed,
+    CommandPassed,
+    CommandRoutineCursor,
+    CommandStarted,
+    MotionInterrupted,
+    TravelOutcome,
+    attach_command_routine,
+)
+from nova.command_routines.planned import Leg, PlannedCommand, PlannedCommandRoutine, Stop
+from nova.exceptions import ErrorDuringMovement, InitMovementFailed
+
+TRAJECTORY = "traj-1"
+START = [0.0] * 6
+MIDDLE = [0.5] * 6
+END = [1.0] * 6
+
+
+def trajectory(joints: list[list[float]] | None = None) -> api.models.JointTrajectory:
+    joints = joints or [START, MIDDLE, END]
+    return api.models.JointTrajectory(
+        joint_positions=joints,
+        times=[float(i) for i in range(len(joints))],
+        locations=[float(i) for i in range(len(joints))],
+    )
+
+
+def output(io: str, location: float) -> api.models.SetIO:
+    return api.models.SetIO(
+        io=api.models.IOBooleanValue(io=io, value=True),
+        location=location,
+        io_origin=api.models.IOOrigin.CONTROLLER,
+    )
+
+
+def set_io(io: str) -> api.models.SetIOCommand:
+    return api.models.SetIOCommand(
+        io_value=api.models.IOBooleanValue(io=io, value=True),
+        io_origin=api.models.IOOrigin.CONTROLLER,
+    )
+
+
+def wait_for_io(timeout_ms: int | None = None) -> api.models.WaitForIOCommand:
+    comparison = api.models.IOConditionExpression(
+        type="condition",
+        io_origin=api.models.IOOrigin.CONTROLLER,
+        io=api.models.IOBooleanValue(io="IN#1", value=True),
+        comparator=api.models.Comparator.COMPARATOR_EQUALS,
+    )
+    return api.models.WaitForIOCommand(condition=comparison, timeout_ms=timeout_ms)
+
+
+def planned(
+    stops: list[Stop] | None = None,
+    outputs: list[api.models.SetIO] | None = None,
+    passing: list[PlannedCommand] | None = None,
+    joints: list[list[float]] | None = None,
+) -> PlannedCommandRoutine:
+    return PlannedCommandRoutine(
+        legs=[Leg(joint_trajectory=trajectory(joints), tcp="Flange")],
+        stops=stops or [],
+        set_outputs=outputs or [],
+        passing=passing or [],
+    )
+
+
+def frame(
+    standstill: bool, execute: api.models.Execute | None = None, joints: list[float] | None = None
+) -> api.models.MotionGroupState:
+    return api.models.MotionGroupState(
+        timestamp=datetime.now(timezone.utc),
+        sequence_number=1,
+        motion_group="0@controller",
+        controller="controller",
+        joint_position=joints or START,
+        joint_limit_reached=api.models.MotionGroupStateJointLimitReached(limit_reached=[False] * 6),
+        standstill=standstill,
+        execute=execute,
+        description_revision=1,
+    )
+
+
+def _execute(state, location: float, trajectory_id: str = TRAJECTORY) -> api.models.Execute:
+    return api.models.Execute(
+        joint_position=START,
+        details=api.models.TrajectoryDetails(
+            trajectory=trajectory_id, location=location, state=state
+        ),
+    )
+
+
+def running(location: float, trajectory_id: str = TRAJECTORY) -> api.models.MotionGroupState:
+    return frame(
+        False, _execute(api.models.TrajectoryRunning(time_to_end=1000), location, trajectory_id)
+    )
+
+
+def ended(location: float) -> api.models.MotionGroupState:
+    return frame(True, _execute(api.models.TrajectoryEnded(), location))
+
+
+def paused(location: float) -> api.models.MotionGroupState:
+    return frame(True, _execute(api.models.TrajectoryPausedByUser(), location))
+
+
+def standing(joints: list[float]) -> api.models.MotionGroupState:
+    """A controller that drops the execution report when the robot stands."""
+    return frame(True, joints=joints)
+
+
+class FakeController:
+    """Acknowledges every request, records it, and reports only the frames the test feeds."""
+
+    def __init__(self, initialize: api.models.InitializeMovementResponse | None = None):
+        self.requests: list[object] = []
+        self.closed = asyncio.Event()
+        self._initialize = initialize or api.models.InitializeMovementResponse()
+        self._frames: asyncio.Queue[api.models.MotionGroupState] = asyncio.Queue()
+        self._responses: asyncio.Queue[object] = asyncio.Queue()
+        self._seen = asyncio.Condition()
+        self.feed(standing(START))
+
+    def feed(self, *frames: api.models.MotionGroupState) -> None:
+        for state in frames:
+            self._frames.put_nowait(state)
+
+    def report(self, response: object) -> None:
+        self._responses.put_nowait(response)
+
+    async def states(self) -> AsyncIterator[api.models.MotionGroupState]:
+        while True:
+            yield await self._frames.get()
+
+    async def responses(self) -> AsyncIterator[object]:
+        while True:
+            yield await self._responses.get()
+
+    async def serve(self, cursor: CommandRoutineCursor) -> None:
+        await self.serve_generator(cursor.cntrl)
+
+    async def serve_generator(self, client_request_generator) -> None:
+        try:
+            async for request in client_request_generator(self.responses()):
+                self.requests.append(request)
+                if isinstance(request, api.models.InitializeMovementRequest):
+                    self.report(self._initialize)
+                elif isinstance(request, api.models.StartMovementRequest):
+                    self.report(api.models.StartMovementResponse())
+                elif isinstance(request, api.models.PauseMovementRequest):
+                    self.report(api.models.PauseMovementResponse())
+                async with self._seen:
+                    self._seen.notify_all()
+        finally:
+            self.closed.set()
+
+    async def received(self, kind: type, count: int = 1) -> list:
+        """The requests of ``kind`` once there are ``count`` of them."""
+        async with asyncio.timeout(2), self._seen:
+            await self._seen.wait_for(lambda: len(self.of(kind)) >= count)
+        return self.of(kind)
+
+    def of(self, kind: type) -> list:
+        return [request for request in self.requests if isinstance(request, kind)]
+
+    @property
+    def starts(self) -> list[api.models.StartMovementRequest]:
+        return self.of(api.models.StartMovementRequest)
+
+
+class FakeIO:
+    def __init__(self) -> None:
+        self.done: list[str] = []
+        self.released = asyncio.Event()
+        self.fail_wait: Exception | None = None
+
+    async def write(self, command: api.models.SetIOCommand) -> None:
+        self.done.append(f"write {command.io_value.io}")
+
+    async def wait_until(self, condition: api.models.IOExpression, timeout: float | None) -> None:
+        self.done.append("wait")
+        if self.fail_wait is not None:
+            raise self.fail_wait
+        await self.released.wait()
+
+
+class Session:
+    def __init__(self, routine: PlannedCommandRoutine, controller: FakeController | None = None):
+        self.controller = controller or FakeController()
+        self.io = FakeIO()
+        self.cursor = CommandRoutineCursor(
+            routine,
+            trajectory_id=TRAJECTORY,
+            motion_group_state_stream=self.controller.states(),
+            io=self.io,
+        )
+        self.serving: asyncio.Task | None = None
+
+    async def __aenter__(self) -> Session:
+        self.serving = asyncio.create_task(self.controller.serve(self.cursor))
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        assert self.serving is not None
+        self.serving.cancel()
+        await asyncio.gather(self.serving, return_exceptions=True)
+
+    async def moving_to(self, target: float, starts: int = 1) -> api.models.StartMovementRequest:
+        """The start to ``target`` once the controller has it."""
+        start = (await self.controller.received(api.models.StartMovementRequest, starts))[-1]
+        assert start.target_location == target
+        assert start.direction == api.models.Direction.DIRECTION_FORWARD
+        return start
+
+
+# No test may hang on a completion that never comes.
+pytestmark = pytest.mark.timeout(10)
+
+
+async def result_of(awaitable):
+    async with asyncio.timeout(5):
+        return await awaitable
+
+
+# -- Initialize ----------------------------------------------------------------------------------
+
+
+async def test_initializes_the_trajectory_at_its_start_and_moves_nothing():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+
+        (request,) = session.controller.requests
+        assert isinstance(request, api.models.InitializeMovementRequest)
+        assert request.trajectory.id == TRAJECTORY
+        assert request.initial_location == 0.0
+        assert session.cursor.location == 0.0
+
+
+async def test_a_refused_initialization_is_raised_to_who_waits_for_it():
+    refusal = api.models.InitializeMovementResponse(message="Robot is not at the start")
+    async with Session(planned(), FakeController(initialize=refusal)) as session:
+        with pytest.raises(InitMovementFailed):
+            await result_of(session.cursor.initialized())
+
+
+async def test_a_routine_with_several_legs_is_refused():
+    leg = Leg(joint_trajectory=trajectory(), tcp="Flange")
+    routine = PlannedCommandRoutine(legs=[leg, leg], stops=[], set_outputs=[], passing=[])
+    with pytest.raises(NotImplementedError, match="one leg"):
+        CommandRoutineCursor(
+            routine,
+            trajectory_id=TRAJECTORY,
+            motion_group_state_stream=FakeController().states(),
+            io=FakeIO(),
+        )
+
+
+# -- Travel --------------------------------------------------------------------------------------
+
+
+async def test_forward_moves_to_the_end_with_one_start_that_carries_the_outputs():
+    outputs = [output("OUT#1", 0.5), output("OUT#2", 1.5)]
+    async with Session(planned(outputs=outputs)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        start = await session.moving_to(2.0)
+        session.controller.feed(running(0.4), running(1.7), ended(2.0))
+
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.ARRIVED
+        assert result.location == 2.0
+        assert start.set_outputs == outputs
+        assert len(session.controller.starts) == 1
+
+
+async def test_forward_to_a_location_stops_there():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward(to=1.5))
+        await session.moving_to(1.5)
+        session.controller.feed(running(0.4), paused(1.5))
+
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.ARRIVED
+        assert session.cursor.location == 1.5
+
+
+async def test_forward_outside_the_trajectory_or_behind_the_robot_is_refused():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        with pytest.raises(ValueError):
+            await session.cursor.forward(to=2.5)
+        with pytest.raises(ValueError):
+            await session.cursor.forward(to=-0.5)
+
+
+# -- Stops ---------------------------------------------------------------------------------------
+
+
+async def test_the_commands_of_the_start_run_before_anything_moves():
+    stops = [
+        Stop(
+            location=0.0, commands=[PlannedCommand(index=0, location=0.0, command=set_io("OUT#1"))]
+        )
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        assert session.io.done == ["write OUT#1"]
+        session.controller.feed(running(1.0), ended(2.0))
+        await result_of(travel)
+
+
+async def test_the_robot_stops_where_commands_run_and_goes_on_after_them():
+    stops = [
+        Stop(
+            location=1.0,
+            commands=[
+                PlannedCommand(index=1, location=1.0, command=set_io("OUT#1")),
+                PlannedCommand(index=2, location=1.0, command=wait_for_io()),
+                PlannedCommand(index=3, location=1.0, command=set_io("OUT#2")),
+            ],
+        )
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(1.0)
+        assert session.io.done == []
+
+        session.controller.feed(running(0.5), paused(1.0))
+        async with asyncio.timeout(2):
+            while session.io.done != ["write OUT#1", "wait"]:
+                await asyncio.sleep(0)
+        assert len(session.controller.starts) == 1
+
+        session.io.released.set()
+        await session.moving_to(2.0, starts=2)
+        assert session.io.done == ["write OUT#1", "wait", "write OUT#2"]
+        session.controller.feed(running(1.5), ended(2.0))
+
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_the_commands_at_the_end_run_before_the_travel_has_arrived():
+    stops = [
+        Stop(
+            location=2.0, commands=[PlannedCommand(index=2, location=2.0, command=set_io("OUT#9"))]
+        )
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.0), ended(2.0))
+
+        await result_of(travel)
+
+        assert session.io.done == ["write OUT#9"]
+
+
+async def test_a_start_carries_only_the_outputs_ahead_of_the_robot():
+    outputs = [output("OUT#1", 0.5), output("OUT#2", 1.5)]
+    stops = [
+        Stop(location=1.0, commands=[PlannedCommand(index=1, location=1.0, command=set_io("X"))])
+    ]
+    async with Session(planned(stops=stops, outputs=outputs)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        first = await session.moving_to(1.0)
+        session.controller.feed(running(0.6), paused(1.0))
+        second = await session.moving_to(2.0, starts=2)
+        session.controller.feed(running(1.6), ended(2.0))
+        await result_of(travel)
+
+        assert first.set_outputs == outputs
+        assert second.set_outputs == [outputs[1]]
+
+
+async def test_a_command_that_fails_is_raised_with_its_index_and_repeated_by_the_next_forward():
+    stops = [
+        Stop(
+            location=0.0,
+            commands=[
+                PlannedCommand(index=0, location=0.0, command=set_io("OUT#1")),
+                PlannedCommand(index=1, location=0.0, command=wait_for_io(timeout_ms=10)),
+            ],
+        )
+    ]
+    async with Session(planned(stops=stops)) as session:
+        session.io.fail_wait = TimeoutError("IN#1 did not become true")
+        with pytest.raises(CommandFailed, match="IN#1 did not become true") as failure:
+            await result_of(session.cursor.forward())
+        assert failure.value.index == 1
+        assert session.controller.starts == []
+
+        session.io.fail_wait = None
+        session.io.released.set()
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        assert session.io.done == ["write OUT#1", "wait", "wait"]
+        session.controller.feed(running(1.0), ended(2.0))
+        await result_of(travel)
+
+
+# -- Pause ---------------------------------------------------------------------------------------
+
+
+async def test_a_pause_stops_the_robot_on_its_path_and_the_next_forward_goes_on():
+    outputs = [output("OUT#1", 0.5), output("OUT#2", 1.5)]
+    async with Session(planned(outputs=outputs)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4), running(0.8))
+        async with asyncio.timeout(2):
+            await session.cursor.reached(0.8)
+
+        pausing = asyncio.create_task(session.cursor.pause())
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(paused(0.9))
+        await result_of(pausing)
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.PAUSED
+        assert result.location == 0.9
+
+        travel = asyncio.create_task(session.cursor.forward())
+        resumed = await session.moving_to(2.0, starts=2)
+        assert resumed.set_outputs == [outputs[1]]
+        session.controller.feed(running(1.2), ended(2.0))
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_pause_before_the_start_went_out_sends_nothing():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        travel = asyncio.create_task(session.cursor.forward())
+        await asyncio.sleep(0)  # the travel has asked for its start, the controller has not got it
+
+        await result_of(session.cursor.pause())
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.PAUSED
+        assert result.location == 0.0
+        assert session.controller.of(api.models.PauseMovementRequest) == []
+
+
+async def test_a_pause_while_nothing_travels_does_nothing():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+
+        await result_of(session.cursor.pause())
+
+        assert len(session.controller.requests) == 1  # the initialization
+
+
+async def test_a_pause_ends_a_wait_and_the_next_forward_repeats_only_the_wait():
+    stops = [
+        Stop(
+            location=0.0,
+            commands=[
+                PlannedCommand(index=0, location=0.0, command=set_io("OUT#1")),
+                PlannedCommand(index=1, location=0.0, command=wait_for_io()),
+            ],
+        )
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        async with asyncio.timeout(2):
+            while session.io.done != ["write OUT#1", "wait"]:
+                await asyncio.sleep(0)
+
+        await result_of(session.cursor.pause())
+        assert (await result_of(travel)).outcome is TravelOutcome.PAUSED
+
+        session.io.released.set()
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        assert session.io.done == ["write OUT#1", "wait", "wait"]
+        session.controller.feed(running(1.0), ended(2.0))
+        await result_of(travel)
+
+
+# -- Progress and events -------------------------------------------------------------------------
+
+
+async def test_progress_is_reported_as_the_robot_moves():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        session.controller.feed(running(0.7))
+        assert await result_of(session.cursor.progressed()) == 0.7
+        session.controller.feed(running(1.2), ended(2.0))
+        await result_of(travel)
+
+
+async def test_events_name_every_command_started_and_passed_once_and_in_order():
+    stops = [
+        Stop(location=0.0, commands=[PlannedCommand(index=0, location=0.0, command=set_io("A"))]),
+        Stop(location=2.0, commands=[PlannedCommand(index=5, location=2.0, command=set_io("B"))]),
+    ]
+    passing = [
+        PlannedCommand(index=2, location=0.5, command=set_io("C")),
+        PlannedCommand(index=3, location=0.6, command=api.models.MarkerCommand(name="M")),
+        PlannedCommand(index=4, location=1.5, command=set_io("D")),
+    ]
+    async with Session(planned(stops=stops, passing=passing)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        # One frame jumps over two commands; the robot then reports the same place twice.
+        session.controller.feed(running(0.3), running(0.9), running(0.9), running(1.7), ended(2.0))
+        await result_of(travel)
+
+        events = [session.cursor.events.get_nowait() for _ in range(session.cursor.events.qsize())]
+        assert events == [
+            CommandStarted(index=0, location=0.0),
+            CommandPassed(index=2, location=0.9),
+            CommandPassed(index=3, location=0.9),
+            CommandPassed(index=4, location=1.7),
+            CommandStarted(index=5, location=2.0),
+        ]
+
+
+# -- Errors --------------------------------------------------------------------------------------
+
+
+async def test_an_error_of_the_controller_fails_the_travel_and_the_session():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4))
+        async with asyncio.timeout(2):
+            await session.cursor.reached(0.4)
+
+        session.controller.report(api.models.MovementErrorResponse(message="Joint limit exceeded"))
+
+        with pytest.raises(ErrorDuringMovement, match="Joint limit exceeded"):
+            await result_of(travel)
+        with pytest.raises(ErrorDuringMovement, match="Joint limit exceeded"):
+            await result_of(session.cursor.forward())
+
+
+async def test_a_robot_that_stops_before_its_target_without_a_pause_interrupts_the_travel():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        session.controller.feed(running(0.4), paused(0.6))
+
+        with pytest.raises(MotionInterrupted, match="0.600"):
+            await result_of(travel)
+
+
+# -- Arrival, robustly ---------------------------------------------------------------------------
+
+
+async def test_reports_of_another_trajectory_are_ignored():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        session.controller.feed(running(1.9, "previous"), running(0.2))
+        assert await result_of(session.cursor.progressed()) == 0.2
+        session.controller.feed(ended(2.0))
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_robot_seen_running_that_stands_at_the_targets_joints_without_a_report_has_arrived():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        session.controller.feed(running(1.2), standing(END))
+
+        result = await result_of(travel)
+        assert result.outcome is TravelOutcome.ARRIVED
+        assert result.location == 2.0
+
+
+async def test_a_robot_never_reported_running_has_arrived_at_joints_it_could_not_stand_at_before():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        session.controller.feed(standing(START), standing(END))
+
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_round_trip_never_reported_running_has_arrived_once_its_planned_time_has_passed(
+    monkeypatch,
+):
+    monkeypatch.setattr(cursor_module, "MIN_RUN_MARGIN", 0.05)
+    round_trip = [START, MIDDLE, START]
+    async with Session(planned(joints=round_trip)) as session:
+        session.cursor._planned_time = lambda start, target: 0.05  # instead of the trajectory's 2 s
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        session.controller.feed(standing(START))
+        await asyncio.sleep(0.02)
+        assert not travel.done()  # it stands at the target's joints, but it may not have left yet
+
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_robot_seen_running_that_stands_elsewhere_without_a_report_interrupts_the_travel():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+
+        session.controller.feed(running(1.2), standing(MIDDLE))
+
+        with pytest.raises(MotionInterrupted):
+            await result_of(travel)
+
+
+async def test_an_arrival_that_is_not_seen_in_time_fails_the_travel(monkeypatch):
+    monkeypatch.setattr(cursor_module, "ARRIVAL_DEADLINE_FACTOR", 0.0)
+    monkeypatch.setattr(cursor_module, "ARRIVAL_DEADLINE_MARGIN", 0.05)
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4))
+
+        with pytest.raises(ArrivalNotSeen, match="2.000"):
+            await result_of(travel)
+
+
+# -- Stop ----------------------------------------------------------------------------------------
+
+
+async def test_a_stop_pauses_a_moving_robot_and_closes_only_once_it_stands():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4))
+        async with asyncio.timeout(2):
+            await session.cursor.reached(0.4)
+
+        stopping = asyncio.create_task(session.cursor.stop())
+        await session.controller.received(api.models.PauseMovementRequest)
+        assert not session.controller.closed.is_set()
+
+        session.controller.feed(paused(0.5))
+        await result_of(stopping)
+        await result_of(session.controller.closed.wait())
+
+        assert (await result_of(travel)).outcome is TravelOutcome.PAUSED
+
+
+async def test_a_stop_of_a_standing_robot_closes_without_a_pause():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+
+        await result_of(session.cursor.stop())
+        await result_of(session.controller.closed.wait())
+
+        assert session.controller.of(api.models.PauseMovementRequest) == []
+
+
+async def test_a_stop_closes_also_when_the_robot_is_not_seen_standing_in_time():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4))
+
+        await result_of(session.cursor.stop(standstill_timeout=0.05))
+        await result_of(session.controller.closed.wait())
+
+        with pytest.raises(ErrorDuringMovement):
+            await result_of(travel)
+
+
+# -- A session on a motion group -----------------------------------------------------------------
+
+
+class FakeMotionGroup:
+    """What a session needs of a motion group: loading, the execution and the states."""
+
+    _cell = "cell"
+    _controller_id = "controller"
+
+    def __init__(self, controller: FakeController):
+        self.controller = controller
+        self.loaded: list[tuple[api.models.JointTrajectory, str | None]] = []
+        self.unloaded: list[str] = []
+        self._api_client = self
+        self.trajectory_execution_api = self
+        self.trajectory_caching_api = self
+
+    async def _load_planned_motion(self, joint_trajectory, tcp) -> str:
+        self.loaded.append((joint_trajectory, tcp))
+        return TRAJECTORY
+
+    async def _prismatic_joints(self):
+        return None
+
+    def stream_state(self):
+        return self.controller.states()
+
+    async def execute_trajectory(self, cell, controller, client_request_generator) -> None:
+        await self.controller.serve_generator(client_request_generator)
+
+    async def delete_trajectory(self, cell, controller, trajectory) -> None:
+        self.unloaded.append(trajectory)
+
+
+async def test_a_session_loads_the_trajectory_holds_it_and_removes_it_again():
+    controller = FakeController()
+    motion_group = FakeMotionGroup(controller)
+    routine = planned()
+
+    async with attach_command_routine(motion_group, routine, FakeIO()) as cursor:
+        assert motion_group.loaded == [(routine.legs[0].joint_trajectory, "Flange")]
+        assert isinstance(controller.requests[0], api.models.InitializeMovementRequest)
+        travel = asyncio.create_task(cursor.forward())
+        await controller.received(api.models.StartMovementRequest)
+        controller.feed(running(1.0), ended(2.0))
+        await result_of(travel)
+        assert motion_group.unloaded == []
+
+    assert controller.closed.is_set()
+    assert motion_group.unloaded == [TRAJECTORY]
+
+
+async def test_a_session_left_while_the_robot_moves_pauses_it_first():
+    controller = FakeController()
+    motion_group = FakeMotionGroup(controller)
+
+    async def answer_the_pause() -> None:
+        await controller.received(api.models.PauseMovementRequest)
+        controller.feed(paused(0.5))
+
+    with pytest.raises(RuntimeError, match="caller gives up"):
+        async with attach_command_routine(motion_group, planned(), FakeIO()) as cursor:
+            travel = asyncio.create_task(cursor.forward())
+            await controller.received(api.models.StartMovementRequest)
+            controller.feed(running(0.4))
+            await cursor.reached(0.4)
+            answering = asyncio.create_task(answer_the_pause())
+            raise RuntimeError("caller gives up")
+
+    await result_of(answering)
+    assert (await result_of(travel)).outcome is TravelOutcome.PAUSED
+    assert controller.closed.is_set()
+    assert motion_group.unloaded == [TRAJECTORY]
+
+
+async def test_a_session_whose_start_is_refused_removes_the_trajectory_again():
+    refusal = api.models.InitializeMovementResponse(message="Robot is not at the start")
+    motion_group = FakeMotionGroup(FakeController(initialize=refusal))
+
+    with pytest.raises(InitMovementFailed):
+        async with attach_command_routine(motion_group, planned(), FakeIO()):
+            pytest.fail("the session must not open")
+
+    assert motion_group.unloaded == [TRAJECTORY]

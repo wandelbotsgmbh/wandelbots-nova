@@ -1,0 +1,733 @@
+"""Executing a planned command routine on the controller (ADR 004).
+
+A :class:`CommandRoutineCursor` holds one planned routine on one motion group. It speaks
+NOVA's ``executeTrajectory`` protocol through :meth:`CommandRoutineCursor.cntrl` and reads the
+robot's progress from the motion group's state stream, with the same state machine as
+:class:`~nova.cell.movement_controller.trajectory_cursor.TrajectoryCursor`.
+
+It moves the robot forward from stop to stop. At a stop the robot stands and the cursor runs
+that stop's commands in the routine's order. Every other output travels with a start, and the
+controller writes it as the robot passes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from bisect import bisect_left
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass
+from enum import Enum, auto
+from typing import TYPE_CHECKING, Protocol
+
+from nova import api
+from nova.cell.movement_controller.policy import ExecutionPolicy, default_execution_policy
+from nova.cell.movement_controller.trajectory_cursor import (
+    Intent,
+    MotionGroupStateSource,
+    OperationHandler,
+    OperationType,
+    _resolve_state_stream,
+    init_movement_gen,
+)
+from nova.cell.movement_controller.trajectory_state_machine import TrajectoryExecutionMachine
+from nova.command_routines.planned import PlannedCommandRoutine, Stop
+from nova.exceptions import ErrorDuringMovement, UnexpectedTrajectoryState
+from nova.types import ExecuteTrajectoryRequestStream, ExecuteTrajectoryResponseStream
+
+if TYPE_CHECKING:
+    from nova.cell.motion_group import MotionGroup
+
+logger = logging.getLogger(__name__)
+
+AT_LOCATION = 1e-3
+"""The robot is at a location when the controller reports it this close."""
+ARRIVAL_JOINT_TOLERANCE = 2e-3
+"""How close the robot must stand to the target's joints when the controller does not report
+the trajectory at standstill [rad, or mm for a linear axis]."""
+MIN_RUN_MARGIN = 1.0
+"""Without a report of the motion running, a robot standing at the target's joints counts as
+arrived once the motion's planned duration and this margin [s] have passed (a motion that ends
+where it started)."""
+ARRIVAL_DEADLINE_FACTOR = 8.0
+ARRIVAL_DEADLINE_MARGIN = 60.0
+"""A motion not seen to arrive within the factor times its planned duration plus the margin [s]
+fails, so a travel never waits forever on a report that does not come."""
+STOP_STANDSTILL_TIMEOUT = 10.0
+"""How long a stop waits for the robot to stand before it closes anyway [s]."""
+_STREAM_STARTUP_TIMEOUT = 5.0
+_CLOSE_TIMEOUT = 10.0
+
+
+class MotionInterrupted(ErrorDuringMovement):
+    """The robot stopped before it reached the target, and nobody paused it."""
+
+
+class ArrivalNotSeen(ErrorDuringMovement):
+    """The controller's state did not show the robot at its target within the motion's deadline."""
+
+
+class CommandFailed(Exception):
+    """A command at a stop failed. The session goes on: the next ``forward`` runs it again.
+
+    Attributes:
+        index: The command's index in the routine's ``commands``.
+    """
+
+    def __init__(self, index: int, message: str):
+        super().__init__(message)
+        self.index = index
+
+
+class CommandRoutineIO(Protocol):
+    """The inputs and outputs a cursor reads and writes at a stop."""
+
+    async def write(self, command: api.models.SetIOCommand) -> None:
+        """Write the output of ``command``."""
+        ...
+
+    async def wait_until(self, condition: api.models.IOExpression, timeout: float | None) -> None:
+        """Return once ``condition`` is true; raise when ``timeout`` [s] passes first."""
+        ...
+
+
+class TravelOutcome(Enum):
+    ARRIVED = auto()
+    """The robot stands at the target, and the commands there have run."""
+    PAUSED = auto()
+    """A pause stopped the travel; the robot stands at ``location``."""
+
+
+@dataclass(frozen=True)
+class Travel:
+    """How a ``forward`` ended."""
+
+    outcome: TravelOutcome
+    location: float
+
+
+@dataclass(frozen=True)
+class CommandStarted:
+    """The cursor begins to run a command at a stop."""
+
+    index: int
+    location: float
+
+
+@dataclass(frozen=True)
+class CommandPassed:
+    """The robot passed a command it does not stop for; ``location`` is where it was reported."""
+
+    index: int
+    location: float
+
+
+CommandRoutineEvent = CommandStarted | CommandPassed
+
+
+@dataclass
+class _Arrival:
+    """What the motion in progress is judged by when the controller does not report it."""
+
+    target: float
+    target_joints: list[float]
+    leaves_target: bool
+    has_run_by: float
+    running: bool = False
+    by_joints: bool = False
+
+
+class CommandRoutineCursor:
+    """One planned command routine on one motion group, driven forward from stop to stop.
+
+    Nothing moves until :meth:`forward`. :meth:`pause` stops the robot on its path,
+    :meth:`stop` ends the session. ``events`` holds every :class:`CommandStarted` and
+    :class:`CommandPassed`, in order and without loss.
+    """
+
+    def __init__(
+        self,
+        planned: PlannedCommandRoutine,
+        *,
+        trajectory_id: str,
+        motion_group_state_stream: MotionGroupStateSource,
+        io: CommandRoutineIO,
+        policy: ExecutionPolicy | None = None,
+        prismatic_joints: Sequence[bool] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """
+        Args:
+            planned: The routine to execute.
+            trajectory_id: The id under which the controller holds the trajectory of the
+                routine's leg.
+            motion_group_state_stream: The motion group's states, or a factory of them.
+            io: Where the commands at a stop read and write.
+            policy: How strictly the state stream is read.
+            prismatic_joints: Per joint, whether it is prismatic; see
+                :class:`~nova.cell.movement_controller.trajectory_cursor.TrajectoryCursor`.
+            clock: A monotonic clock.
+        """
+        if len(planned.legs) != 1:
+            raise NotImplementedError(
+                f"A CommandRoutineCursor executes one leg; the routine has {len(planned.legs)}"
+            )
+        self._planned = planned
+        self._trajectory = planned.legs[0].joint_trajectory
+        self._trajectory_id = trajectory_id
+        self._states: AsyncIterator[api.models.MotionGroupState] = _resolve_state_stream(
+            motion_group_state_stream
+        )
+        self._io = io
+        self._clock = clock
+        policy = policy if policy is not None else default_execution_policy()
+        self._machine = TrajectoryExecutionMachine(
+            policy.standstill,
+            strict=policy.strict,
+            trajectory=trajectory_id,
+            prismatic_joints=prismatic_joints,
+        )
+        self._operations = OperationHandler()
+
+        loop = asyncio.get_running_loop()
+        self._initialized: asyncio.Future[None] = loop.create_future()
+        self._observing = asyncio.Event()
+        self._intent: Intent | None = None
+        self._intent_event = asyncio.Event()
+        self._closing = asyncio.Event()
+        self._failure: Exception | None = None
+
+        self._location = self._trajectory.locations[0]
+        self._change: asyncio.Future[None] = loop.create_future()
+        self._passed = self._location + AT_LOCATION
+        self._last_frame: api.models.MotionGroupState | None = None
+        self._arrival: _Arrival | None = None
+
+        self._travel: asyncio.Future[None] | None = None
+        self._pausing = False
+        self._interrupted = asyncio.Event()
+        self._start_sent = False
+        self._outputs_done_to: float | None = None
+        """Up to where the controller has written the outputs on the path; ``None`` before any."""
+        self._commands_done: tuple[int, int] | None = None
+        """The stop the robot stands at and how many of its commands have run."""
+
+        self.events: asyncio.Queue[CommandRoutineEvent] = asyncio.Queue()
+
+    # -- What a caller sees ------------------------------------------------------------------
+
+    @property
+    def location(self) -> float:
+        """Where the robot is on the trajectory, as the controller last reported it."""
+        return self._location
+
+    @property
+    def end_location(self) -> float:
+        return self._trajectory.locations[-1]
+
+    async def initialized(self) -> None:
+        """Return once the controller holds the trajectory at its start and reports its state.
+
+        Raises:
+            InitMovementFailed: The controller refused, e.g. the robot is not at the start.
+        """
+        await asyncio.shield(self._initialized)
+
+    async def progressed(self) -> float:
+        """Return the robot's location once it has changed; any number of callers may wait."""
+        await asyncio.shield(self._change)
+        return self._location
+
+    async def reached(self, location: float) -> None:
+        """Return once the robot has reached ``location``."""
+        while self._location < location - AT_LOCATION:
+            await self.progressed()
+
+    # -- Operations --------------------------------------------------------------------------
+
+    async def forward(self, to: float | None = None) -> Travel:
+        """Move the robot forward to ``to`` (the end without it) and run every command on the way.
+
+        The robot stops at each stop on the way and at ``to``; the commands there run before
+        the travel goes on or returns.
+
+        Raises:
+            CommandFailed: A command at a stop failed. The robot stands there.
+            MotionInterrupted: The robot stopped before its target without a pause.
+            ArrivalNotSeen: The robot was not seen at its target within the motion's deadline.
+            ErrorDuringMovement: The controller reported an error, or the session is closed.
+        """
+        target = self.end_location if to is None else to
+        if not self._location - AT_LOCATION <= target <= self.end_location + AT_LOCATION:
+            raise ValueError(
+                f"Location {target} is not ahead of the robot at {self._location:.3f} "
+                f"on a trajectory that ends at {self.end_location}"
+            )
+        if self._travel is not None:
+            raise RuntimeError("The cursor is already travelling")
+        self._raise_if_failed()
+        await self.initialized()
+        self._travel = asyncio.get_running_loop().create_future()
+        self._pausing = False
+        self._interrupted.clear()
+        try:
+            return await self._forward(target)
+        finally:
+            self._travel.set_result(None)
+            self._travel = None
+
+    async def pause(self) -> None:
+        """Bring the robot to a controlled stop on its path; the travel in progress returns paused.
+
+        Returns once the robot stands. A wait the travel was in ends and is repeated by the next
+        ``forward``. Without a travel in progress nothing happens.
+        """
+        travel = self._travel
+        if travel is None:
+            return
+        self._pausing = True
+        self._interrupted.set()
+        if self._operations.in_progress():
+            if self._start_sent:
+                self._machine.request_pause()
+                self._set_intent(Intent(operation_type=OperationType.PAUSE))
+            else:
+                # The start has not gone out: take it back, nothing has moved.
+                self._intent = None
+                self._intent_event.clear()
+                self._operations.complete(final_location=self._location)
+        await asyncio.shield(travel)
+
+    async def stop(self, standstill_timeout: float = STOP_STANDSTILL_TIMEOUT) -> None:
+        """End the session: pause the robot, wait until it stands, then end the request stream.
+
+        The stream also ends when the robot is not seen standing within ``standstill_timeout``;
+        closing the connection then stops the robot at once.
+        """
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.pause(), standstill_timeout)
+        self._closing.set()
+        self._intent_event.set()
+
+    # -- Travel ------------------------------------------------------------------------------
+
+    async def _forward(self, target: float) -> Travel:
+        while True:
+            stop = self._stop_here()
+            if stop is not None and not await self._run_commands(*stop):
+                return Travel(TravelOutcome.PAUSED, self._location)
+            if self._location >= target - AT_LOCATION:
+                return Travel(TravelOutcome.ARRIVED, self._location)
+            ahead = [
+                stop.location
+                for stop in self._planned.stops
+                if self._location + AT_LOCATION < stop.location < target
+            ]
+            if not await self._move_to(min(ahead, default=target)):
+                return Travel(TravelOutcome.PAUSED, self._location)
+
+    def _stop_here(self) -> tuple[int, Stop] | None:
+        """The stop the robot stands at, unless all its commands have run."""
+        for number, stop in enumerate(self._planned.stops):
+            if abs(stop.location - self._location) <= AT_LOCATION:
+                done = self._commands_done
+                if done is not None and done == (number, len(stop.commands)):
+                    return None
+                return number, stop
+        return None
+
+    async def _run_commands(self, number: int, stop: Stop) -> bool:
+        """Run the commands of the stop that have not run; ``False`` when a pause ended a wait."""
+        done = self._commands_done
+        first = done[1] if done is not None and done[0] == number else 0
+        self._commands_done = (number, first)
+        for position in range(first, len(stop.commands)):
+            if self._pausing:
+                return False
+            planned = stop.commands[position]
+            self.events.put_nowait(CommandStarted(planned.index, self._location))
+            try:
+                finished = await self._run_command(planned.command)
+            except Exception as error:
+                raise CommandFailed(
+                    planned.index, f"Command {planned.index} ({planned.command.type}): {error}"
+                ) from error
+            if not finished:
+                return False
+            self._commands_done = (number, position + 1)
+        return True
+
+    async def _run_command(self, command: object) -> bool:
+        """Run one command at a stop; ``False`` when a pause ended its wait."""
+        if isinstance(command, api.models.SetIOCommand):
+            await self._io.write(command)
+            return True
+        if isinstance(command, api.models.WaitForTimeCommand):
+            waiting = asyncio.ensure_future(asyncio.sleep(command.duration_ms / 1000))
+        elif isinstance(command, api.models.WaitForIOCommand):
+            timeout = None if command.timeout_ms is None else command.timeout_ms / 1000
+            waiting = asyncio.ensure_future(self._io.wait_until(command.condition, timeout))
+        else:
+            # A marker has no effect, and a pause_on_io applies to motion only.
+            return True
+        interrupted = asyncio.ensure_future(self._interrupted.wait())
+        try:
+            await asyncio.wait({waiting, interrupted}, return_when=asyncio.FIRST_COMPLETED)
+            if waiting.done():
+                waiting.result()
+                return True
+            return False
+        finally:
+            for task in (waiting, interrupted):
+                task.cancel()
+            await asyncio.gather(waiting, interrupted, return_exceptions=True)
+
+    async def _move_to(self, target: float) -> bool:
+        """Move the robot to ``target``; ``False`` when a pause stopped it before."""
+        self._raise_if_failed()
+        start = self._location
+        planned = self._planned_time(start, target)
+        now = self._clock()
+        target_joints = self._joints_at(target)
+        self._arrival = _Arrival(
+            target=target,
+            target_joints=target_joints,
+            leaves_target=_distance(self._joints_at(start), target_joints)
+            > ARRIVAL_JOINT_TOLERANCE,
+            has_run_by=now + planned + MIN_RUN_MARGIN,
+        )
+        deadline = now + ARRIVAL_DEADLINE_FACTOR * planned + ARRIVAL_DEADLINE_MARGIN
+        done_to = self._outputs_done_to
+        outputs = [
+            output
+            for output in self._planned.set_outputs
+            if done_to is None or output.location > done_to
+        ]
+        self._start_sent = False
+        operation = self._operations.start(
+            OperationType.FORWARD_TO,
+            start_location=start,
+            expected_response_type=api.models.StartMovementResponse,
+            target_location=target,
+        )
+        self._set_intent(
+            Intent(
+                operation_type=OperationType.FORWARD_TO,
+                target_location=target,
+                # The controller takes every start's outputs as all there are.
+                set_outputs=outputs or None,
+            )
+        )
+        try:
+            while not operation.done():
+                now = self._clock()
+                if now >= deadline:
+                    raise ArrivalNotSeen(
+                        f"The robot was not seen at location {target:.3f} in time "
+                        f"(last seen at {self._location:.3f})"
+                    )
+                run_by = self._arrival.has_run_by
+                until = min(deadline, run_by if run_by > now else deadline) - now
+                await asyncio.wait({operation}, timeout=until)
+                # Once the planned time has passed, the last frame is judged again.
+                self._judge_by_joints(self._last_frame)
+            operation.result()
+        except ArrivalNotSeen as error:
+            self._operations.complete(final_location=self._location, error=error)
+            with contextlib.suppress(ArrivalNotSeen):
+                operation.result()
+            raise
+        finally:
+            arrival, self._arrival = self._arrival, None
+            if self._start_sent:
+                self._commands_done = None
+                self._outputs_done_to = self._location
+
+        if arrival.by_joints or self._location >= target - AT_LOCATION:
+            return True
+        if self._pausing:
+            return False
+        raise MotionInterrupted(f"The robot stopped at location {self._location:.3f}")
+
+    def _planned_time(self, start: float, target: float) -> float:
+        times, locations = self._trajectory.times, self._trajectory.locations
+        return abs(
+            _interpolated([[t] for t in times], locations, target)[0]
+            - _interpolated([[t] for t in times], locations, start)[0]
+        )
+
+    def _joints_at(self, location: float) -> list[float]:
+        return _interpolated(self._trajectory.joint_positions, self._trajectory.locations, location)
+
+    def _set_intent(self, intent: Intent) -> None:
+        self._intent = intent
+        self._intent_event.set()
+
+    def _raise_if_failed(self) -> None:
+        if self._failure is not None:
+            raise self._failure
+        if self._closing.is_set():
+            raise ErrorDuringMovement("The session is closed")
+
+    # -- Protocol ----------------------------------------------------------------------------
+
+    async def cntrl(
+        self, response_stream: ExecuteTrajectoryResponseStream
+    ) -> ExecuteTrajectoryRequestStream:
+        """The requests of this session, for ``execute_trajectory``'s ``client_request_generator``.
+
+        The stream ends after :meth:`stop`; ending it lets the controller close the connection.
+        """
+        try:
+            async for request in init_movement_gen(
+                self._trajectory_id, response_stream, self._location
+            ):
+                yield request
+        except BaseException as error:
+            self._fail(error)
+            raise
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                monitor = tasks.create_task(self._monitor_states(), name="command-routine-states")
+                consumer = tasks.create_task(
+                    self._consume_responses(response_stream), name="command-routine-responses"
+                )
+                # Arrival is read from the state stream: it must be live before anything moves.
+                await asyncio.wait_for(self._observing.wait(), _STREAM_STARTUP_TIMEOUT)
+                if not self._initialized.done():
+                    self._initialized.set_result(None)
+                async for request in self._request_loop():
+                    yield request
+                monitor.cancel()
+                consumer.cancel()
+        except BaseExceptionGroup as group:
+            error = group.exceptions[0] if len(group.exceptions) == 1 else group
+            self._fail(error)
+            if error is group:
+                raise
+            raise error from group
+        except BaseException as error:
+            self._fail(error)
+            raise
+        finally:
+            self._fail(ErrorDuringMovement("The session is closed"))
+
+    def _fail(self, error: BaseException) -> None:
+        """The session is over: whoever waits on it, now or later, gets ``error``."""
+        if self._failure is None:
+            self._failure = (
+                error
+                if isinstance(error, Exception)
+                else ErrorDuringMovement("The session was cancelled")
+            )
+        if not self._initialized.done():
+            self._initialized.set_exception(self._failure)
+            self._initialized.exception()  # retrieved: nobody may be waiting
+        self._operations.complete(final_location=self._location, error=self._failure)
+        self._closing.set()
+        self._intent_event.set()
+
+    async def _request_loop(self) -> ExecuteTrajectoryRequestStream:
+        while True:
+            await self._intent_event.wait()
+            if self._closing.is_set():
+                return
+            intent, self._intent = self._intent, None
+            self._intent_event.clear()
+            if intent is None:
+                continue
+            for command in intent.to_commands():
+                if isinstance(command, api.models.StartMovementRequest):
+                    # Recorded before it is handed over: completion is gated on the start being
+                    # commanded, and a fast state stream must not win against the hand-over.
+                    self._operations.set_commanded()
+                    self._start_sent = True
+                yield command
+
+    async def _consume_responses(self, response_stream: ExecuteTrajectoryResponseStream) -> None:
+        async for response in response_stream:
+            if isinstance(response, api.models.MovementErrorResponse):
+                raise ErrorDuringMovement(response.message)
+        raise ErrorDuringMovement("The controller closed the trajectory execution")
+
+    async def _monitor_states(self) -> None:
+        try:
+            async for state in self._states:
+                self._observing.set()
+                self._last_frame = state
+                self._process(state)
+        finally:
+            aclose = getattr(self._states, "aclose", None)
+            if aclose is not None:
+                with contextlib.suppress(RuntimeError):
+                    await aclose()
+        raise ErrorDuringMovement("The motion group state stream ended")
+
+    def _process(self, state: api.models.MotionGroupState) -> None:
+        machine = self._machine
+        moving = self._operations.in_progress()
+        if moving:
+            # The machine is told about a start before the frame that follows it is read: its
+            # rules for a robot at rest rely on it (see TrajectoryExecutionMachine).
+            at_rest = not (
+                machine.is_pending
+                or machine.is_armed
+                or machine.is_executing
+                or machine.is_ending
+                or machine.is_pausing
+            )
+            if at_rest:
+                machine.expect_start(pause_requested=self._pausing)
+            if machine.is_pending and self._operations.is_commanded():
+                machine.arm()
+
+        result = machine.process_motion_state(state)
+        if result.other_trajectory:
+            return
+        if result.location is not None:
+            self._moved_to(result.location)
+        if machine.is_error:
+            raise UnexpectedTrajectoryState(
+                machine.failure_reason or "trajectory state machine failed",
+                machine_state=result.previous_state_id,
+                frame=machine.failed_frame,
+            )
+        if not moving:
+            return
+        if machine.is_executing and self._arrival is not None:
+            self._arrival.running = True
+        if machine.is_ended or machine.is_paused:
+            # Only a start that went out can be concluded by a robot that stands.
+            if self._operations.is_commanded():
+                self._operations.complete(final_location=self._location)
+        else:
+            self._judge_by_joints(state)
+
+    def _judge_by_joints(self, state: api.models.MotionGroupState | None) -> None:
+        """Conclude the motion from where the robot stands when the controller does not report it.
+
+        A controller that does not report the trajectory (at standstill, or at all) gives the
+        state machine nothing to conclude from. The robot has then arrived when it stands at the
+        target's joints and has run: it was seen running, the target's joints differ from the
+        start's (it cannot stand at them before it moved), or the motion's planned duration has
+        passed (a motion that ends where it started).
+        """
+        arrival = self._arrival
+        if arrival is None or state is None or not self._operations.is_commanded():
+            return
+        if not self._operations.in_progress():
+            return
+        details = state.execute.details if state.execute is not None else None
+        if isinstance(details, api.models.TrajectoryDetails) or not state.standstill:
+            return
+        at_target = (
+            _distance(list(state.joint_position), arrival.target_joints) <= ARRIVAL_JOINT_TOLERANCE
+        )
+        has_run = arrival.running or arrival.leaves_target or self._clock() >= arrival.has_run_by
+        if at_target and (has_run or self._pausing):
+            arrival.by_joints = True
+            self._moved_to(arrival.target)
+            self._operations.complete(final_location=self._location)
+        elif self._pausing:
+            self._operations.complete(final_location=self._location)
+        elif arrival.running:
+            self._operations.complete(
+                final_location=self._location,
+                error=MotionInterrupted("The robot stopped before the target"),
+            )
+        # Otherwise it was not seen moving and is not at the target: it has not started yet.
+
+    def _moved_to(self, location: float) -> None:
+        if location == self._location:
+            return
+        self._location = location
+        for passing in self._planned.passing:
+            if self._passed < passing.location <= location + AT_LOCATION:
+                self.events.put_nowait(CommandPassed(passing.index, location))
+        self._passed = max(self._passed, location + AT_LOCATION)
+        change, self._change = self._change, asyncio.get_running_loop().create_future()
+        change.set_result(None)
+
+
+def _interpolated(
+    values: Sequence[Sequence[float]], locations: Sequence[float], location: float
+) -> list[float]:
+    """The values of the trajectory at ``location``, interpolated between its samples."""
+    index = bisect_left(locations, location)
+    if index <= 0:
+        return list(values[0])
+    if index >= len(locations):
+        return list(values[-1])
+    before, after = locations[index - 1], locations[index]
+    share = 0.0 if after == before else (location - before) / (after - before)
+    return [a + share * (b - a) for a, b in zip(values[index - 1], values[index], strict=True)]
+
+
+def _distance(a: Sequence[float], b: Sequence[float]) -> float:
+    """The largest difference of any joint; ``inf`` for different numbers of joints."""
+    if len(a) != len(b):
+        return float("inf")
+    return max((abs(x - y) for x, y in zip(a, b, strict=True)), default=0.0)
+
+
+@contextlib.asynccontextmanager
+async def attach_command_routine(
+    motion_group: MotionGroup,
+    planned: PlannedCommandRoutine,
+    io: CommandRoutineIO,
+    *,
+    policy: ExecutionPolicy | None = None,
+) -> AsyncIterator[CommandRoutineCursor]:
+    """Hold ``planned`` on the controller of ``motion_group`` from its start; nothing moves yet.
+
+    Loads the trajectory, opens the execution and initializes it. Leaving the context stops the
+    robot in a controlled way (:meth:`CommandRoutineCursor.stop`), closes the execution and
+    removes the trajectory from the controller again.
+
+    Raises:
+        LoadPlanFailed: The controller does not take the trajectory.
+        InitMovementFailed: The controller refused to start, e.g. the robot is not at the start.
+    """
+    leg = planned.legs[0]
+    client = motion_group._api_client
+    trajectory_id = await motion_group._load_planned_motion(leg.joint_trajectory, leg.tcp)
+    try:
+        cursor = CommandRoutineCursor(
+            planned,
+            trajectory_id=trajectory_id,
+            motion_group_state_stream=motion_group.stream_state,
+            io=io,
+            policy=policy,
+            prismatic_joints=await motion_group._prismatic_joints(),
+        )
+        execution = asyncio.create_task(
+            client.trajectory_execution_api.execute_trajectory(
+                cell=motion_group._cell,
+                controller=motion_group._controller_id,
+                client_request_generator=cursor.cntrl,  # ty: ignore[invalid-argument-type]
+            ),
+            name=f"execute-command-routine-{trajectory_id}",
+        )
+        try:
+            await cursor.initialized()
+            yield cursor
+        finally:
+            await cursor.stop()
+            # The controller closes the connection once the request stream has ended.
+            await asyncio.wait({execution}, timeout=_CLOSE_TIMEOUT)
+            execution.cancel()
+            await asyncio.gather(execution, return_exceptions=True)
+    finally:
+        try:
+            async with asyncio.timeout(_CLOSE_TIMEOUT):
+                await client.trajectory_caching_api.delete_trajectory(
+                    cell=motion_group._cell,
+                    controller=motion_group._controller_id,
+                    trajectory=trajectory_id,
+                )
+        except Exception:  # the session's own outcome is what counts
+            logger.warning(
+                "Removing trajectory '%s' from the controller failed", trajectory_id, exc_info=True
+            )
