@@ -303,7 +303,7 @@ async def test_io_pause_without_a_release_waiter_ends_the_execution_early(caplog
     """Without a release waiter (``resume_on_io_release=False``, or a hand-built
     context) the condition is a stop condition: the execution ends where the robot
     stopped, the previous contract, rather than hanging forever."""
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.INFO, logger="nova")  # CI runs with LOG_LEVEL=WARNING
     states = _FedStates()
     context = _context(motion_group_state_stream_gen=states.gen(), pause_on_io=_pause_condition())
     requests: list = []
