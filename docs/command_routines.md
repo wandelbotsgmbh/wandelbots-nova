@@ -18,9 +18,10 @@ command routines of a loaded `Dataset` are `CommandRoutine`s too):
 of a run and following its state will come with NATS.
 
 The routine's own context is used. `plan` and `execute` run it **on the given motion group,
-whatever motion group the routine names**; the routine itself is not changed. A routine that names
-another motion group is planned with the setup NOVA describes for the given one, not with the
-routine's `motion_group_setup`. The methods take no arguments that override the routine's context.
+whatever motion group the routine names**: a routine that names another motion group is sent
+with the given one as its `motion_group`, and planned with the routine's own `motion_group_setup`
+(replace it as shown below if it does not fit the robot). The routine you hold is not changed.
+The methods take no arguments that override the routine's context.
 `MotionGroup.plan`, `plan_and_execute` and the other action-list functions do not take a routine.
 
 Per-command motion settings take precedence over the routine's default settings. The robot must be
