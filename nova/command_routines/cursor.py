@@ -209,6 +209,8 @@ class CommandRoutineCursor:
         self._pausing = False
         self._interrupted = asyncio.Event()
         self._start_sent = False
+        self._speed: int | None = None
+        self._speed_changed = False
         self._outputs_done_to: float | None = None
         """Up to where the controller has written the outputs on the path; ``None`` before any."""
         self._commands_done: tuple[int, int] | None = None
@@ -226,6 +228,11 @@ class CommandRoutineCursor:
     @property
     def end_location(self) -> float:
         return self._trajectory.locations[-1]
+
+    @property
+    def speed(self) -> int | None:
+        """The speed set with :meth:`set_speed` in percent; ``None`` for the planned speed."""
+        return self._speed
 
     async def initialized(self) -> None:
         """Return once the controller holds the trajectory at its start and reports its state.
@@ -299,6 +306,17 @@ class CommandRoutineCursor:
                 self._intent_event.clear()
                 self._operations.complete(final_location=self._location)
         await asyncio.shield(travel)
+
+    def set_speed(self, percent: int) -> None:
+        """Move at ``percent`` of the planned speed from now on, also in a motion in progress.
+
+        Only motion is scaled, not the waits at a stop.
+        """
+        if not 1 <= percent <= 100:
+            raise ValueError(f"A speed is between 1 and 100 percent, not {percent}")
+        self._speed = percent
+        self._speed_changed = True
+        self._intent_event.set()
 
     async def stop(self, standstill_timeout: float = STOP_STANDSTILL_TIMEOUT) -> None:
         """End the session: pause the robot, wait until it stands, then end the request stream.
@@ -536,9 +554,16 @@ class CommandRoutineCursor:
                 return
             intent, self._intent = self._intent, None
             self._intent_event.clear()
-            if intent is None:
-                continue
-            for command in intent.to_commands():
+            commands = [] if intent is None else intent.to_commands()
+            starts = any(isinstance(c, api.models.StartMovementRequest) for c in commands)
+            # A changed speed goes out at once; every start is preceded by the speed that
+            # applies, so that it does not depend on what the controller keeps between starts.
+            if self._speed is not None and (self._speed_changed or starts):
+                self._speed_changed = False
+                yield api.models.PlaybackSpeedRequest(playback_speed_in_percent=self._speed)
+            for command in commands:
+                if self._closing.is_set():
+                    return
                 if isinstance(command, api.models.StartMovementRequest):
                     # Recorded before it is handed over: completion is gated on the start being
                     # commanded, and a fast state stream must not win against the hand-over.

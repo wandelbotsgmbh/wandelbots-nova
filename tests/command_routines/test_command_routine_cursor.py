@@ -768,3 +768,73 @@ async def test_a_session_whose_start_is_refused_removes_the_trajectory_again():
             pytest.fail("the session must not open")
 
     assert motion_group.unloaded == [TRAJECTORY]
+
+
+# -- Speed ---------------------------------------------------------------------------------------
+
+
+def _kinds(controller: FakeController) -> list[str]:
+    return [type(request).__name__ for request in controller.requests[1:]]
+
+
+async def test_a_speed_change_reaches_a_moving_robot_without_a_new_start():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4))
+
+        session.cursor.set_speed(30)
+        (speed,) = await session.controller.received(api.models.PlaybackSpeedRequest)
+
+        assert speed.playback_speed_in_percent == 30
+        assert session.cursor.speed == 30
+        assert _kinds(session.controller) == ["StartMovementRequest", "PlaybackSpeedRequest"]
+        session.controller.feed(running(1.0), ended(2.0))
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_every_start_after_a_speed_change_is_preceded_by_the_speed():
+    stops = [
+        Stop(location=1.0, commands=[PlannedCommand(index=1, location=1.0, command=set_io("X"))])
+    ]
+    async with Session(planned(stops=stops)) as session:
+        await result_of(session.cursor.initialized())
+        session.cursor.set_speed(50)
+        await session.controller.received(api.models.PlaybackSpeedRequest)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(1.0)
+        session.controller.feed(running(0.5), paused(1.0))
+        await session.moving_to(2.0, starts=2)
+        session.controller.feed(running(1.5), ended(2.0))
+        await result_of(travel)
+
+        requests = session.controller.requests
+        for position, request in enumerate(requests):
+            if isinstance(request, api.models.StartMovementRequest):
+                before = requests[position - 1]
+                assert isinstance(before, api.models.PlaybackSpeedRequest)
+                assert before.playback_speed_in_percent == 50
+        assert len(session.controller.starts) == 2
+
+
+async def test_a_speed_change_does_not_take_the_place_of_a_start_that_has_not_gone_out():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        travel = asyncio.create_task(session.cursor.forward())
+        await asyncio.sleep(0)  # the travel has asked for its start, the controller has not got it
+        session.cursor.set_speed(20)
+
+        await session.moving_to(2.0)
+        speeds = session.controller.of(api.models.PlaybackSpeedRequest)
+        assert [speed.playback_speed_in_percent for speed in speeds][-1] == 20
+        session.controller.feed(running(1.0), ended(2.0))
+        await result_of(travel)
+
+
+@pytest.mark.parametrize("percent", [0, 101, -5])
+async def test_a_speed_outside_one_to_a_hundred_percent_is_refused(percent):
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        with pytest.raises(ValueError):
+            session.cursor.set_speed(percent)
+        assert session.cursor.speed is None
