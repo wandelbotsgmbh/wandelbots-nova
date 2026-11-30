@@ -110,7 +110,7 @@ permission (enable, release, door closed) or a sensor (contact, part present, fo
 contact/sensor condition that would resume, a permission signal that ends the motion, and a
 "pause while high" permission wiring that a lost bus silently disables.
 
-NOVA: see `nova-sdk-mapping.md`, IO-008 — the SDK default changed between versions.
+NOVA: see `nova-sdk-mapping.md`, IO-008 — resuming is opt-in (`resume_on_io_release=True`).
 
 **Observed.** A force-guided move used `pause_on_io` as its stop-on-contact condition (see
 SAF-011). An SDK that resumes IO pauses would drive that move on into the part once the contact

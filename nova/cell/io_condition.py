@@ -109,9 +109,9 @@ def motion_enable_signal(
     This is the fail-safe wiring for a PLC / fieldbus permission signal: the robot pauses
     on path as soon as the signal reads ``False`` — because the PLC dropped it, or because
     the signal path itself is gone (a lost Profinet connection or a broken wire reads
-    ``False``, never ``True``). It resumes once the signal reads ``True`` again. Pass it to
-    ``execute()`` / ``plan_and_execute()`` as ``pause_on_io``; one signal per motion group
-    that moves on its own. A synchronized multi-group motion pauses on one signal, given
+    ``False``, never ``True``). Pass it to ``execute()`` / ``plan_and_execute()`` as
+    ``pause_on_io`` together with ``resume_on_io_release=True``, so the robot resumes once
+    the signal reads ``True`` again; one signal per motion group that moves on its own. A synchronized multi-group motion pauses on one signal, given
     once to ``MultiMotionGroup.execute()``.
     """
     return api.models.PauseOnIO(

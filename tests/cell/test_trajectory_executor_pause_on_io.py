@@ -99,7 +99,9 @@ async def test_execute_resumes_every_group_through_the_barrier_once_the_signal_c
     condition = motion_enable_signal("enable")
 
     execute = asyncio.create_task(
-        executor.execute(multi_trajectory("a", "b"), pause_on_io=condition)
+        executor.execute(
+            multi_trajectory("a", "b"), pause_on_io=condition, resume_on_io_release=True
+        )
     )
     signal.enabled = False  # the PLC drops the enable while the groups move
     await _run_to_the_pause(gateway, queues)
@@ -132,11 +134,7 @@ async def test_execute_without_resume_returns_where_the_groups_stopped():
     executor, queues = _executor(gateway, nats)
 
     execute = asyncio.create_task(
-        executor.execute(
-            multi_trajectory("a", "b"),
-            pause_on_io=motion_enable_signal("enable"),
-            resume_on_io_release=False,
-        )
+        executor.execute(multi_trajectory("a", "b"), pause_on_io=motion_enable_signal("enable"))
     )
     await _run_to_the_pause(gateway, queues)
     await asyncio.wait_for(execute, timeout=5)

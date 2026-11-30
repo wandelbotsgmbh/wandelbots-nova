@@ -19,7 +19,7 @@ Source: <https://github.com/wandelbotsgmbh/wandelbots-nova> (`nova/` package, `e
 | `nova.utils.io.wait_for_bus_io` and controller `wait_for_bool_io` have no timeout | IO-002, ASY-002 | Wrap in `asyncio.timeout` (below) |
 | `Nova()` / `cell.controller()` have no connect timeout or retry | LIFE-003 | Wrap in `asyncio.timeout` + bounded retry (below) |
 | `@nova.program` registry silently replaces duplicate ids | STR-001 | Give every program an explicit unique `id=` |
-| Before `resume_on_io_release` exists, `execute(..., pause_on_io=...)` returns at an IO pause and nothing resumes it | IO-008 | Stop conditions: fine as is. Motion enable: upgrade the SDK |
+| Before `resume_on_io_release` exists, `execute(..., pause_on_io=...)` returns at an IO pause and nothing resumes it | IO-008 | Stop conditions: fine as is. Motion enable: upgrade the SDK and pass `resume_on_io_release=True` |
 
 Report the workaround as the fix and mention the gap in one line. Do not invent SDK parameters.
 
@@ -175,11 +175,16 @@ Check the installed SDK first; the meaning of `pause_on_io` depends on it:
 uv run python -c "import inspect, nova; print('resume_on_io_release' in str(inspect.signature(nova.cell.MotionGroup.execute)))"
 ```
 
-- `True`: `pause_on_io` **resumes** by default — `execute()` waits while the condition holds and
-  continues to the target once it clears. A stop condition must pass
-  `resume_on_io_release=False`, or it drives on into the part.
+- `True`: `pause_on_io` is still a stop condition by default — `execute()` returns where the
+  robot stopped. A motion-enable signal must pass `resume_on_io_release=True`; then `execute()`
+  waits while the condition holds and continues to the target once it clears. The SDK resumes
+  with a new start, not with the controller's `PauseOnIO.auto_resume`.
 - `False`: `execute()` returns at the IO pause and nothing resumes it — a stop condition. A
   motion-enable signal does not work as intended there; the robot stays at the pause location.
+
+Flag `resume_on_io_release=True` on a sensor condition (contact, part present, force): it drives
+on into the part once the reading drops. Some pre-release builds resumed by default; code written
+against them that omits the argument now stops instead of resuming.
 
 Motion enable (the robot moves only while the PLC signal is `True`; a lost bus reads `False`):
 
@@ -187,7 +192,7 @@ Motion enable (the robot moves only while the PLC signal is `True`; a lost bus r
 from nova.cell import motion_enable_signal
 
 enable = motion_enable_signal(cfg.SIG_MOTION_ENABLE)  # bus IO by default
-await mg.plan_and_execute(actions, tcp, pause_on_io=enable)
+await mg.plan_and_execute(actions, tcp, pause_on_io=enable, resume_on_io_release=True)
 ```
 
 For a bus-IO condition the SDK also pauses the robot itself if the bus-IO service goes away (the
@@ -206,9 +211,8 @@ contact = api.models.PauseOnIO(
     comparator=api.models.Comparator.COMPARATOR_EQUALS,
     io_origin=api.models.IOOrigin.BUS_IO,
 )
-await mg.plan_and_execute(
-    [linear(probe_end, settings=SLOW)], tcp, pause_on_io=contact, resume_on_io_release=False
-)
+# resume_on_io_release defaults to False: the call returns at the stop.
+await mg.plan_and_execute([linear(probe_end, settings=SLOW)], tcp, pause_on_io=contact)
 # Returned where the robot stopped: contact, or the end of the probe path. Check which.
 if not (await get_bus_io_value([cfg.SIG_CONTACT])).get(cfg.SIG_CONTACT):
     raise RuntimeError("No contact within the probe distance")
@@ -218,8 +222,8 @@ A lost bus under a stop condition pauses the robot and raises `IOConditionUnavai
 than returning as if the condition fired.
 
 Several motion groups that move together pause on **one** signal:
-`MultiMotionGroup.execute(trajectory, pause_on_io=enable)` attaches it to every group and resumes
-them together through the start barrier; a controller-IO condition is rejected when the groups
+`MultiMotionGroup.execute(trajectory, pause_on_io=enable, resume_on_io_release=True)` attaches it
+to every group and resumes them together through the start barrier; a controller-IO condition is rejected when the groups
 span controllers. Per-group signals are for groups that move independently.
 
 Symbols: `nova.cell.motion_enable_signal`, `nova.cell.IOConditionWatcher` (gate non-motion steps

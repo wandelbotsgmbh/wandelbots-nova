@@ -23,10 +23,13 @@ What the driver does, per stop of the movement:
   release and starting again covers that and the ordinary second pause alike.
 - **a watcher failed** (e.g. the NATS subscription for the bus-loss guard): pause the
   robot and raise the error at once, instead of moving on unguarded.
+- **the SDK's own pause failed** (it raised, or the robot did not settle within
+  ``_PAUSE_SETTLE_TIMEOUT_SECS``): log an error and raise
+  :class:`~nova.cell.io_condition.IOConditionUnavailable` at once. Nothing guards
+  the robot then, so the execution must not go on waiting for the signal.
 """
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from enum import Enum
@@ -97,7 +100,8 @@ class IOPauseDriver(Generic[R]):
 
         Raises:
             IOConditionUnavailable: The signal source went away under a stop condition,
-                or a watcher could not observe it; the robot was paused first.
+                or a watcher could not observe it; the robot was paused first. Also
+                when the SDK's own pause failed, so the robot may still be moving.
         """
         operation = self._operation
         resumed = False
@@ -174,11 +178,35 @@ class IOPauseDriver(Generic[R]):
         raise AssertionError("asyncio.wait returned without a completed awaitable")
 
     async def _pause_and_settle(self) -> None:
-        pause = self._pause()
-        if pause is None:
-            return
-        with contextlib.suppress(Exception):
+        """Pause the robot from the SDK and wait until it stands.
+
+        Raises:
+            IOConditionUnavailable: The pause failed or did not settle in time. The
+                controller is not evaluating the condition (or the SDK cannot watch
+                it), so nothing guards the robot; the execution must end now.
+        """
+        try:
+            pause = self._pause()
+            if pause is None:
+                return  # nothing is moving
             await asyncio.wait_for(pause, _PAUSE_SETTLE_TIMEOUT_SECS)
+        except Exception as error:
+            if isinstance(error, TimeoutError):
+                reason = f"the robot did not stop within {_PAUSE_SETTLE_TIMEOUT_SECS:.0f} s"
+            else:
+                reason = f"the pause failed: {error!r}"
+            logger.error(
+                "Could not pause the movement from the SDK at location %s (%s); the robot "
+                "may still be moving and nothing watches the pause signal — ending the "
+                "execution",
+                self._location(),
+                reason,
+            )
+            raise IOConditionUnavailable(
+                f"The SDK had to pause the robot because the pause signal can no longer be "
+                f"watched, but {reason}; the robot may still be moving at location "
+                f"{self._location()}"
+            ) from error
 
 
 async def _call(wait: Callable[[], Awaitable[None]]) -> None:

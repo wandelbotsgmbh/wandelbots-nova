@@ -89,7 +89,7 @@ class TestDelegation:
             groups=group_args,
             external_tool_coordinate_system=None,
             pause_on_io=None,
-            resume_on_io_release=True,
+            resume_on_io_release=False,
         )
 
     async def test_attach_delegates_to_the_executor(self):
@@ -138,7 +138,7 @@ class TestDelegation:
             actions=actions,
             external_tool_coordinate_system=None,
             pause_on_io=None,
-            resume_on_io_release=True,
+            resume_on_io_release=False,
         )
 
     async def test_plan_and_execute_forwards_tcp_and_groups_orthogonally(self):
@@ -161,7 +161,7 @@ class TestDelegation:
             actions=actions,
             external_tool_coordinate_system=None,
             pause_on_io=None,
-            resume_on_io_release=True,
+            resume_on_io_release=False,
         )
 
     async def test_execute_does_not_touch_the_planner(self):

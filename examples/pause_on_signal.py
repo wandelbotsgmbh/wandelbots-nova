@@ -3,15 +3,17 @@ Example: a motion-enable signal per robot — the robot moves only while its IO 
 
 ``execute()`` / ``plan_and_execute()`` accept ``pause_on_io``: an IO condition the robot
 controller watches while it runs the trajectory. While the condition holds, the controller
-pauses the robot gracefully on path; the SDK keeps the execution open, waits for the
-condition to clear and resumes, so the ``await`` returns only when the trajectory is
-traversed (see docs/architecture/adr/002-io-pause-is-resumable.md).
+pauses the robot gracefully on path. With ``resume_on_io_release=True`` the SDK keeps the
+execution open, waits for the condition to clear and resumes, so the ``await`` returns only
+when the trajectory is traversed (see docs/architecture/adr/002-io-pause-is-resumable.md).
+Without it the condition is a stop condition and the ``await`` returns where the robot
+stopped.
 
 ``motion_enable_signal(io)`` builds the fail-safe form of that condition: the robot is
 allowed to move while the signal reads True and pauses as soon as it reads False. A PLC
 drops the signal to stop the robot — and a broken wire or a lost Profinet connection reads
-False as well, so the robot stops in that case too. Resume is automatic once the signal is
-back.
+False as well, so the robot stops in that case too. With ``resume_on_io_release=True`` the
+robot resumes once the signal is back.
 
 The signal is per motion group: give every robot its own signal to stop them individually,
 or the same signal to several robots to stop them together. Both controller IOs
@@ -98,6 +100,9 @@ async def main(ctx: ProgramContext):
                 pause_on_io=motion_enable_signal(
                     ENABLE_IO[controller_name], api.models.IOOrigin.CONTROLLER
                 ),
+                # Pause while the signal is low and drive on once it is back; the
+                # default (False) would end the motion where it stopped.
+                resume_on_io_release=True,
             )
             print(f"{controller_name}: trajectory finished")
 

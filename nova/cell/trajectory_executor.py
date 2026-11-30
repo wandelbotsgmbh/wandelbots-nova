@@ -153,7 +153,7 @@ class TrajectoryExecutor:
         external_tool_coordinate_system: Mapping[str, str | None] | None = None,
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
-        resume_on_io_release: bool = True,
+        resume_on_io_release: bool = False,
     ) -> None:
         """Execute the trajectory front to end, synchronized through the barrier.
 
@@ -166,13 +166,13 @@ class TrajectoryExecutor:
         :meth:`attach`).
 
         ``pause_on_io`` is one condition for the whole ensemble (see :meth:`attach`).
-        With ``resume_on_io_release`` (the default) the call waits while it holds and
-        then starts every group again through the barrier, so the groups set off
-        together from where they stopped; it returns at the end of the trajectory.
-        Like :meth:`MotionGroup.execute`, a bus-IO condition is also guarded against
-        the bus-IO service going away: the SDK then pauses the groups itself. With
-        ``resume_on_io_release=False`` the condition is a stop condition: the call
-        returns where the groups stopped.
+        By default (``resume_on_io_release=False``) the condition is a stop
+        condition: the call returns where the groups stopped. With
+        ``resume_on_io_release=True`` the call waits while it holds and then starts
+        every group again through the barrier, so the groups set off together from
+        where they stopped; it returns at the end of the trajectory. Like
+        :meth:`MotionGroup.execute`, a bus-IO condition is also guarded against the
+        bus-IO service going away: the SDK then pauses the groups itself.
 
         Raises:
             IOConditionUnavailable: The condition's source cannot be observed.
