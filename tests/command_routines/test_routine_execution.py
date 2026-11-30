@@ -24,8 +24,9 @@ def _plan(**kwargs) -> api.models.PlanCommandRoutineResponse:
         joint_trajectory=api.models.JointTrajectory(
             joint_positions=[[0.0] * 6, [0.1] * 6], times=[0.0, 1.0], locations=[0.0, 1.0]
         ),
-        motions=[api.models.CommandRoutinePlanMotion(command_index=0)],
-        commands=[],
+        commands=[
+            api.models.CommandRoutinePlanCommand(location=0.0, command=move_joint_ptp([0.0] * 6))
+        ],
         **kwargs,
     )
 
@@ -33,6 +34,7 @@ def _plan(**kwargs) -> api.models.PlanCommandRoutineResponse:
 def _run(state=api.models.CommandRoutineRunState.RUNNING) -> api.models.CommandRoutineRun:
     return api.models.CommandRoutineRun(
         run="run-1",
+        controller="test-controller",
         command_routine="routine",
         state=state,
         created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
@@ -83,16 +85,16 @@ class TestPlan:
         # WHEN
         plan = await routine.plan(motion_group)
 
-        # THEN NOVA plans it for this controller and motion group, and the routine stays as authored
+        # THEN NOVA plans it for this controller and motion group, the routine itself stays as authored
         request = routines_api.plan_command_routine.await_args.kwargs[
             "plan_command_routine_request"
         ]
         assert routines_api.plan_command_routine.await_args.kwargs["cell"] == "test_cell"
         assert request.controller == "test-controller"
-        assert request.motion_group_override == api.models.MotionGroupReference(
-            id="0@test-controller"
+        assert request.command_routine == routine.model_copy(
+            update={"motion_group": api.models.MotionGroupReference(id="0@test-controller")}
         )
-        assert request.command_routine == routine
+        assert routine.motion_group == api.models.MotionGroupReference(id="0@other")
         assert plan.joint_trajectory.times == [0.0, 1.0]
         routines_api.start_command_routine_run.assert_not_awaited()
 
@@ -101,7 +103,7 @@ class TestPlan:
     ):
         # GIVEN
         routines_api.plan_command_routine.return_value = api.models.PlanCommandRoutineResponse(
-            command_routine="routine", motions=[], commands=[]
+            command_routine="routine", commands=[]
         )
 
         # WHEN
@@ -123,11 +125,13 @@ class TestExecute:
         planned = await routines_api.plan_command_routine()
         request = _start_request(routines_api)
         assert request.joint_trajectory == planned.joint_trajectory
-        assert request.motions == planned.motions
-        assert request.controller == "test-controller"
+        assert request.commands == planned.commands
+        assert routines_api.start_command_routine_run.await_args.kwargs["controller"] == (
+            "test-controller"
+        )
         assert request.motion_group == api.models.MotionGroupReference(id="0@test-controller")
 
-    async def test_routine_of_this_motion_group_is_not_overridden_when_planned(
+    async def test_routine_of_this_motion_group_is_planned_as_it_is(
         self, motion_group, routines_api
     ):
         # GIVEN a routine that names this motion group
@@ -136,12 +140,12 @@ class TestExecute:
         # WHEN
         await routine.execute(motion_group)
 
-        # THEN NOVA plans it with its own setup: only the controller is passed
+        # THEN
         request = routines_api.plan_command_routine.await_args.kwargs[
             "plan_command_routine_request"
         ]
         assert request.controller == "test-controller"
-        assert request.motion_group_override is None
+        assert request.command_routine is routine
 
     async def test_routine_of_another_motion_group_is_planned_and_run_on_this_one(
         self, motion_group, routines_api
@@ -156,10 +160,9 @@ class TestExecute:
         plan_request = routines_api.plan_command_routine.await_args.kwargs[
             "plan_command_routine_request"
         ]
-        assert plan_request.motion_group_override == api.models.MotionGroupReference(
+        assert plan_request.command_routine.motion_group == api.models.MotionGroupReference(
             id="0@test-controller"
         )
-        assert plan_request.command_routine == routine
         assert _start_request(routines_api).motion_group.id == "0@test-controller"
 
     async def test_runs_a_given_plan_without_planning_again(self, motion_group, routines_api):
@@ -217,7 +220,7 @@ class TestStop:
 
         # THEN
         routines_api.stop_command_routine_run.assert_awaited_once_with(
-            cell="test_cell", run="run-1"
+            cell="test_cell", controller="test-controller", run="run-1"
         )
         assert stopped.state == api.models.CommandRoutineRunState.STOPPED
 

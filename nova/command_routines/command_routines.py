@@ -158,22 +158,22 @@ class CommandRoutine(api.models.CommandRoutine):
             raise _dataset_error(exc) from exc
         return cls.model_validate(resolved.model_dump())
 
-    def _motion_group_override(
-        self, motion_group: MotionGroup
-    ) -> api.models.MotionGroupReference | None:
-        """The routine runs on ``motion_group`` whatever motion group it names; none if the same."""
+    def _on(self, motion_group: MotionGroup) -> CommandRoutine:
+        """The routine naming ``motion_group``; NOVA runs a routine on the motion group it names."""
         if self.motion_group is not None and self.motion_group.id == motion_group.id:
-            return None
-        return api.models.MotionGroupReference(id=motion_group.id)
+            return self
+        return self.model_copy(
+            update={"motion_group": api.models.MotionGroupReference(id=motion_group.id)}
+        )
 
     async def plan(self, motion_group: MotionGroup) -> api.models.PlanCommandRoutineResponse:
         """Let NOVA plan the routine for ``motion_group`` without moving the robot.
 
         NOVA plans it with the routine's own context; a routine that names another motion group is
-        planned with the setup NOVA describes for ``motion_group``. The plan holds the trajectory
-        (``joint_trajectory``, absent for an I/O-only routine) and where each command happens on it.
-        What is drawn is what runs: pass the plan to :meth:`execute` and the run follows it without
-        planning again.
+        planned for ``motion_group`` with the routine's ``motion_group_setup``. The plan holds the
+        trajectory (``joint_trajectory``, absent for an I/O-only routine) and where each command
+        happens on it. What is drawn is what runs: pass the plan to :meth:`execute` and the run
+        follows it without planning again.
 
         Raises:
             CommandRoutineError: NOVA rejects the routine; the error names the command.
@@ -183,9 +183,7 @@ class CommandRoutine(api.models.CommandRoutine):
             return await motion_group.api_client.command_routines_api.plan_command_routine(
                 cell=motion_group.cell,
                 plan_command_routine_request=api.models.PlanCommandRoutineRequest(
-                    command_routine=self,
-                    controller=motion_group.controller_id,
-                    motion_group_override=self._motion_group_override(motion_group),
+                    command_routine=self._on(motion_group), controller=motion_group.controller_id
                 ),
             )
         except api.ApiException as exc:
@@ -210,14 +208,12 @@ class CommandRoutine(api.models.CommandRoutine):
         if plan is None:
             plan = await self.plan(motion_group)
         placed = plan.model_copy(
-            update={
-                "controller": motion_group.controller_id,
-                "motion_group": api.models.MotionGroupReference(id=motion_group.id),
-            }
+            update={"motion_group": api.models.MotionGroupReference(id=motion_group.id)}
         )
         try:
             return await motion_group.api_client.command_routines_api.start_command_routine_run(
                 cell=motion_group.cell,
+                controller=motion_group.controller_id,
                 start_command_routine_run_request=api.models.StartCommandRoutineRunRequest.model_validate(
                     placed.model_dump()
                 ),
@@ -234,13 +230,13 @@ class CommandRoutine(api.models.CommandRoutine):
         Stopping a run that already ended succeeds and leaves its state unchanged.
 
         Args:
-            motion_group: A motion group of the cell the run belongs to.
+            motion_group: A motion group of the controller the run belongs to.
             run: The run, or its id, as returned by :meth:`execute`.
         """
         run_id = run if isinstance(run, str) else run.run
         try:
             return await motion_group.api_client.command_routines_api.stop_command_routine_run(
-                cell=motion_group.cell, run=run_id
+                cell=motion_group.cell, controller=motion_group.controller_id, run=run_id
             )
         except api.ApiException as exc:
             raise error_from_api_exception(exc) from exc
