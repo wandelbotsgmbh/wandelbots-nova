@@ -49,10 +49,11 @@ Commitments that define the engine:
 - **Waits run at a stop, client-side.** `wait_for_io` and `wait_for_time` are evaluated by
   the cursor while the robot stands. A wait that times out fails its operation and keeps the
   session, so the caller can repeat it or end the run.
-- **Pause on IO has two paths.** A condition on one controller IO uses the controller's own
-  `pause_on_io`, and the cursor resumes when the condition clears (ADR 002). Every other
-  condition (compound, bus IO) is watched by the cursor, which pauses and resumes the
-  movement itself.
+- **Pause on IO has two paths.** Where the controller's own `pause_on_io` covers the
+  condition, the cursor uses it and resumes when the condition clears, with `IOPauseDriver`
+  (ADR 002). Every other condition is watched by the cursor, which pauses and resumes the
+  movement itself. Either way the condition is observed over push only, through
+  `IOConditionWatcher`; the cursor never polls the API.
 - **Speed changes without a new start.** A speed change is sent on the open connection while
   the robot moves.
 - **Several tools.** A change of TCP or payload ends a leg. The cursor runs one leg per
@@ -142,8 +143,9 @@ Commitments that define the engine:
   the controller stopping a blended path at the requested location in both directions, which
   an integration test pins.
 - **A tool change is a standstill**, and reconnecting takes time there.
-- **A pause watched client-side reacts later than the controller's own** (polling plus a
-  round trip). Accepted for compound conditions.
+- **A pause watched client-side reacts later than the controller's own** (the pushed value
+  has to arrive, then the pause request goes out). Accepted for the conditions the controller
+  does not cover.
 - **Outputs fire once going forward and never going backward.** For routines this improves
   on ADR 001's accepted re-fire at the resume location. After backward travel, outputs ahead
   fire again unless the caller decides otherwise; a list of outputs to skip is deferred.
