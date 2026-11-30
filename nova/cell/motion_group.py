@@ -57,9 +57,15 @@ def split_actions_into_batches(actions: list[Action]) -> list[list[Action]]:
     Splits the list of actions into batches of actions, collision free motions and waits.
     Actions are sent to plan_trajectory API and collision free motions are sent to plan_collision_free_ptp API.
     Waits generate a trajectory with the same start and end position.
+
+    Write actions are left out: they carry no joint samples, and their IO overlay is derived
+    from the full action list at execute time (see ``located_writes``). Batching them would
+    leave a write next to a collision free motion or a wait alone in a batch with no motion.
     """
     batches: list[list[Action]] = []
     for action in actions:
+        if isinstance(action, WriteAction):
+            continue
         if (
             # Start a new batch if:
             not batches  # first action no batches yet
@@ -72,6 +78,21 @@ def split_actions_into_batches(actions: list[Action]) -> list[list[Action]]:
         else:
             batches[-1].append(action)
     return batches
+
+
+def _warn_on_writes_after_waits(actions: list[Action]) -> None:
+    """Warn about writes that follow a wait: IO is anchored to path locations, and a wait does
+    not advance the location, so such a write is set when the wait starts, not when it ends."""
+    last_non_write: Action | None = None
+    for action in actions:
+        if not isinstance(action, WriteAction):
+            last_non_write = action
+        elif action.at is None and isinstance(last_non_write, WaitAction):
+            logger.warning(
+                "io_write(%r) follows a wait(): it is set when the wait starts, not when it ends. "
+                "Waits do not advance the path location that IO writes are anchored to.",
+                action.key,
+            )
 
 
 def _find_and_sort_best_joint_solutions(
@@ -1037,7 +1058,13 @@ class MotionGroup(AbstractRobot):
 
         # TODO: can be done in parallel, would be a big performance boost
         all_trajectories = []
-        for batch in split_actions_into_batches(actions):
+        batches = split_actions_into_batches(actions)
+        if not batches:
+            raise ValueError(
+                "The action list has no motion or wait to plan; it carries only writes."
+            )
+        _warn_on_writes_after_waits(actions)
+        for batch in batches:
             if len(batch) == 0:
                 raise ValueError("Empty batch of actions")
 
