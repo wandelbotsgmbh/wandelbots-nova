@@ -150,6 +150,7 @@ class SimulatedRobot(ConfigurablePeriphery, AbstractRobot):
         motion_group_setup: api.models.MotionGroupSetup | None = None,
         payload_override: str | api.models.Payload | None = None,
         singularity_handling: api.models.SingularityHandling | None = None,
+        external_tool_coordinate_system: str | None = None,
     ) -> api.models.JointTrajectory:
         """
         A simple example planner that:
@@ -258,6 +259,7 @@ class SimulatedRobot(ConfigurablePeriphery, AbstractRobot):
         *,
         state_stream_rate_msecs: int | None = None,
         resume_on_io_release: bool = True,
+        external_tool_coordinate_system: str | None = None,
     ) -> AsyncGenerator[MotionState, None]:
         """
         Executes the given joint_trajectory by simulating the robot's motion.

@@ -150,6 +150,7 @@ class TrajectoryExecutor:
         tcp: Mapping[str, str | None] | None = None,
         groups: Mapping[str, GroupArgs] | None = None,
         actions: ActionsLike | None = None,
+        external_tool_coordinate_system: Mapping[str, str | None] | None = None,
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
         resume_on_io_release: bool = True,
@@ -178,7 +179,12 @@ class TrajectoryExecutor:
         """
         watcher = self._io_condition_watcher(pause_on_io)
         async with self.attach(
-            trajectory, tcp=tcp, actions=actions, groups=groups, pause_on_io=pause_on_io
+            trajectory,
+            tcp=tcp,
+            actions=actions,
+            groups=groups,
+            external_tool_coordinate_system=external_tool_coordinate_system,
+            pause_on_io=pause_on_io,
         ) as cursor:
             if pause_on_io is None or watcher is None:
                 await cursor.forward()
@@ -235,6 +241,7 @@ class TrajectoryExecutor:
         tcp: Mapping[str, str | None] | None = None,
         groups: Mapping[str, GroupArgs] | None = None,
         actions: ActionsLike | None = None,
+        external_tool_coordinate_system: Mapping[str, str | None] | None = None,
         pause_on_io: api.models.PauseOnIO | None = None,
     ) -> AsyncGenerator[MultiTrajectoryCursor, None]:
         """Open a session for interactive control: load the trajectory, open the
@@ -273,7 +280,14 @@ class TrajectoryExecutor:
             motion_group = self._motion_groups[name]
             group_args = (groups or {}).get(name) or GroupArgs()
             group_tcp = tcp.get(name) if tcp is not None else None
-            trajectory_id = await motion_group._load_planned_motion(joint_trajectory, group_tcp)
+            group_external_tool = (
+                external_tool_coordinate_system.get(name)
+                if external_tool_coordinate_system is not None
+                else None
+            )
+            trajectory_id = await motion_group._load_planned_motion(
+                joint_trajectory, group_tcp, group_external_tool
+            )
             # Bind the rate so the cursor still receives a zero-arg stream
             # factory; with no rate the bare bound method already is one.
             state_stream_source = (
