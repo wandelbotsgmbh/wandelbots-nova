@@ -30,7 +30,13 @@ at the routine's start joint position, so move it there first.
 ## From code
 
 ```python
-from nova.command_routines import CommandRoutine, command_routine, move_joint_ptp, move_linear, set_io
+from nova.command_routines import (
+    CommandRoutine,
+    command_routine,
+    move_joint_ptp,
+    move_linear,
+    set_io,
+)
 
 routine = command_routine(
     "my-routine",
