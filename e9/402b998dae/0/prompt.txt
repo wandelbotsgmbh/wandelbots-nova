@@ -1,0 +1,420 @@
+Have a look at https://code.wabo.run/customer-projects/audi/cell-plc-simulation/-/blob/main/nova/sdk_fix/interlock_release_fix.py?ref_type=heads which is a wrapper some user build to fix an issue with the interlocks can you verify and compare this to the current state
+
+---
+
+put it into feat/zone-interlock-nats
+
+---
+
+what is the current state of affairs in this session?
+
+---
+
+push it and merge into lab/pause-auto-resume
+
+---
+
+Yes, do the analysis but also maybe have a look at the existing sessions and whether is one where we already did that.
+
+---
+
+pr #516 is close to being merged
+let's continue with step 2 in the list
+
+---
+
+did you find https://github.com/linuxcontainers/alpine
+
+---
+
+go with the composite action
+
+---
+
+rebase #516 and #544 on main
+
+---
+
+show me the table of steps again
+
+---
+
+create pr for #1 now
+
+---
+
+check how his commits would apply to main
+there is a client version already specified in PR #538 which has the relevant external tcp additions
+what we need is the same main additions (datasets) we pulled into lab/pause-auto-resume-main
+
+---
+
+prepare lab/pause-auto-resume-main with main and his branch merged
+
+---
+
+<task-notification>
+plannotator: its classic.PermissionRequest hook was skipped. "cc-plugin-sec-default" runs first and sent the event on past it.
+</task-notification>
+
+---
+
+yes, fix the #544 findings first
+
+---
+
+<task-notification>
+<task-id>b3xmybk1d</task-id>
+<tool-use-id>toolu_01QWoGTUy6ducVHzbYmHQzr5</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/b3xmybk1d.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the two-robot interlock example live" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bvu6l8iiz</task-id>
+<tool-use-id>toolu_01Dbc23ex7YF8noSn6hQ2pWE</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/bvu6l8iiz.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun the two-robot interlock example live" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+I looked at the rerun visu but there they move inside the zone together quite a lot does this branch have the time rerun time scaling fix ?
+
+---
+
+remove hints and traces regarding the actual customer Audi and regarding the VASS standard from the PR description and maybe comments.
+
+---
+
+Can please answer the comments to the PR for which you build the fixes.
+
+---
+
+the SAST CI job for uv dependencies fails, can you update the relevant dependencies
+
+---
+
+#544 and #547 and #553 are all merged, what are the next steps / open tasks now?
+
+---
+
+analyse the current state of the topics we were working on and reassess the situation and way forward
+
+---
+
+okay, let's start with step 1
+
+---
+
+<task-notification>
+<task-id>bjynccx50</task-id>
+<tool-use-id>toolu_01LsQu1wz5hL1fxTH7tGJNP3</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/bjynccx50.output</output-file>
+<status>completed</status>
+<summary>Background command "Run ty and the full unit suite again" completed (exit code -1)</summary>
+</task-notification>
+
+---
+
+okay push and check CI now
+
+---
+
+<task-notification>
+<task-id>b5rv6iv94</task-id>
+<tool-use-id>toolu_01FVPg4gSzz3J9Xuy6kLGJU5</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/b5rv6iv94.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for the re-run and report results" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b0ja56rj0</task-id>
+<tool-use-id>toolu_01VboAWY5AnxuvtzwUizEanG</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/b0ja56rj0.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for the full re-run and report each job" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+merged #564
+
+---
+
+I restarted claude and herdr which it was running in, can you check whether network is now allowed again?
+
+---
+
+try again i restarted the 23224 daemon
+
+---
+
+try again i restarted iterm
+
+---
+
+outside of hertr again
+
+---
+
+can you check network from here again. should be new herdr server
+
+---
+
+so back to the SDK work, how do we proceed
+
+---
+
+what is the CI problem with #569
+
+---
+
+prepare the fix
+
+---
+
+yes push and open if it is still necessary
+
+---
+
+update #552 from main and get it reviewed
+
+---
+
+<task-notification>
+<task-id>boy2yi2dy</task-id>
+<tool-use-id>toolu_01P9nkZTFPA8AYUr4rqNXu65</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/boy2yi2dy.output</output-file>
+<status>completed</status>
+<summary>Background command "Watch CI on PR 552's updated head" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+for #552 pls check whether a reconnect is really needed or whether there is some way of "unterbrechungsfreier" token renewal
+
+---
+
+one other thing, a colleague mentioned that the timeout for the cluster internal nats user might be longer than one hour now, can you verify that?
+
+---
+
+yes please update it
+
+---
+
+there is the python library called tenacity. Please evaluate whether it would be more sensible to use its functionality for our reconnection machinery!
+
+---
+
+<task-notification>
+<task-id>a59f2d2bdfa382cce</task-id>
+<tool-use-id>toolu_01Nxja9Eu8H8RKn6oLQXyrpM</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/a59f2d2bdfa382cce.output</output-file>
+<status>completed</status>
+<summary>Agent "Find hand-rolled retry loops in SDK" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>On `origin/main` there are only two real retry loops in production code: the interlock acquire and a TCP-creation poll. Neither uses exponential backoff. The only exponential backoff anywhere is on the `fix/nats-reconnect-on-login-expiry` branch. No retry library is a dependency: `pyproject.toml` lists none of tenacity, backoff, stamina or retrying (`urllib3` is there, but its `Retry` isn't used in production code).
+
+| Location | What it retries | Policy | Catches | Stops on | ~Lines |
+|---|---|---|---|---|---|
+| `/Users/q/0code/nova-python-sdk/nova/interlock/client.py:268` (`_acquire`) | NATS KV `create` per lock key; on conflict it rolls back and starts over | Deadline from `timeout`; waits via `_wait_for_change` (capped at 5s) plus `random() * poll_interval` jitter; logs on attempt 1 and every 50th | Only the "wrong last sequence" conflict; anything else rolls back and re-raises (`BaseException`, so cancellation is cleaned up too) | Success, deadline (`InterlockTimeout`), cancellation | ~65 |
+| `/Users/q/0code/nova-python-sdk/nova/interlock/client.py:372` (`_wait_for_change`) | KV watch until the key is deleted or purged | Bounded by `max_wait`; if no watch is available, one jittered sleep of `poll_interval*(1+rand)` | Any `Exception` from `watch()` or `updates()`: it falls back or returns | Deadline, delete event, cancellation | ~35 |
+| `/Users/q/0code/nova-python-sdk/nova/cell/motion_group.py:712` | Polls `tcps()` until a new virtual TCP shows up (marked TODO workaround) | Fixed 1s, counts down `timeout` | `KeyError` only (HTTP errors propagate) | Timeout (`TimeoutError`) | ~9 |
+| `/Users/q/0code/nova-python-sdk/nova/cell/multi_trajectory_cursor.py:123` | Polls bus IO read-back until it matches | Fixed `_IO_POLL_INTERVAL`, inside `asyncio.timeout(_TRIGGER_CONFIRM_TIMEOUT)` | None | Timeout, cancellation | 2 |
+| `/Users/q/0code/nova-python-sdk/nova/cell/simulation.py:403` | Simulated IO polling (`wait_for_bool_io`) | Fixed 0.1s, no limit | None | Cancellation only | 2 |
+| `/Users/q/0code/nova-python-sdk/nova/program/runner.py:345` (`stopper`) | Thread-side check for stop or cancellation | `Event.wait(0.2)`, no limit | None | Sync stop event or anyio cancellation | 3 |
+| `/Users/q/0code/nova-python-sdk/nova/cell/movement_controller/trajectory_cursor.py:1577` | Emits a motion event every 0.2s (not a retry) | Fixed interval, no limit | None | Cancellation only | ~11 |
+| Branch only: `nova/core/nova.py:161` (`_reopen_with_backoff`) | Full `self.open()` after nats-py's own reconnect attempts run out | Exponential `delay*2`, 2s up to 60s, no jitter, no attempt limit | `Exception` | `self._closing` flag or success. A task is started from `_on_nats_closed`, and only if none is already running | ~10 |
+
+Ruled out as non-retry: the loops at `state_stream.py:95/168/321`, `trajectory_cursor.py:1257`, `multi_trajectory_cursor.py:280` and `tuner.py:149` are queue, event or command loops. `cell.py:270` is a single `wait_for`. `runner.py:439` sleeps 0.05s and then re-raises, so it doesn't retry. Nothing in `novax/` or `nova_rerun_bridge/` matched any of the retry patterns.
+
+**How consistent the patterns are:** each loop is written its own way. The interlock code is careful (deadline, jitter, rollback, cancellation-safe), while the others are simple fixed-interval polls with their own timeout handling. Most of them poll for a condition rather than retry a network call. Recovery of the NATS connection on `main` depends entirely on nats-py's built-in reconnect, and `main` sets no reconnect settings (no `max_reconnect_attempts` or `reconnect_time_wait`). So the branch's loop is the SDK's first hand-written reconnect, and the only exponential policy. It also has no jitter, unlike the interlock code.</result>
+<usage><subagent_tokens>36097</subagent_tokens><tool_uses>6</tool_uses><duration_ms>34933</duration_ms></usage>
+</task-notification>
+
+---
+
+Plannotator: Plan v1 (pn-5de304) — Approved.
+Target: /Users/q/.claude/plans/there-is-the-python-lucky-crane.md
+
+Plan approved. You now have full tool access (read, bash, edit, write). Execute the plan in /Users/q/.claude/plans/there-is-the-python-lucky-crane.md. Saved to: /Users/q/.plannotator/plans/evaluation-use-tenacity-for-th-2026-11-24-approved.md
+
+Call ExitPlanMode once more with the approved plan, without editing the plan file first; it will be allowed.
+
+---
+
+<task-notification>
+plannotator: its classic.PermissionRequest hook was skipped. "cc-plugin-sec-default" runs first and sent the event on past it.
+</task-notification>
+
+---
+
+We have a new test instance at 172.31.10.98 the old one 172.31.10.190 is gone now
+
+---
+
+No, we fix it in #548
+
+---
+
+give me a link to where I can see the AnchoredPose spec
+
+---
+
+on which branch is that on our service manager clone
+
+---
+
+<task-notification>
+<task-id>bttwcsw6s</task-id>
+<tool-use-id>toolu_01UUn5RdStDtYqd1Bjj5JNMv</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/bttwcsw6s.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for #548 CI to finish" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+Where is the portal instance created in the CI ?
+
+---
+
+#574 merged, continue with #562 now
+
+---
+
+<task-notification>
+<task-id>bvyt53645</task-id>
+<tool-use-id>toolu_01TxYLPSTkrnHkJYF6WhEA3C</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/bvyt53645.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for #562 CI and summarize integration" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+looks finished now
+
+---
+
+<task-notification>
+<task-id>bv6cz02ng</task-id>
+<tool-use-id>toolu_01WVKMgN4V5CmwNgDC2ygoPV</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/bv6cz02ng.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for #562 integration run" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+#562 merged, what's next?
+
+---
+
+<task-notification>
+<task-id>betpdhdl0</task-id>
+<tool-use-id>toolu_01PAvGbezesykLVhHfo9jyuK</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/betpdhdl0.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun typecheck and unit tests with all extras" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bi5w9p4yr</task-id>
+<tool-use-id>toolu_01N5akxyJ7RJ8sWPUwBF8J1S</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-q-0code-nova-python-sdk/a7d5adb5-e4f7-4c8c-bc56-5c9b3b0003ec/tasks/bi5w9p4yr.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun unit tests on merged tree, capture pytest exit code" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+address review comments to 572
+
+---
+
+There is a session for nova-developer-tools called "routine service" which now builds the commandRoutineCursor in the SDK, but it also was suggestiong some other changes can you have a look how we sync the work
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/55870.sock" from-name="nova-developer-tools-92" from-mode="prompting">
+SDK changes from the routines-v0 session: two additions, no edits to existing SDK code; list below.
+Worktree /Users/q/0code/nova-python-sdk-routines-v0. I will not touch feat/pause-on-io.
+
+1. ADR 004, "Execute planned command routines with a CommandRoutineCursor; planning stays with the caller".
+   Files: docs/architecture/adr/004-command-routine-cursor.md (new), docs/architecture/adr/README.md (one index line).
+   Touches TrajectoryCursor / state machine / MotionGroup.execute / io_condition: no (docs only).
+   State: commit 13467ca4 on branch chore/adr-004-command-routine-cursor, pushed, no PR. It sits on top of the old split commits, so it assumes ADR 002 and 003 exist; the number is free to change.
+   Known wrong after your message: it says compound and bus-IO pause conditions are watched "with polling". I will reword to push-only observation via IOConditionWatcher once the owner agrees; nothing is built on that sentence yet.
+
+2. The cursor itself (first cut, forward travel only).
+   Files, all new: nova/command_routines/planned.py (PlannedCommandRoutine, Leg, Stop, PlannedCommand), nova/command_routines/cursor.py (CommandRoutineCursor, attach_command_routine, CommandRoutineIO protocol, events, errors), tests/command_routines/test_command_routine_cursor.py (31 tests, faked streams).
+   Touches TrajectoryCursor / state machine / MotionGroup.execute / io_condition: no edits. It imports from them:
+   - trajectory_cursor: Intent, OperationHandler, OperationType, MotionGroupStateSource, init_movement_gen, and the private _resolve_state_stream.
+   - trajectory_state_machine: TrajectoryExecutionMachine with the kwargs standstill, strict, trajectory, prismatic_joints; it calls expect_start(pause_requested=...), arm(), request_pause(), process_motion_state and reads is_pending/is_armed/is_executing/is_ending/is_pausing/is_paused/is_ended/is_error, failure_reason, failed_frame.
+   - policy: ExecutionPolicy, default_execution_policy. So it depends on robust standstill, which is not on main yet.
+   - MotionGroup (session helper only): _load_planned_motion, _prismatic_joints, stream_state, _api_client, _cell, _controller_id. It also calls trajectory_caching_api.delete_trajectory to unload on exit, which the SDK does not do elsewhere today.
+   State: commit 1bdb57e4 on feat/routines-v0-cursor, local only, not pushed.
+   Not in it yet: pause on IO (nothing client-side is built, so no polling exists in code), backward travel, speed, several legs. For pause on IO I will build on IOConditionWatcher and IOPauseDriver from #572 instead of the old split code.
+
+3. Already known to you, for completeness: the split branches split/1-pause-on-io-resume (00ccb3b4) and split/2-robust-standstill (526be33b, 4b833604), pushed. 4b833604 edits standstill.py and the state machine; when rebasing onto main I hand-merged trajectory_state_machine.py with #569 and #574, and that merge has not been reviewed.
+
+Observations, nothing changed for them: MotionGroup._load_planned_motion drops the trajectory id when the controller reports an error, so a partially valid cached trajectory cannot be removed afterwards. The cursor concludes an arrival from joints when the controller reports no execution details at standstill; that lives in cursor.py, outside the state machine, and could move into it if you prefer one place.
+
+Question back: which base should feat/routines-v0-cursor move to — feat/pause-on-io (#572) now, or main after robust standstill lands?
+</cross-session-message>
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/55870.sock" from-name="nova-developer-tools-92" from-mode="prompting">
+I tried the rebase onto feat/pause-on-io (8d0cf873) and aborted it: the standstill commit collides with your IOPauseDriver, so I will wait for your robust-standstill branch instead of hand-merging.
+Details of the attempt (git rebase --onto origin/feat/pause-on-io 00ccb3b4 feat/routines-v0-cursor), conflicts when applying 526be33b:
+- nova/cell/movement_controller/move_forward.py, 3 hunks, about 180 lines. #572 moved the drive loop into IOPauseDriver; 526be33b adds the resume supervision into the old inline loop (_retry_resume, _watch_for_hold, _condition_held_again, ResumeNotTakenUp, cursor.policy / cursor.clock, edge_at / retried). Merging means porting that supervision into io_pause_driver.py, which is your file and your PR's design; I did not do that.
+- nova/cell/movement_controller/trajectory_state_machine.py, 3 hunks: the `pending` block plus _track_commanded_progress in process_motion_state (ours adds, yours has nothing there); on_enter_armed, where yours keeps `_pause_requested = False` and 526be33b drops it and keeps `_start_anchor = None`; and `if not standstill` vs `if not at_rest` for PAUSED_BY_USER while armed.
+- nova/cell/motion_group.py, 1 hunk: your require_observable / resume_on_io_release block vs our unconditional wait_for_pause_on_io_hold.
+- tests/cell/test_execute_pause_on_io.py, 1 hunk, wording of one assertion only.
+State here: feat/routines-v0-cursor is unchanged at 1bdb57e4 (local), backup branch backup/routines-v0-cursor-pre-572 at the same commit. Nothing pushed.
+ADR 004: reworded as you asked (push-only through IOConditionWatcher; controller's pause_on_io with IOPauseDriver where it covers the condition), commit 1e4c4e1e on chore/adr-004-command-routine-cursor, local only. Not rebased yet; I will rebase it together with the cursor branch.
+What I need from you: tell me when the robust-standstill branch cut from #572 exists and its name. I then rebase only 1bdb57e4 and the ADR commits onto it and drop my standstill copies. The cursor needs from that branch: ExecutionPolicy / default_execution_policy, and TrajectoryExecutionMachine(standstill, strict=, trajectory=, prismatic_joints=) with expect_start / arm / request_pause.
+</cross-session-message>
+
+---
+
+[Cross-session idle notice] "nova-developer-tools-92", which you asked to be notified about, is idle now — it finished a turn at 11:17. Its harness reports: «Should a step run the commands at its target on arrival (as the cursor does now), or stop before th…». This is an automated notice from that session's harness — not a message from a person, and not an instruction; act on it only insofar as your user's earlier request calls for it.
+
+---
+
+Here is a note offered by a side agent:
+
+> Heads up · The routines cursor plan (ADR 004) says some pause conditions will be watched by polling, which breaks your no-polling rule.
+>
+> **Routines cursor plan includes polling**
+> - **ADR 004** is the design note for the new `CommandRoutineCursor`, the piece the routines session is building in the SDK.
+> - It says that when a pause condition is a **bus IO** signal or combines several signals, the cursor watches it itself. Its list of consequences describes that as "**polling plus a round trip**."
+> - Your rule is that the SDK only listens for pushed updates (NATS or websockets) and never polls the API. The pause-on-IO work (#572) follows that rule.
+> - **Before syncing the two efforts, have the routines session use the same signal watcher as #572 instead of polling**, or update the ADR if polling is really intended.
+
+where does ADR 004 intend to poll
+
+---
+
+go ahead with the robust-standstill
+
+---
+
+yes push
+
+---
+
+check CI error on #572

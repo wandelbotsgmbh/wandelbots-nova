@@ -1,0 +1,38 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "e9402b998dae",
+  "strategy": "manual-commit",
+  "branch": "feat/robust-standstill",
+  "checkpoints_count": 7,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/e9/402b998dae/0/metadata.json",
+      "transcript": "/e9/402b998dae/0/full.jsonl",
+      "compact_transcript": "/e9/402b998dae/0/transcript.jsonl",
+      "content_hash": "/e9/402b998dae/0/content_hash.txt",
+      "prompt": "/e9/402b998dae/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 1669,
+    "cache_read_tokens": 389957,
+    "output_tokens": 955,
+    "api_call_count": 2
+  },
+  "redaction": {
+    "replacements": 52,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 30,
+      "credentialed_uri": 0,
+      "entropy": 20,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
