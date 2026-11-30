@@ -1,0 +1,133 @@
+do you already have access to the ndx skill repo or in sync with it here?
+
+Hey team, I noticed that combining `collision_free()` with `io_write()` in the same action list causes a planning failure (Python SDK 6.0.0).
+
+```
+actions = [
+    collision_free(
+        target=home_pose,
+        collision_setup=collision_setup,
+        settings=fast,
+        algorithm=api.models.RRTConnectAlgorithm()
+    ),
+    io_write(key="OUT#1", value=False)
+]
+```
+
+**Error:**
+
+```
+nova.exceptions.PlanTrajectoryFailed: {
+  "error_feedback": {
+    "error_feedback_name": "FeedbackCommandsMissing"
+  },
+  "error_location_on_trajectory": 0.0
+}
+```
+
+I tested all four combinations independently of Omniverse:
+
+- Cartesian PTP ![:white_check_mark:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/2705@2x.png)
+- Cartesian PTP + IO ![:white_check_mark:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/2705@2x.png)
+- Collision-free PTP ![:white_check_mark:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/2705@2x.png)
+- Collision-free PTP + IO ![:x:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/274c@2x.png)
+
+Is this an intended limitation or a known bug? If not, I’ll open a bug ticket.
+
+check this one and create a bug ticket. you can assign me
+
+---
+
+do you already have access to the ndx skill repo or in sync with it here?
+
+Hey team, I noticed that combining `collision_free()` with `io_write()` in the same action list causes a planning failure (Python SDK 6.0.0).
+
+```
+actions = [
+    collision_free(
+        target=home_pose,
+        collision_setup=collision_setup,
+        settings=fast,
+        algorithm=api.models.RRTConnectAlgorithm()
+    ),
+    io_write(key="OUT#1", value=False)
+]
+```
+
+**Error:**
+
+```
+nova.exceptions.PlanTrajectoryFailed: {
+  "error_feedback": {
+    "error_feedback_name": "FeedbackCommandsMissing"
+  },
+  "error_location_on_trajectory": 0.0
+}
+```
+
+I tested all four combinations independently of Omniverse:
+
+- Cartesian PTP ![:white_check_mark:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/2705@2x.png)
+- Cartesian PTP + IO ![:white_check_mark:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/2705@2x.png)
+- Collision-free PTP ![:white_check_mark:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/2705@2x.png)
+- Collision-free PTP + IO ![:x:](https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-medium/274c@2x.png)
+
+Is this an intended limitation or a known bug? If not, I’ll open a bug ticket.
+
+check this one and create a bug ticket. you can assign me
+
+---
+
+giv eme the link to the ticket
+
+---
+
+giv eme the link to the ticket
+
+---
+
+no close it. we need to do it in jira
+
+---
+
+no close it. we need to do it in jira
+
+---
+
+Install the shared NDX agent skills from wb-int/ndx-skills into this repo and keep them in sync.
+
+1. Prerequisites: check that `gh --version` is 2.90.0 or newer, that `gh auth status` is logged in, and that `gh api repos/wb-int/ndx-skills --jq .name` works (read access). If any check fails, stop and tell me what is missing.
+2. Find out which coding agents this repo uses by looking for .claude/, .cursor/, .github/, .codex/, .opencode/, AGENTS.md and CLAUDE.md. Map them to gh agent ids: claude-code, cursor, github-copilot, codex, opencode. If none are found, ask me.
+3. Read the skill list at https://github.com/wb-int/ndx-skills (README "Skills" table). Install `pr` and `ticket` by default, and ask me whether I want any others before installing them.
+4. Install each skill for each agent at project scope:
+   gh skill install wb-int/ndx-skills <skill> --agent <agent> --scope project
+   If the repo already keeps skills in one source directory with symlinks (e.g. .agents/skills/ linked into .claude/, .cursor/, .github/), follow that convention instead of creating duplicate copies.
+5. Add .github/ndx-skills.json:
+   {"repo": "wb-int/ndx-skills", "skills": [<installed skills>], "agents": [<agent ids>]}
+6. Add scripts/sync-skills.sh (bash, set -euo pipefail, requires jq). It reads .github/ndx-skills.json. For every agent, it installs each skill whose SKILL.md is missing, using `gh skill install <repo> <skill> --agent <agent> --scope project`. It then runs `gh skill update --all <skills>`, which only rewrites skills that changed upstream. Make it executable. If the repo has a package.json, add a "sync-skills" script for it.
+7. Verify: run the sync script twice; the second run must produce no git diff. Run `gh skill update --dry-run` and confirm it reports no updates. Check that every SKILL.md resolves (no broken symlinks).
+8. Show me the git diff summary. If this repo has `jira` or `brain-search` skills installed, mention their extra setup (docs/setup.md in wb-int/ndx-skills). Do not commit unless I ask.
+
+---
+
+Install the shared NDX agent skills from wb-int/ndx-skills into this repo and keep them in sync.
+
+1. Prerequisites: check that `gh --version` is 2.90.0 or newer, that `gh auth status` is logged in, and that `gh api repos/wb-int/ndx-skills --jq .name` works (read access). If any check fails, stop and tell me what is missing.
+2. Find out which coding agents this repo uses by looking for .claude/, .cursor/, .github/, .codex/, .opencode/, AGENTS.md and CLAUDE.md. Map them to gh agent ids: claude-code, cursor, github-copilot, codex, opencode. If none are found, ask me.
+3. Read the skill list at https://github.com/wb-int/ndx-skills (README "Skills" table). Install `pr` and `ticket` by default, and ask me whether I want any others before installing them.
+4. Install each skill for each agent at project scope:
+   gh skill install wb-int/ndx-skills <skill> --agent <agent> --scope project
+   If the repo already keeps skills in one source directory with symlinks (e.g. .agents/skills/ linked into .claude/, .cursor/, .github/), follow that convention instead of creating duplicate copies.
+5. Add .github/ndx-skills.json:
+   {"repo": "wb-int/ndx-skills", "skills": [<installed skills>], "agents": [<agent ids>]}
+6. Add scripts/sync-skills.sh (bash, set -euo pipefail, requires jq). It reads .github/ndx-skills.json. For every agent, it installs each skill whose SKILL.md is missing, using `gh skill install <repo> <skill> --agent <agent> --scope project`. It then runs `gh skill update --all <skills>`, which only rewrites skills that changed upstream. Make it executable. If the repo has a package.json, add a "sync-skills" script for it.
+7. Verify: run the sync script twice; the second run must produce no git diff. Run `gh skill update --dry-run` and confirm it reports no updates. Check that every SKILL.md resolves (no broken symlinks).
+8. Show me the git diff summary. If this repo has `jira` or `brain-search` skills installed, mention their extra setup (docs/setup.md in wb-int/ndx-skills). Do not commit unless I ask.
+
+---
+
+gib mir ein copy and paste prompt for the ticket description
+
+---
+
+gib mir ein copy and paste prompt for the ticket description
