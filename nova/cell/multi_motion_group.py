@@ -101,14 +101,14 @@ class MultiMotionGroup:
         external_tool_coordinate_system: Mapping[str, str | None] | None = None,
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
-        resume_on_io_release: bool = True,
+        resume_on_io_release: bool = False,
     ) -> None:
         """Execute the trajectory front to end, synchronized through the barrier.
 
         ``tcp`` is the TCP each group's trajectory was planned for, keyed by group
         name; pass the same ``actions`` list given to :meth:`plan` to fire its
-        location-anchored IO. ``pause_on_io`` pauses all groups on one signal;
-        with ``resume_on_io_release`` they resume together once it clears.
+        location-anchored IO. ``pause_on_io`` stops all groups on one signal;
+        with ``resume_on_io_release=True`` they resume together once it clears.
         Delegates to :meth:`TrajectoryExecutor.execute`.
         """
         await self._executor.execute(
@@ -152,7 +152,7 @@ class MultiMotionGroup:
         external_tool_coordinate_system: Mapping[str, str | None] | None = None,
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
-        resume_on_io_release: bool = True,
+        resume_on_io_release: bool = False,
     ) -> None:
         """Plan and execute in one call, passing ``actions`` to both halves — the
         multi-group counterpart of :meth:`MotionGroup.plan_and_execute`.

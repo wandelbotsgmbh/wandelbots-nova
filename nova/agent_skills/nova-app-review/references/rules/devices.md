@@ -27,7 +27,7 @@ timeout, and the action taken on abort (stop, retract). Direction mappings are e
 
 NOVA: an IO-driven stop condition can be passed as `execute(..., pause_on_io=...)`. Check that it
 is not dropped in simulation (SAF-011), and that the call returns at the stop instead of resuming
-the motion once the sensor reading drops (IO-008, `resume_on_io_release=False`).
+the motion once the sensor reading drops (IO-008: no `resume_on_io_release=True`).
 
 ---
 

@@ -232,7 +232,9 @@ async def test_execute_pauses_both_groups_on_one_signal_and_resumes_them_togethe
     )
 
     execution = asyncio.create_task(
-        _ensemble(groups).execute(trajectory, tcp=TCPS, pause_on_io=condition)
+        _ensemble(groups).execute(
+            trajectory, tcp=TCPS, pause_on_io=condition, resume_on_io_release=True
+        )
     )
     try:
         await asyncio.sleep(2.0)

@@ -129,6 +129,7 @@ async def test_bus_io_enable_signal_stops_only_its_motion_group():
                     [jnt(kuka_target, settings=settings)],
                     tcp="Flange",
                     pause_on_io=motion_enable_signal("enable-kuka"),
+                    resume_on_io_release=True,
                 )
             )
             await _observe(
@@ -139,6 +140,7 @@ async def test_bus_io_enable_signal_stops_only_its_motion_group():
                     [jnt(ur_target, settings=settings)],
                     tcp="Flange",
                     pause_on_io=motion_enable_signal("enable-ur"),
+                    resume_on_io_release=True,
                 )
             )
             try:

@@ -55,12 +55,13 @@ Profinet bus-IO service (full method and numbers in the local research note
    the same location, frames the stale-terminal guard of point 2 drops, so the operation alone
    would never resolve. The driver then waits for the next release and starts again. The loop
    lives in `nova/cell/movement_controller/io_pause_driver.py`.
-4. Resume is automatic when the condition clears — the default. `resume_on_io_release=False`
-   on `execute()` / `plan_and_execute()` keeps the earlier meaning: `pause_on_io` is a **stop
-   condition** (move until a contact sensor fires) and the call returns where the robot stopped.
-   Apps used it that way before this decision (the bundled review skill's DEV-003 / SAF-011 /
-   IO-008 describe it); resuming would drive such a move on into the part once the sensor
-   reading drops.
+4. Resuming is **opt-in**: `resume_on_io_release=True` on `execute()` / `plan_and_execute()`.
+   The default (`False`) keeps the meaning `pause_on_io` had before this decision: a **stop
+   condition** (move until a contact sensor fires), and the call returns where the robot
+   stopped. Apps use it that way (the bundled review skill's DEV-003 / SAF-011 / IO-008
+   describe it); resuming by default would drive such a move on into the part once the
+   sensor reading drops, without a line of the app changing. The SDK resumes by sending a
+   new start; the controller's own `PauseOnIO.auto_resume` is not used.
 5. Pausing is per motion group. A synchronized multi-group motion pauses as a whole on **one**
    signal: `TrajectoryExecutor.execute()` / `attach()` take a single `pause_on_io` for every
    group, and `execute()` resumes all groups together through the start barrier, which
@@ -89,7 +90,9 @@ Profinet bus-IO service (full method and numbers in the local research note
   SDK process and its NATS connection are alive; the controller-side fix (evaluate an
   unreadable IO as "pause") is reported to the RAE/bus-IO team. The guard is watched like the
   movement itself: if it cannot watch (no NATS client, a failing subscription), the SDK pauses
-  the robot and ends the execution with that error at once. A bus-IO condition without a usable
+  the robot and ends the execution with that error at once. If the SDK's own pause fails or the
+  robot does not stop within 10 s, the execution ends at once with `IOConditionUnavailable` and
+  an error log, since nothing guards the robot then. A bus-IO condition without a usable
   NATS client fails before the robot moves. Under a stop condition a lost bus pauses the robot
   and raises `IOConditionUnavailable` rather than returning as if the condition fired.
 - **No polling of the API.** Controller IOs are observed on the `stream_io_values` websocket
@@ -99,10 +102,11 @@ Profinet bus-IO service (full method and numbers in the local research note
   The controller-IO value stream is reopened when it closes; only opens in a row that deliver no
   value count towards giving up, so a long pause survives routine socket closes.
 
-- `execute()` blocks through IO pauses and returns at the target; programs need no code to
-  handle the pause itself. An `asyncio.timeout` around it also bounds the pause.
-- Breaking for callers that relied on `execute()` returning at an IO pause: they must pass
-  `resume_on_io_release=False`.
+- With `resume_on_io_release=True`, `execute()` blocks through IO pauses and returns at the
+  target; programs need no code to handle the pause itself. An `asyncio.timeout` around it also bounds the pause.
+- Not breaking for released versions: without `resume_on_io_release=True`, `execute()`
+  returns at an IO pause as before. Code built against a pre-release branch on which resuming
+  was the default must now pass `resume_on_io_release=True`.
 - Cursor callers must check `OperationResult.paused_on_io`: `final_location` no longer implies
   the target was reached.
 - The SDK depends on the controller not auto-resuming. If a future controller resumes on its

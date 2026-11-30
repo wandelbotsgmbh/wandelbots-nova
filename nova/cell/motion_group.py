@@ -1221,7 +1221,7 @@ class MotionGroup(AbstractRobot):
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
         state_stream_rate_msecs: int | None = None,
-        resume_on_io_release: bool = True,
+        resume_on_io_release: bool = False,
         external_tool_coordinate_system: str | None = None,
     ) -> AsyncGenerator[MotionState, None]:
         state_stream_rate = self._resolve_state_stream_rate(state_stream_rate_msecs)

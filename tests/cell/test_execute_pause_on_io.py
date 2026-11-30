@@ -117,7 +117,11 @@ async def test_execute_blocks_through_an_io_pause_and_completes_after_the_signal
         async with asyncio.TaskGroup() as tg:
             tg.create_task(release_when_waited_for())
             await motion_group.execute(
-                _joint_trajectory(), tcp=None, actions=[], pause_on_io=_pause_condition()
+                _joint_trajectory(),
+                tcp=None,
+                actions=[],
+                pause_on_io=_pause_condition(),
+                resume_on_io_release=True,
             )
 
     assert len(fake.starts) == 2, "one start, then one resume after the signal cleared"
@@ -161,9 +165,9 @@ def _gateway(upstream: FakeUpstream, fake) -> MagicMock:
 
 
 async def test_execute_with_a_stop_condition_returns_where_the_robot_stopped():
-    """``resume_on_io_release=False``: move until the condition fires, e.g. a contact
-    sensor, and give control back there — the behaviour before IO pauses became
-    resumable."""
+    """By default (``resume_on_io_release=False``) the condition is a stop condition:
+    move until it fires, e.g. a contact sensor, and give control back there — the
+    behaviour before IO pauses became resumable."""
     upstream = FakeUpstream()
     fake = _PausingController(upstream)
     gateway = _gateway(upstream, fake)
@@ -171,11 +175,7 @@ async def test_execute_with_a_stop_condition_returns_where_the_robot_stopped():
 
     async with asyncio.timeout(5):
         await motion_group.execute(
-            _joint_trajectory(),
-            tcp=None,
-            actions=[],
-            pause_on_io=_pause_condition(),
-            resume_on_io_release=False,
+            _joint_trajectory(), tcp=None, actions=[], pause_on_io=_pause_condition()
         )
 
     assert len(fake.starts) == 1, "a stop condition is not resumed"

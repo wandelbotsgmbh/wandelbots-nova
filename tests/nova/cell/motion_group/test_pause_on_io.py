@@ -147,7 +147,8 @@ async def test_pause_on_io_parameter_accepted_by_execution_api():
 @pytest.mark.integration
 async def test_pause_on_io_pauses_the_motion_and_resumes_when_the_signal_clears():
     """
-    plan_and_execute(pause_on_io=...) must block through a controller-side IO pause:
+    plan_and_execute(pause_on_io=..., resume_on_io_release=True) must block through a
+    controller-side IO pause:
 
     - once moving, setting the IO pauses the robot on path (PAUSED_ON_IO)
     - execute() does not return while the signal holds (ADR 002)
@@ -199,7 +200,9 @@ async def test_pause_on_io_pauses_the_motion_and_resumes_when_the_signal_clears(
                 raise RuntimeError(f"the state stream ended before a {kind.__name__} state")
 
             motion_task = asyncio.create_task(
-                mg.plan_and_execute(actions=actions, tcp="Flange", pause_on_io=pause_io)
+                mg.plan_and_execute(
+                    actions=actions, tcp="Flange", pause_on_io=pause_io, resume_on_io_release=True
+                )
             )
 
             async def observe(kind: type, *, standstill: bool, timeout: float):
@@ -251,7 +254,7 @@ async def test_pause_on_io_pauses_the_motion_and_resumes_when_the_signal_clears(
 @pytest.mark.integration
 async def test_pause_on_io_as_a_stop_condition_returns_where_the_robot_stopped():
     """
-    plan_and_execute(pause_on_io=..., resume_on_io_release=False) is a stop condition
+    plan_and_execute(pause_on_io=...) is a stop condition by default
     (move until a sensor fires): execute() returns where the robot stopped, and clearing
     the IO afterwards does not move the robot on.
     """
@@ -286,7 +289,6 @@ async def test_pause_on_io_as_a_stop_condition_returns_where_the_robot_stopped()
                     [jnt(target_joints, settings=MotionSettings(tcp_velocity_limit=30))],
                     tcp="Flange",
                     pause_on_io=contact,
-                    resume_on_io_release=False,
                 )
             )
 
