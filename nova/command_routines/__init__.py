@@ -8,6 +8,7 @@ rejections of it are raised as :class:`CommandRoutineError`, or :class:`Unsuppor
 for a feature it does not implement yet.
 """
 
+from nova.command_routines.command_routines import CommandRoutine, command_routine, with_settings
 from nova.command_routines.commands import (
     at_distance,
     at_path_fraction,
@@ -32,7 +33,6 @@ from nova.command_routines.commands import (
     wait_for_time,
 )
 from nova.command_routines.exceptions import CommandRoutineError, UnsupportedRoutineCommand
-from nova.command_routines.command_routines import CommandRoutine, command_routine, with_settings
 
 __all__ = [
     "CommandRoutine",
