@@ -31,6 +31,7 @@ from nova.cell.movement_controller.trajectory_cursor import (
     MotionGroupStateSource,
     OperationHandler,
     OperationType,
+    _rejection,
     _resolve_state_stream,
     init_movement_gen,
 )
@@ -59,6 +60,9 @@ ARRIVAL_DEADLINE_MARGIN = 60.0
 fails, so a travel never waits forever on a report that does not come."""
 STOP_STANDSTILL_TIMEOUT = 10.0
 """How long a stop waits for the robot to stand before it closes anyway [s]."""
+HOLD_PAUSE_TIMEOUT = 2.0
+"""How long the robot may take to stand when the cursor pauses it for a ``pause_on_io`` [s]; an
+accepted pause stops it in well under a second."""
 _STREAM_STARTUP_TIMEOUT = 5.0
 _CLOSE_TIMEOUT = 10.0
 
@@ -453,14 +457,14 @@ class CommandRoutineCursor:
                         return moving.result()
                     self._holding = True
                     self._pause_motion()
-                    await asyncio.wait({moving}, timeout=STOP_STANDSTILL_TIMEOUT)
+                    await asyncio.wait({moving}, timeout=HOLD_PAUSE_TIMEOUT)
                     if not moving.done():
                         # A robot that does not stop must not wait for the signal: ending the
                         # session closes the connection, which stops it.
                         self._fail(
                             PauseFailed(
                                 f"The robot did not stop for a pause_on_io within "
-                                f"{STOP_STANDSTILL_TIMEOUT:.0f} s (last seen at "
+                                f"{HOLD_PAUSE_TIMEOUT:.0f} s (last seen at "
                                 f"{self._location:.3f})"
                             )
                         )
@@ -711,6 +715,9 @@ class CommandRoutineCursor:
         async for response in response_stream:
             if isinstance(response, api.models.MovementErrorResponse):
                 raise ErrorDuringMovement(response.message)
+            rejection = _rejection(response)
+            if rejection is not None:
+                raise rejection
         raise ErrorDuringMovement("The controller closed the trajectory execution")
 
     async def _monitor_states(self) -> None:

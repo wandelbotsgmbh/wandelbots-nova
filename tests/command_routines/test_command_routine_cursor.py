@@ -30,7 +30,7 @@ from nova.command_routines.planned import (
     PlannedPauseOnIO,
     Stop,
 )
-from nova.exceptions import ErrorDuringMovement, InitMovementFailed
+from nova.exceptions import ErrorDuringMovement, InitMovementFailed, MovementRequestRejected
 
 TRAJECTORY = "traj-1"
 START = [0.0] * 6
@@ -152,6 +152,7 @@ class FakeController:
         self.requests: list[object] = []
         self.closed = asyncio.Event()
         self._initialize = initialize or api.models.InitializeMovementResponse()
+        self.start_message: str | None = None
         self._frames: asyncio.Queue[api.models.MotionGroupState] = asyncio.Queue()
         self._responses: asyncio.Queue[object] = asyncio.Queue()
         self._seen = asyncio.Condition()
@@ -182,7 +183,7 @@ class FakeController:
                 if isinstance(request, api.models.InitializeMovementRequest):
                     self.report(self._initialize)
                 elif isinstance(request, api.models.StartMovementRequest):
-                    self.report(api.models.StartMovementResponse())
+                    self.report(api.models.StartMovementResponse(message=self.start_message))
                 elif isinstance(request, api.models.PauseMovementRequest):
                     self.report(api.models.PauseMovementResponse())
                 async with self._seen:
@@ -611,6 +612,15 @@ async def test_an_error_of_the_controller_fails_the_travel_and_the_session():
             await result_of(session.cursor.forward())
 
 
+async def test_a_start_the_controller_rejects_fails_the_travel_and_the_session():
+    async with Session(planned()) as session:
+        session.controller.start_message = "no trajectory is initialized"
+
+        with pytest.raises(MovementRequestRejected, match="no trajectory is initialized"):
+            await result_of(session.cursor.forward())
+        await result_of(session.controller.closed.wait())
+
+
 async def test_a_robot_that_stops_before_its_target_without_a_pause_interrupts_the_travel():
     async with Session(planned()) as session:
         travel = asyncio.create_task(session.cursor.forward())
@@ -1012,7 +1022,7 @@ async def test_a_condition_that_cannot_be_watched_pauses_the_robot_and_fails_its
 
 
 async def test_a_robot_that_does_not_stop_for_a_pause_on_io_ends_the_session(monkeypatch):
-    monkeypatch.setattr(cursor_module, "STOP_STANDSTILL_TIMEOUT", 0.05)
+    monkeypatch.setattr(cursor_module, "HOLD_PAUSE_TIMEOUT", 0.05)
     async with Session(planned(pauses_on_io=[pause_on_io(3, 0.5)])) as session:
         session.io.set_input("GUARD", False)
         travel = asyncio.create_task(session.cursor.forward())
