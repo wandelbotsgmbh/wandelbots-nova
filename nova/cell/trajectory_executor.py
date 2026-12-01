@@ -34,8 +34,8 @@ directly with an :class:`IOSyncDriver`. Then::
 """
 
 import asyncio
-import inspect
 import functools
+import inspect
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
