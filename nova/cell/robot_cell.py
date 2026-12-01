@@ -368,6 +368,7 @@ class AbstractRobot(Device):
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
         state_stream_rate_msecs: int | None = None,
+        resume_on_io_release: bool = False,
         external_tool_coordinate_system: str | None = None,
     ) -> AsyncGenerator[MotionState, None]:
         """Execute a planned motion
@@ -383,6 +384,13 @@ class AbstractRobot(Device):
                 execution progress, in milliseconds. None falls back to
                 NovaConfig.motion_group_state_rate_msecs, then to the controller's own step
                 rate (the server's behavior when no rate is requested).
+            resume_on_io_release (bool): What a ``pause_on_io`` pause means. False (default): it
+                is a stop condition — the call returns at the location where the robot stopped
+                (e.g. move until a contact sensor fires), and the program decides what follows.
+                True: it is a pause — the call waits while the condition holds and drives on to
+                the target once it clears (a motion-enable signal, see
+                ``nova.cell.motion_enable_signal``). The SDK resumes by sending a new start; it
+                does not use the controller's ``PauseOnIO.auto_resume``.
         """
 
     async def stream_execute(
@@ -395,6 +403,7 @@ class AbstractRobot(Device):
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
         state_stream_rate_msecs: int | None = None,
+        resume_on_io_release: bool = False,
         external_tool_coordinate_system: str | None = None,
     ) -> AsyncGenerator[MotionState, None]:
         """Execute a planned motion
@@ -413,6 +422,13 @@ class AbstractRobot(Device):
                 execution progress, in milliseconds. None falls back to
                 NovaConfig.motion_group_state_rate_msecs, then to the controller's own step
                 rate (the server's behavior when no rate is requested).
+            resume_on_io_release (bool): What a ``pause_on_io`` pause means. False (default): it
+                is a stop condition — the call returns at the location where the robot stopped
+                (e.g. move until a contact sensor fires), and the program decides what follows.
+                True: it is a pause — the call waits while the condition holds and drives on to
+                the target once it clears (a motion-enable signal, see
+                ``nova.cell.motion_enable_signal``). The SDK resumes by sending a new start; it
+                does not use the controller's ``PauseOnIO.auto_resume``.
         """
         actions_list = _normalize_actions(actions)
 
@@ -424,6 +440,7 @@ class AbstractRobot(Device):
             start_on_io=start_on_io,
             pause_on_io=pause_on_io,
             state_stream_rate_msecs=state_stream_rate_msecs,
+            resume_on_io_release=resume_on_io_release,
             external_tool_coordinate_system=external_tool_coordinate_system,
         )
 
@@ -441,6 +458,7 @@ class AbstractRobot(Device):
         pause_on_io: api.models.PauseOnIO | None = None,
         *,
         state_stream_rate_msecs: int | None = None,
+        resume_on_io_release: bool = False,
         external_tool_coordinate_system: str | None = None,
     ) -> None:
         """Execute a planned motion
@@ -456,6 +474,13 @@ class AbstractRobot(Device):
                 execution progress, in milliseconds. None falls back to
                 NovaConfig.motion_group_state_rate_msecs, then to the controller's own step
                 rate (the server's behavior when no rate is requested).
+            resume_on_io_release (bool): What a ``pause_on_io`` pause means. False (default): it
+                is a stop condition — the call returns at the location where the robot stopped
+                (e.g. move until a contact sensor fires), and the program decides what follows.
+                True: it is a pause — the call waits while the condition holds and drives on to
+                the target once it clears (a motion-enable signal, see
+                ``nova.cell.motion_enable_signal``). The SDK resumes by sending a new start; it
+                does not use the controller's ``PauseOnIO.auto_resume``.
         """
 
         motion_state_stream = self.stream_execute(
@@ -466,6 +491,7 @@ class AbstractRobot(Device):
             start_on_io=start_on_io,
             pause_on_io=pause_on_io,
             state_stream_rate_msecs=state_stream_rate_msecs,
+            resume_on_io_release=resume_on_io_release,
             external_tool_coordinate_system=external_tool_coordinate_system,
         )
         async with aclosing(motion_state_stream) as motion_state_stream:
@@ -484,6 +510,7 @@ class AbstractRobot(Device):
         singularity_handling: api.models.SingularityHandling | None = None,
         *,
         state_stream_rate_msecs: int | None = None,
+        resume_on_io_release: bool = False,
         external_tool_coordinate_system: str | None = None,
     ) -> AsyncIterable[MotionState]:
         """Plan and execute a trajectory for the given actions.
@@ -504,6 +531,13 @@ class AbstractRobot(Device):
                 execution progress, in milliseconds. None falls back to
                 NovaConfig.motion_group_state_rate_msecs, then to the controller's own step
                 rate (the server's behavior when no rate is requested).
+            resume_on_io_release (bool): What a ``pause_on_io`` pause means. False (default): it
+                is a stop condition — the call returns at the location where the robot stopped
+                (e.g. move until a contact sensor fires), and the program decides what follows.
+                True: it is a pause — the call waits while the condition holds and drives on to
+                the target once it clears (a motion-enable signal, see
+                ``nova.cell.motion_enable_signal``). The SDK resumes by sending a new start; it
+                does not use the controller's ``PauseOnIO.auto_resume``.
         """
         actions_list = _normalize_actions(actions)
 
@@ -527,6 +561,7 @@ class AbstractRobot(Device):
             start_on_io=start_on_io,
             pause_on_io=pause_on_io,
             state_stream_rate_msecs=state_stream_rate_msecs,
+            resume_on_io_release=resume_on_io_release,
             external_tool_coordinate_system=external_tool_coordinate_system,
         )
         async with aclosing(motion_state_stream) as motion_state_stream:
@@ -545,6 +580,7 @@ class AbstractRobot(Device):
         singularity_handling: api.models.SingularityHandling | None = None,
         *,
         state_stream_rate_msecs: int | None = None,
+        resume_on_io_release: bool = False,
         external_tool_coordinate_system: str | None = None,
     ) -> None:
         """Plan and execute a trajectory for the given actions.
@@ -565,6 +601,13 @@ class AbstractRobot(Device):
                 execution progress, in milliseconds. None falls back to
                 NovaConfig.motion_group_state_rate_msecs, then to the controller's own step
                 rate (the server's behavior when no rate is requested).
+            resume_on_io_release (bool): What a ``pause_on_io`` pause means. False (default): it
+                is a stop condition — the call returns at the location where the robot stopped
+                (e.g. move until a contact sensor fires), and the program decides what follows.
+                True: it is a pause — the call waits while the condition holds and drives on to
+                the target once it clears (a motion-enable signal, see
+                ``nova.cell.motion_enable_signal``). The SDK resumes by sending a new start; it
+                does not use the controller's ``PauseOnIO.auto_resume``.
 
         Raises:
             NoInverseKinematicsSolutionFound: When inverse kinematics cannot find a solution for a target
@@ -592,6 +635,7 @@ class AbstractRobot(Device):
             start_on_io=start_on_io,
             pause_on_io=pause_on_io,
             state_stream_rate_msecs=state_stream_rate_msecs,
+            resume_on_io_release=resume_on_io_release,
             external_tool_coordinate_system=external_tool_coordinate_system,
         )
 

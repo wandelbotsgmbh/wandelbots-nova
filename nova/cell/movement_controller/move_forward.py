@@ -1,8 +1,10 @@
 import asyncio
+import contextlib
 import logging
 
 from nova.actions import MovementControllerContext
-from nova.cell.movement_controller.trajectory_cursor import TrajectoryCursor
+from nova.cell.movement_controller.io_pause_driver import IOPauseDriver
+from nova.cell.movement_controller.trajectory_cursor import OperationResult, TrajectoryCursor
 from nova.types import MovementControllerFunction
 
 logger = logging.getLogger(__name__)
@@ -16,6 +18,27 @@ def move_forward(context: MovementControllerContext) -> MovementControllerFuncti
     one-shot execution and starts it. The name and the plug-in seam
     (``MovementController`` / ``MovementControllerContext``) are kept for
     backwards compatibility.
+
+    A controller-side IO pause (``context.pause_on_io``) suspends the movement
+    without ending it: the controller holds the robot on path and waits for a
+    new start, which it only honours once the condition has cleared. This
+    adapter waits for that through ``context.wait_for_pause_on_io_release`` and
+    starts again, as often as the signal comes and goes, until the trajectory is
+    traversed — so ``execute()`` blocks through every pause and returns at the
+    target. If the signal's source itself goes away
+    (``context.wait_for_pause_signal_loss`` returns), the controller stops
+    evaluating the condition, so the adapter pauses the robot in its place and
+    resumes the same way once the signal is back. After every resume it also
+    watches the condition itself (``context.wait_for_pause_on_io_hold``): a start
+    that reaches the controller while the condition holds again leaves the robot
+    paused in a way the state stream cannot tell from the previous pause.
+
+    Without a release waiter (``execute(..., resume_on_io_release=False)``, or a
+    context built by hand) the condition is a stop condition: the execution ends
+    where the robot stopped, as it did before IO pauses became resumable; a lost
+    signal source then ends it with ``IOConditionUnavailable``. A waiter that
+    fails pauses the robot and ends the execution with its error. See
+    :mod:`nova.cell.movement_controller.io_pause_driver`.
 
     Must be called with a running event loop: the cursor schedules its
     background initialization at construction time.
@@ -42,34 +65,64 @@ def move_forward(context: MovementControllerContext) -> MovementControllerFuncti
         emit_motion_events=False,
     )
     # Starting immediately is move_forward policy, not a cursor capability.
-    operation = cursor.forward()
-    operation.add_done_callback(lambda op: _consume_operation_outcome(op, cursor))
-    return cursor.cntrl
+    driver = _OneShotDriver(cursor, cursor.forward(), context)
 
-
-def _consume_operation_outcome(operation: asyncio.Future, cursor: TrajectoryCursor) -> None:
-    """Retrieve the one-shot operation's result so asyncio never warns about it.
-
-    Nobody awaits this future in one-shot execution: movement errors reach the
-    protocol caller through ``cntrl`` itself. A state stream that ends before
-    the trajectory completes only resolves the future, matching the previous
-    ``move_forward`` behaviour of returning once the state monitor is gone.
-
-    A controller-side IO pause (``pause_on_io``) leaves the cursor attached and
-    resumable, but ``move_forward`` has no way to observe the signal yet, so it
-    ends the execution there rather than waiting forever.
-    """
-    if operation.cancelled():
-        return
-    error = operation.exception()
-    if error is not None:
-        logger.debug(f"move_forward operation ended with an error: {error!r}")
-        return
-    result = operation.result()
-    if result.paused_on_io:
-        logger.warning(
-            "pause_on_io paused the trajectory at location %s; move_forward cannot resume it "
-            "yet — the execution ends here",
-            result.final_location,
+    async def controller(response_stream):
+        supervisor = asyncio.create_task(
+            driver.run(), name=f"move_forward-supervisor-{context.motion_id}"
         )
-        cursor.detach()
+        try:
+            async for request in cursor.cntrl(response_stream):
+                yield request
+        finally:
+            supervisor.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await supervisor
+        if driver.error is not None:
+            raise driver.error
+
+    return controller
+
+
+class _OneShotDriver:
+    """Runs an :class:`IOPauseDriver` over the cursor and ends the cursor when it is done.
+
+    Nobody else awaits the operation futures in one-shot execution: movement errors
+    reach the protocol caller through ``cntrl`` itself, and a state stream that ends
+    before the trajectory completes only resolves the future, matching the previous
+    ``move_forward`` behaviour of returning once the state monitor is gone.
+    """
+
+    def __init__(
+        self,
+        cursor: TrajectoryCursor,
+        operation: asyncio.Future[OperationResult],
+        context: MovementControllerContext,
+    ):
+        self._cursor = cursor
+        self._driver = IOPauseDriver(
+            operation,
+            start=cursor.forward,
+            pause=cursor.pause,
+            paused_on_io=lambda result: result.paused_on_io,
+            location=lambda: cursor.current_location,
+            wait_for_release=context.wait_for_pause_on_io_release,
+            wait_for_hold=context.wait_for_pause_on_io_hold,
+            wait_for_signal_loss=context.wait_for_pause_signal_loss,
+        )
+        self.error: BaseException | None = None
+
+    async def run(self) -> None:
+        try:
+            resumable = await self._driver.run()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 — surfaced to the protocol caller
+            logger.error(f"move_forward cannot continue the execution: {error!r}")
+            self.error = error
+            self._cursor.detach()
+            return
+        if not resumable:
+            # A stop condition fired: the robot stands where it stopped and the
+            # execution ends there.
+            self._cursor.detach()
