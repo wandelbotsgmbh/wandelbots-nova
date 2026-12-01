@@ -7,3 +7,11 @@ https://github.com/wandelbotsgmbh/wandelbots-nova/pulls
 https://github.com/wandelbotsgmbh/wandelbots-nova/pulls 
 
 -> we have a lot of dependabot mrs. how can we improve this. most are failing and just clutter here. what are best practices and maybe collect them in one pr instead of many and update this one and not too many.
+
+---
+
+create a pr for htis
+
+---
+
+create a pr for htis
