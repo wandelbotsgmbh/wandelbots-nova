@@ -58,11 +58,10 @@ ARRIVAL_DEADLINE_FACTOR = 8.0
 ARRIVAL_DEADLINE_MARGIN = 60.0
 """A motion not seen to arrive within the factor times its planned duration plus the margin [s]
 fails, so a travel never waits forever on a report that does not come."""
-STOP_STANDSTILL_TIMEOUT = 10.0
-"""How long a stop waits for the robot to stand before it closes anyway [s]."""
-HOLD_PAUSE_TIMEOUT = 2.0
-"""How long the robot may take to stand when the cursor pauses it for a ``pause_on_io`` [s]; an
-accepted pause stops it in well under a second."""
+PAUSE_TIMEOUT = 2.0
+"""How long the robot may take to stand after a pause of the cursor's own [s]: for a
+``pause_on_io``, and before a stop closes the connection. An accepted pause stops it in well
+under a second, and closing the connection brakes on the same ramp."""
 _STREAM_STARTUP_TIMEOUT = 5.0
 _CLOSE_TIMEOUT = 10.0
 
@@ -356,7 +355,7 @@ class CommandRoutineCursor:
         self._speed_changed = True
         self._intent_event.set()
 
-    async def stop(self, standstill_timeout: float = STOP_STANDSTILL_TIMEOUT) -> None:
+    async def stop(self, standstill_timeout: float = PAUSE_TIMEOUT) -> None:
         """End the session: pause the robot, wait until it stands, then end the request stream.
 
         The stream also ends when the robot is not seen standing within ``standstill_timeout``;
@@ -457,14 +456,14 @@ class CommandRoutineCursor:
                         return moving.result()
                     self._holding = True
                     self._pause_motion()
-                    await asyncio.wait({moving}, timeout=HOLD_PAUSE_TIMEOUT)
+                    await asyncio.wait({moving}, timeout=PAUSE_TIMEOUT)
                     if not moving.done():
                         # A robot that does not stop must not wait for the signal: ending the
                         # session closes the connection, which stops it.
                         self._fail(
                             PauseFailed(
                                 f"The robot did not stop for a pause_on_io within "
-                                f"{HOLD_PAUSE_TIMEOUT:.0f} s (last seen at "
+                                f"{PAUSE_TIMEOUT:.0f} s (last seen at "
                                 f"{self._location:.3f})"
                             )
                         )

@@ -1022,7 +1022,7 @@ async def test_a_condition_that_cannot_be_watched_pauses_the_robot_and_fails_its
 
 
 async def test_a_robot_that_does_not_stop_for_a_pause_on_io_ends_the_session(monkeypatch):
-    monkeypatch.setattr(cursor_module, "HOLD_PAUSE_TIMEOUT", 0.05)
+    monkeypatch.setattr(cursor_module, "PAUSE_TIMEOUT", 0.05)
     async with Session(planned(pauses_on_io=[pause_on_io(3, 0.5)])) as session:
         session.io.set_input("GUARD", False)
         travel = asyncio.create_task(session.cursor.forward())
