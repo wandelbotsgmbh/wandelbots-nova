@@ -5,6 +5,8 @@ on:
   pull_request:
     branches:
       - main
+  # Run manually on a branch, e.g. a Dependabot PR, which skips these tests automatically.
+  workflow_dispatch:
 
 concurrency:
   group: run-examples-workflow
@@ -13,6 +15,9 @@ concurrency:
 jobs:
   # This job creates a NOVA instance and captures the connection details
   setup-instance:
+    # Skip Dependabot PRs: they would queue behind the shared concurrency group and fail on
+    # flaky instance setup. Run the workflow manually on the branch to test a bump.
+    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -69,7 +74,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.head_ref }}
+          ref: ${{ github.head_ref || github.ref_name }}
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -97,13 +102,15 @@ jobs:
           uv run python ./nova/helper_scripts/create_motion_group_models.py
 
       - name: Commit and push if changed
+        env:
+          TARGET_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add nova/cell/motion_group_models.py
           if ! git diff --cached --quiet; then
             git commit -m "chore: update motion group models"
-            git push origin HEAD:${{ github.head_ref }}
+            git push origin "HEAD:${TARGET_BRANCH}"
           fi
 
   # This job runs the integration tests and examples
@@ -218,8 +225,8 @@ jobs:
           path: diagnose-${{ github.run_id }}.zip
 
   integration-summary:
-    if: ${{ always() }}
-    needs: [test-integration]
+    if: ${{ always() && needs.setup-instance.result != 'skipped' }}
+    needs: [setup-instance, test-integration]
     runs-on: ubuntu-latest
     steps:
       - name: Check integration results
@@ -232,7 +239,7 @@ jobs:
 
   # This job cleans up the NOVA instance
   cleanup-instance:
-    if: ${{ always() }}
+    if: ${{ always() && needs.setup-instance.result != 'skipped' }}
     needs: [setup-instance, test-integration]
     runs-on: ubuntu-latest
     steps:
