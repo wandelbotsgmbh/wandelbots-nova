@@ -60,11 +60,37 @@ from nova import api
 from nova.actions.base import Action
 from nova.actions.container import CombinedActions
 from nova.cell.movement_controller.trajectory_state_machine import TrajectoryExecutionMachine
-from nova.exceptions import ErrorDuringMovement, InitMovementFailed, UnexpectedTrajectoryState
+from nova.exceptions import (
+    ErrorDuringMovement,
+    InitMovementFailed,
+    MovementRequestRejected,
+    UnexpectedTrajectoryState,
+)
 from nova.types import ExecuteTrajectoryRequestStream, ExecuteTrajectoryResponseStream
 from nova.utils import SourceLocation
 
 logger = logging.getLogger(__name__)
+
+
+def _rejection(response: object) -> MovementRequestRejected | None:
+    """The error a movement acknowledgement reports, if it reports one.
+
+    Any non-empty ``message`` is an error (the API documents it as the error message
+    of an invalid request); the controller sends an empty string on success.
+    """
+    if not isinstance(
+        response,
+        (
+            api.models.StartMovementResponse,
+            api.models.PauseMovementResponse,
+            api.models.PlaybackSpeedResponse,
+        ),
+    ):
+        return None
+    if not response.message:
+        return None
+    return MovementRequestRejected(type(response).__name__, response.message)
+
 
 _STREAM_STARTUP_TIMEOUT = 5.0
 
@@ -1547,6 +1573,16 @@ class TrajectoryCursor:
         try:
             async for response in self._response_stream:
                 logger.debug(f"Received response: {response}")
+
+                # An acknowledgement carries a message only when the controller
+                # rejected the request (the connection lost its context, e.g. after
+                # an emergency stop). Fail at once, also with no operation in
+                # progress: nothing this connection sends will move or stop the robot.
+                rejection = _rejection(response)
+                if rejection is not None:
+                    logger.error(str(rejection))
+                    self._complete_operation(error=rejection)
+                    raise rejection
 
                 # If no operation is in progress, log and skip
                 if not self._is_operation_in_progress():

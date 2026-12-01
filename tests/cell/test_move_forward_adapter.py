@@ -24,6 +24,7 @@ from nova.actions.io import io_write
 from nova.actions.motions import lin
 from nova.cell.io_condition import IOConditionUnavailable
 from nova.cell.movement_controller.move_forward import move_forward
+from nova.exceptions import MovementRequestRejected
 from nova.types import Pose
 
 pytestmark = pytest.mark.asyncio
@@ -519,3 +520,109 @@ async def test_a_stop_condition_whose_source_goes_away_pauses_and_raises():
     with pytest.raises(IOConditionUnavailable, match="paused at location"):
         async with asyncio.timeout(5):
             await run
+
+
+# ---------------------------------------------------------------------------
+# A request the controller rejects (non-empty message on its acknowledgement)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedResponses:
+    """Responses the test hands out one at a time, after the request they answer."""
+
+    def __init__(self):
+        self.queue: asyncio.Queue = asyncio.Queue()
+
+    async def stream(self):
+        while True:
+            yield await self.queue.get()
+
+
+async def _collect_with(controller_fn, responses: _ScriptedResponses, requests: list) -> None:
+    async for request in controller_fn(responses.stream()):
+        requests.append(request)
+
+
+NOT_INITIALIZED = (
+    "This connection has not been initialized yet. Send an InitializeMovementRequest first."
+)
+
+
+async def test_a_rejected_start_fails_the_execution_at_once():
+    states = _FedStates()
+    responses = _ScriptedResponses()
+    requests: list = []
+    run = asyncio.create_task(
+        _collect_with(
+            move_forward(_context(motion_group_state_stream_gen=states.gen())), responses, requests
+        )
+    )
+    responses.queue.put_nowait(api.models.InitializeMovementResponse())
+    states.feed(_state(True))
+    await _wait_for(lambda: any(isinstance(r, api.models.StartMovementRequest) for r in requests))
+    responses.queue.put_nowait(api.models.StartMovementResponse(message=NOT_INITIALIZED))
+
+    with pytest.raises(MovementRequestRejected, match="not been initialized"):
+        async with asyncio.timeout(1):  # no waiting for a state that will not come
+            await run
+
+
+async def test_an_empty_message_is_not_a_rejection():
+    states = _FedStates()
+    responses = _ScriptedResponses()
+    requests: list = []
+    run = asyncio.create_task(
+        _collect_with(
+            move_forward(_context(motion_group_state_stream_gen=states.gen())), responses, requests
+        )
+    )
+    responses.queue.put_nowait(api.models.InitializeMovementResponse())
+    states.feed(_state(True))
+    await _wait_for(lambda: any(isinstance(r, api.models.StartMovementRequest) for r in requests))
+    responses.queue.put_nowait(api.models.StartMovementResponse(message=""))  # the controller's ok
+    states.feed(
+        _state(False, _execute(1.0)),
+        _state(True, _execute(2.0, api.models.TrajectoryEnded())),
+        _state(True),
+    )
+    async with asyncio.timeout(5):
+        await run
+
+
+async def test_a_rejected_sdk_pause_after_a_signal_loss_fails_at_once():
+    """The bus-IO service is gone, so the SDK pauses the robot itself. If the controller
+    rejects that pause, nothing guards the robot: the execution ends at once, without
+    waiting for the pause to settle."""
+    states = _FedStates()
+    responses = _ScriptedResponses()
+    loss = asyncio.Event()
+
+    async def wait_for_signal_loss():
+        await loss.wait()
+
+    async def wait_for_release():
+        await asyncio.Future()
+
+    context = _context(
+        motion_group_state_stream_gen=states.gen(),
+        pause_on_io=_pause_condition(),
+        wait_for_pause_on_io_release=wait_for_release,
+        wait_for_pause_signal_loss=wait_for_signal_loss,
+    )
+    requests: list = []
+    run = asyncio.create_task(_collect_with(move_forward(context), responses, requests))
+    responses.queue.put_nowait(api.models.InitializeMovementResponse())
+    states.feed(_state(True))
+    await _wait_for(lambda: any(isinstance(r, api.models.StartMovementRequest) for r in requests))
+    responses.queue.put_nowait(api.models.StartMovementResponse(message=""))
+    states.feed(_state(False, _execute(0.5)))
+    loss.set()
+    await _wait_for(lambda: any(isinstance(r, api.models.PauseMovementRequest) for r in requests))
+    responses.queue.put_nowait(api.models.PauseMovementResponse(message=NOT_INITIALIZED))
+
+    with pytest.raises((MovementRequestRejected, IOConditionUnavailable)) as raised:
+        async with asyncio.timeout(1):
+            await run
+    error = raised.value
+    chain = [error, error.__cause__, error.__context__]
+    assert any(isinstance(e, MovementRequestRejected) for e in chain), chain

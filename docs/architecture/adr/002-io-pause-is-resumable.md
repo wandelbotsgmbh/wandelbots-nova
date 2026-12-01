@@ -91,8 +91,12 @@ Profinet bus-IO service (full method and numbers in the local research note
   unreadable IO as "pause") is reported to the RAE/bus-IO team. The guard is watched like the
   movement itself: if it cannot watch (no NATS client, a failing subscription), the SDK pauses
   the robot and ends the execution with that error at once. If the SDK's own pause fails or the
-  robot does not stop within 10 s, the execution ends at once with `IOConditionUnavailable` and
-  an error log, since nothing guards the robot then. A bus-IO condition without a usable
+  robot does not stop within 2 s (measured: 0.15 s on a virtual arm at 250 mm/s), the execution
+  ends at once with `IOConditionUnavailable` and an error log, since nothing guards the robot
+  then. A rejected start or pause (any non-empty `message` on its acknowledgement; the
+  controller rejects only when the connection lost its context, e.g. after an e-stop) fails the
+  execution at once with `MovementRequestRejected`. Closing the connection is no stronger stop:
+  the controller then runs the same on-path ramp as for a pause (measured 2026-11-30). A bus-IO condition without a usable
   NATS client fails before the robot moves. Under a stop condition a lost bus pauses the robot
   and raises `IOConditionUnavailable` rather than returning as if the condition fired.
 - **No polling of the API.** Controller IOs are observed on the `stream_io_values` websocket
