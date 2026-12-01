@@ -1,0 +1,33 @@
+---
+name: Dependabot auto-merge
+
+# Approves minor/patch Dependabot PRs from the allowed groups and enables auto-merge.
+# GitHub merges them only once all *required* status checks pass, so this relies on
+# required checks being configured for `main`.
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98  # v3.1.0
+
+      # update-type is the highest semver change in the PR, so any major bump opts out.
+      - name: Approve and enable auto-merge
+        if: >-
+          steps.metadata.outputs.update-type != 'version-update:semver-major' &&
+          contains(fromJSON('["minor-patch", "security", "lint-tools"]'),
+          steps.metadata.outputs.dependency-group)
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr review --approve "$PR_URL"
+          gh pr merge --auto --squash "$PR_URL"
