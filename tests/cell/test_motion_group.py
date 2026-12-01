@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from nova import api
-from nova.actions import after_start, cartesian_ptp, collision_free, io_write, linear, wait
+from nova.actions import after_start, cartesian_ptp, collision_free, io_write, jnt, linear, wait
 from nova.actions.base import Action
 from nova.actions.container import CombinedActions
 from nova.actions.io import ReadAction
@@ -115,6 +115,83 @@ async def test_complex_sequence(collision_setup):
     actions = [a1, cfm1, cfm2, a2, a3, cfm3]
     expected = [[a1], [cfm1], [cfm2], [a2, a3], [cfm3]]
     assert split_actions_into_batches(actions) == expected
+
+
+def test_writes_never_form_a_batch(collision_setup):
+    # Writes carry no joint samples; they must not end up alone in a batch that
+    # would be sent to plan_trajectory with zero motion commands (NDX-1026).
+    cfm = collision_free((1, 2, 3, 4, 5, 6), collision_setup=collision_setup)
+    j = jnt((0, 0, 0, 0, 0, 0))
+    w = wait(1)
+    write = io_write("digital_out[0]", True)
+
+    assert split_actions_into_batches([cfm, write]) == [[cfm]]
+    assert split_actions_into_batches([write, cfm]) == [[cfm]]
+    assert split_actions_into_batches([j, w, write]) == [[j], [w]]
+    assert split_actions_into_batches([j, write, j]) == [[j, j]]
+    assert split_actions_into_batches([write]) == []
+
+
+def _segment() -> api.models.JointTrajectory:
+    return api.models.JointTrajectory(
+        joint_positions=[[0.0] * 6, [0.1] * 6], times=[0.0, 1.0], locations=[0.0, 1.0]
+    )
+
+
+@pytest.fixture
+def planning_motion_group():
+    """A MotionGroup whose planner calls return one-motion segments (locations 0..1)."""
+    motion_group = MotionGroup(
+        api_client=MagicMock(spec=ApiGateway),
+        cell="cell",
+        controller_id="ctrl",
+        motion_group_id="0@ctrl",
+    )
+    motion_group._resolve_setup_for_plan = AsyncMock(return_value=MagicMock())
+    motion_group._plan_collision_free = AsyncMock(side_effect=lambda **_: _segment())
+    motion_group._plan_with_collision_check = AsyncMock(side_effect=lambda **_: _segment())
+    return motion_group
+
+
+@pytest.mark.parametrize(
+    ("actions", "write_location"),
+    [
+        # The write is set when the collision free motion ends ...
+        ([collision_free((1, 2, 3, 4, 5, 6)), io_write("digital_out[0]", True)], 1.0),
+        # ... or before it starts.
+        ([io_write("digital_out[0]", True), collision_free((1, 2, 3, 4, 5, 6))], 0.0),
+    ],
+)
+@pytest.mark.asyncio
+async def test_plan_write_next_to_collision_free(planning_motion_group, actions, write_location):
+    trajectory = await planning_motion_group._plan(actions, start_joint_position=(0.0,) * 6)
+
+    planning_motion_group._plan_with_collision_check.assert_not_awaited()
+    assert trajectory.locations[0] == 0.0 and trajectory.locations[-1] == 1.0
+    set_io = CombinedActions(items=tuple(actions)).to_set_io()
+    assert [entry.location for entry in set_io] == [write_location]
+
+
+@pytest.mark.asyncio
+async def test_plan_write_after_wait_warns(planning_motion_group, caplog):
+    j = jnt((0.1, 0.1, 0.1, 0.1, 0.1, 0.1))
+    actions = [j, wait(0.2), io_write("digital_out[0]", True)]
+
+    with caplog.at_level("WARNING", logger="nova.cell.motion_group"):
+        await planning_motion_group._plan(actions, start_joint_position=(0.0,) * 6)
+
+    # Only the motion reaches plan_trajectory; the write does not.
+    planning_motion_group._plan_with_collision_check.assert_awaited_once()
+    assert planning_motion_group._plan_with_collision_check.await_args.kwargs["actions"] == [j]
+    assert "set when the wait starts" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_plan_only_writes_raises(planning_motion_group):
+    with pytest.raises(ValueError, match="only writes"):
+        await planning_motion_group._plan(
+            [io_write("digital_out[0]", True)], start_joint_position=(0.0,) * 6
+        )
 
 
 def mock_collision_setup():
