@@ -1,0 +1,47 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "f527b905befa",
+  "strategy": "manual-commit",
+  "branch": "feat/robust-standstill",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "nova/cell/trajectory_executor.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f5/27b905befa/0/metadata.json",
+      "transcript": "/f5/27b905befa/0/full.jsonl",
+      "compact_transcript": "/f5/27b905befa/0/transcript.jsonl",
+      "content_hash": "/f5/27b905befa/0/content_hash.txt",
+      "prompt": "/f5/27b905befa/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 50,
+    "cache_creation_tokens": 163191,
+    "cache_read_tokens": 3747852,
+    "output_tokens": 11129,
+    "api_call_count": 23,
+    "subagent_tokens": {
+      "input_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 0,
+      "api_call_count": 0
+    }
+  },
+  "redaction": {
+    "replacements": 70,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 36,
+      "credentialed_uri": 4,
+      "entropy": 28,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
