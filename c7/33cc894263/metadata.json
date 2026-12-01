@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "c733cc894263",
+  "strategy": "manual-commit",
+  "branch": "chore/dependabot-consolidate",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".github/dependabot.yml"
+  ],
+  "sessions": [
+    {
+      "metadata": "/c7/33cc894263/0/metadata.json",
+      "transcript": "/c7/33cc894263/0/full.jsonl",
+      "compact_transcript": "/c7/33cc894263/0/transcript.jsonl",
+      "content_hash": "/c7/33cc894263/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
