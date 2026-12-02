@@ -3738,7 +3738,6 @@ dependencies = [
     { name = "httpx" },
     { name = "loguru" },
     { name = "msgpack" },
-    { name = "multidict" },
     { name = "nats-py" },
     { name = "numpy" },
     { name = "pillow" },
