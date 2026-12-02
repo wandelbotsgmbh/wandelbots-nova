@@ -111,11 +111,16 @@ class MultiMotionGroup:
         tcp: Mapping[str, str | None] | None = None,
         groups: Mapping[str, GroupArgs] | None = None,
         actions: ActionsLike | None = None,
+        external_tool_coordinate_systems: Mapping[str, str | None] | None = None,
     ) -> AsyncGenerator[MultiTrajectoryCursor, None]:
         """Open an interactive session over the trajectory, delegating to
         :meth:`TrajectoryExecutor.attach`."""
         async with self._executor.attach(
-            trajectory, tcp=tcp, actions=actions, groups=groups
+            trajectory,
+            tcp=tcp,
+            actions=actions,
+            groups=groups,
+            external_tool_coordinate_systems=external_tool_coordinate_systems,
         ) as cursor:
             yield cursor
 

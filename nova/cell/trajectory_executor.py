@@ -200,6 +200,7 @@ class TrajectoryExecutor:
         tcp: Mapping[str, str | None] | None = None,
         groups: Mapping[str, GroupArgs] | None = None,
         actions: ActionsLike | None = None,
+        external_tool_coordinate_systems: Mapping[str, str | None] | None = None,
     ) -> AsyncGenerator[MultiTrajectoryCursor, None]:
         """Open a session for interactive control: load the trajectory, open the
         sockets, initialize — but do not move. Starting is the caller's call
@@ -231,7 +232,14 @@ class TrajectoryExecutor:
             motion_group = self._motion_groups[name]
             group_args = (groups or {}).get(name) or GroupArgs()
             group_tcp = tcp.get(name) if tcp is not None else None
-            trajectory_id = await motion_group._load_planned_motion(joint_trajectory, group_tcp)
+            group_external_tool_coordinate_system = (
+                external_tool_coordinate_systems.get(name)
+                if external_tool_coordinate_systems is not None
+                else None
+            )
+            trajectory_id = await motion_group._load_planned_motion(
+                joint_trajectory, group_tcp, group_external_tool_coordinate_system
+            )
             # Bind the rate so the cursor still receives a zero-arg stream
             # factory; with no rate the bare bound method already is one.
             state_stream_source = (
