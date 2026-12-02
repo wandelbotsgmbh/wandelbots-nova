@@ -1489,6 +1489,18 @@ class TrajectoryCursor:
                             ),
                             pause_on_io_armed=self._pause_on_io_armed(pending_op),
                         )
+                    elif (
+                        pending_op is not self._expected_op
+                        and pending_op.operation_type is not OperationType.PAUSE
+                        and self._operation_handler.is_commanded()
+                    ):
+                        # A movement start that supersedes the tracked one while the
+                        # machine is armed, executing, ending or pausing: once its
+                        # command is out, the IO pause it may carry is expected.
+                        self._expected_op = pending_op
+                        machine.note_superseding_start(
+                            pause_on_io_armed=self._pause_on_io_armed(pending_op)
+                        )
                     if machine.is_pending and self._operation_handler.is_commanded():
                         machine.arm()
 

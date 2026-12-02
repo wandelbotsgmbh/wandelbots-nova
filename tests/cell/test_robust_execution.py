@@ -258,6 +258,19 @@ class TestPendingStart:
 
         assert machine.is_paused
 
+    def test_a_forward_replacing_a_pending_pause_does_not_inherit_it(self):
+        machine = TrajectoryExecutionMachine()
+        machine.expect_start()
+        machine.request_pause()  # pause() while pending ...
+        machine.expect_start(pause_requested=False)  # ... replaced by forward()
+        machine.arm()
+
+        _feed(machine, parked(0.0))
+
+        assert machine.is_armed, "the parked frame must not conclude the forward"
+        _feed(machine, running(0.2))
+        assert machine.is_executing
+
 
 class TestPauseOnIOIntent:
     def test_an_io_pause_without_a_condition_fails_when_strict(self):
@@ -410,6 +423,49 @@ async def test_cursor_reports_a_resume_the_controller_did_not_take_up():
             await consumer
 
 
+@pytest.mark.asyncio
+async def test_strict_cursor_accepts_an_io_pause_from_a_superseding_forward():
+    """forward(pause_on_io=...) replacing a start without a condition while the robot
+    moves: the controller's IO pause is the requested outcome, not a contradiction."""
+    frames = _Frames()
+    frames.feed(_state(True), parked())
+    cursor = TrajectoryCursor(
+        motion_id="traj-1",
+        motion_group_state_stream=frames.stream(),
+        joint_trajectory=_joint_trajectory(),
+        detach_on_standstill=True,
+        emit_motion_events=False,
+        policy=ExecutionPolicy.strict_policy(),
+    )
+    requests: list = []
+
+    async def consume():
+        async for request in cursor.cntrl(_responses()):
+            requests.append(request)
+
+    consumer = asyncio.create_task(consume())
+    try:
+        first = cursor.forward()
+        await _starts_become(requests, 1)
+        frames.feed(running(0.3), running(0.5))
+        async with asyncio.timeout(5):
+            while cursor.current_location != 0.5:
+                await asyncio.sleep(0)
+        guarded = cursor.forward(pause_on_io=_pause_condition())
+        await _starts_become(requests, 2)
+        assert requests[-1].pause_on_io is not None
+        frames.feed(running(0.8), paused_on_io(1.0), paused_on_io(1.0))
+        async with asyncio.timeout(5):
+            result = await guarded
+        assert result.paused_on_io
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    finally:
+        cursor.detach()
+        async with asyncio.timeout(5):
+            await asyncio.gather(consumer, return_exceptions=True)
+
+
 # ---------------------------------------------------------------------------
 # move_forward: resume supervision
 # ---------------------------------------------------------------------------
@@ -474,15 +530,24 @@ def _supervised_context(states: _FedStates, signal: _Signal, policy: ExecutionPo
     )
 
 
+_ACKS = {
+    api.models.InitializeMovementRequest: api.models.InitializeMovementResponse,
+    api.models.StartMovementRequest: api.models.StartMovementResponse,
+    api.models.PauseMovementRequest: api.models.PauseMovementResponse,
+}
+
+
 async def _collect(controller_fn, requests: list) -> None:
+    """Run the movement controller against a controller that acks every request."""
+    acks: asyncio.Queue = asyncio.Queue()
+
     async def responses():
-        yield api.models.InitializeMovementResponse()
         while True:
-            yield api.models.StartMovementResponse()
-            await asyncio.sleep(0)
+            yield await acks.get()
 
     async for request in controller_fn(responses()):
         requests.append(request)
+        acks.put_nowait(_ACKS[type(request)]())
 
 
 async def _republish_until(states: _FedStates, frame, done) -> None:
@@ -495,6 +560,10 @@ async def _republish_until(states: _FedStates, frame, done) -> None:
 
 def _start_count(requests: list) -> int:
     return sum(isinstance(r, api.models.StartMovementRequest) for r in requests)
+
+
+def _pause_count(requests: list) -> int:
+    return sum(isinstance(r, api.models.PauseMovementRequest) for r in requests)
 
 
 async def _paused_on_io_once(states: _FedStates, signal: _Signal, requests: list) -> None:
@@ -541,11 +610,18 @@ async def test_no_start_is_sent_after_the_window_without_a_new_edge(caplog):
     )
     assert _start_count(requests) == 3, "one extra start, then none"
 
+    # Giving up pauses the robot, so the controller cannot take the start up late
+    # and move untracked; the controller turns the IO pause into a user pause.
+    await _republish_until(states, paused_on_io(1.0), lambda: _pause_count(requests) >= 1)
+    assert isinstance(requests[-1], api.models.PauseMovementRequest)
+    states.feed(parked(1.0), parked(1.0))
+
     # Still ignored, time passes: nothing is sent while the signal stays released.
     for _ in range(20):
-        states.feed(paused_on_io(1.0))
+        states.feed(parked(1.0))
         await asyncio.sleep(0.01)
     assert _start_count(requests) == 3
+    assert _pause_count(requests) == 1
     assert not run.done()
 
     # A new edge: the operator sets the signal to pause and releases it again.
@@ -553,7 +629,37 @@ async def test_no_start_is_sent_after_the_window_without_a_new_edge(caplog):
     await asyncio.sleep(0.01)
     signal.set(pausing=False)
     await _starts_become(requests, 4)
-    states.feed(paused_on_io(1.0), running(1.5), ended(3.0), ended(3.0), ended(3.0))
+    states.feed(parked(1.0), running(1.5), ended(3.0), ended(3.0), ended(3.0))
+    async with asyncio.timeout(5):
+        await run
+
+
+@pytest.mark.asyncio
+async def test_a_late_take_up_after_giving_up_is_stopped_and_tracked(caplog):
+    states, signal, requests = _FedStates(), _Signal(), []
+    run = asyncio.create_task(
+        _collect(move_forward(_supervised_context(states, signal, _FAST)), requests)
+    )
+    await _paused_on_io_once(states, signal, requests)
+
+    signal.set(pausing=False)
+    await _starts_become(requests, 2)
+    await _republish_until(states, paused_on_io(1.0), lambda: _pause_count(requests) >= 1)
+
+    # The controller took the given-up start up after all: the robot moves, and the
+    # SDK's pause stops it. The driver does not hang on an untracked movement.
+    states.feed(running(1.2), running(1.4), parked(1.5), parked(1.5), parked(1.5))
+    async with asyncio.timeout(5):
+        while "release it again to continue" not in caplog.text:
+            await asyncio.sleep(0.01)
+    assert _start_count(requests) == 3
+    assert not run.done(), "waits for the operator's new edge, the robot standing"
+
+    signal.set(pausing=True)
+    await asyncio.sleep(0.01)
+    signal.set(pausing=False)
+    await _starts_become(requests, 4)
+    states.feed(parked(1.5), running(2.0), ended(3.0), ended(3.0), ended(3.0))
     async with asyncio.timeout(5):
         await run
 

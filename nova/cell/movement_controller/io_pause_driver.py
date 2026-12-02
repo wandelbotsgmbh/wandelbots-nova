@@ -26,8 +26,9 @@ What the driver does, per stop of the movement:
   no longer holds): start once more, but never later than
   :attr:`ExecutionPolicy.resume_window_s` after the release edge — a robot that sets
   off long after the operator released the signal would surprise them. After that,
-  wait for a new edge (the signal pausing and releasing again). In strict mode, raise
-  :class:`~nova.exceptions.ResumeNotTakenUp`.
+  pause the robot from the SDK (so the controller cannot take the given-up start up
+  late, untracked) and wait for a new edge (the signal pausing and releasing again).
+  In strict mode, raise :class:`~nova.exceptions.ResumeNotTakenUp`.
 - **a watcher failed** (e.g. the NATS subscription for the bus-loss guard): pause the
   robot and raise the error at once, instead of moving on unguarded.
 - **the SDK's own pause failed** (it raised, or the robot did not settle within
@@ -144,6 +145,14 @@ class IOPauseDriver(Generic[R]):
                     operation = asyncio.ensure_future(self._start())
                     continue
                 assert self._wait_for_hold is not None  # else _retry_resume raised
+                # Pause before waiting for the new edge: the controller may still take
+                # the given-up start up late, and nothing would track that movement.
+                # A pause clears the start on the controller in every state, so the
+                # robot stands until the operator's new edge starts it again.
+                await self._pause_and_settle(
+                    because="the controller did not take up the resume and its start must "
+                    "not be taken up late"
+                )
                 await self._wait_for_hold()
                 stop = _Stop.IO_PAUSE
             if self._wait_for_release is None:
@@ -261,13 +270,19 @@ class IOPauseDriver(Generic[R]):
         )
         return False
 
-    async def _pause_and_settle(self) -> None:
+    async def _pause_and_settle(
+        self, because: str = "the pause signal can no longer be watched"
+    ) -> None:
         """Pause the robot from the SDK and wait until it stands.
+
+        Args:
+            because: Why the SDK pauses, for the error when the pause fails.
 
         Raises:
             IOConditionUnavailable: The pause failed or did not settle in time. The
                 controller is not evaluating the condition (or the SDK cannot watch
-                it), so nothing guards the robot; the execution must end now.
+                it, or must keep a given-up start from being taken up), so nothing
+                guards the robot; the execution must end now.
         """
         try:
             pause = self._pause()
@@ -287,9 +302,8 @@ class IOPauseDriver(Generic[R]):
                 reason,
             )
             raise IOConditionUnavailable(
-                f"The SDK had to pause the robot because the pause signal can no longer be "
-                f"watched, but {reason}; the robot may still be moving at location "
-                f"{self._location()}"
+                f"The SDK had to pause the robot because {because}, but {reason}; the "
+                f"robot may still be moving at location {self._location()}"
             ) from error
 
 

@@ -375,7 +375,9 @@ class TrajectoryExecutionMachine(StateMachine):
         Arguments as for :meth:`arm`.
         """
         self.send("queue_start")
-        self._pause_requested = self._pause_requested or pause_requested
+        # Assigned, not ORed: a forward that replaces a pause before the pause went
+        # out must not inherit it (a pause replacing a movement passes True itself).
+        self._pause_requested = pause_requested
         self._accept_repeated_terminal = accept_repeated_terminal
         self._pause_on_io_armed = pause_on_io_armed
 
@@ -424,6 +426,17 @@ class TrajectoryExecutionMachine(StateMachine):
         self._accept_repeated_terminal = False
         if accept_repeated_terminal:
             self._stale_terminal = None
+
+    def note_superseding_start(self, *, pause_on_io_armed: bool | None) -> None:
+        """A movement start replaced the tracked one while the robot moves or stops.
+
+        The machine stays where it is (the new start continues the same execution),
+        but whether a ``PAUSED_ON_IO`` frame is expected now follows the new start:
+        a ``forward(pause_on_io=...)`` that supersedes a start without a condition
+        makes the controller's IO pause the expected outcome. Arguments as for
+        :meth:`arm`.
+        """
+        self._pause_on_io_armed = pause_on_io_armed
 
     def abandon_start(self) -> None:
         """The controller did not take up the start: return to the rest state it left.

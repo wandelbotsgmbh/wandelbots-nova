@@ -203,9 +203,10 @@ The cursor derives *operation* completion from the machine:
   The check runs on each frame (the pause is re-published level-based), not on a timer task.
 - `move_forward` on `resume_not_taken_up`: if the condition holds again (pushed, since the release
   edge) it is an ordinary pause. Otherwise strict mode raises `ResumeNotTakenUp`; else it sends
-  one more start if still within `resume_window_s` (1 s) of the release edge, and after that waits
-  for a new edge (signal pausing, then released) — it never starts a robot later than the window
-  after the operator released the signal. A late take-up by the controller itself is followed.
+  one more start if still within `resume_window_s` (1 s) of the release edge. After that it pauses
+  the robot from the SDK — a pause clears the given-up start on the controller, so a late take-up
+  cannot move the robot untracked — and waits for a new edge (signal pausing, then released). It
+  never starts a robot later than the window after the operator released the signal.
 
 ---
 
