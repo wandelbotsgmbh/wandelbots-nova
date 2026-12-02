@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "a3801232e084",
+  "strategy": "manual-commit",
+  "branch": "feat/robust-standstill",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "nova/agent_skills/nova-app-review/references/nova-sdk-mapping.md",
+    "nova/cell/movement_controller/README.md",
+    "nova/cell/movement_controller/policy.py",
+    "nova/cell/movement_controller/trajectory_state_machine.py",
+    "tests/cell/test_robust_execution.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/a3/801232e084/0/metadata.json",
+      "transcript": "/a3/801232e084/0/full.jsonl",
+      "compact_transcript": "/a3/801232e084/0/transcript.jsonl",
+      "content_hash": "/a3/801232e084/0/content_hash.txt",
+      "prompt": "/a3/801232e084/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 92,
+    "cache_creation_tokens": 76022,
+    "cache_read_tokens": 4836555,
+    "output_tokens": 25292,
+    "api_call_count": 40,
+    "subagent_tokens": {
+      "input_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 0,
+      "api_call_count": 0
+    }
+  },
+  "redaction": {
+    "replacements": 86,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 36,
+      "credentialed_uri": 6,
+      "entropy": 42,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
