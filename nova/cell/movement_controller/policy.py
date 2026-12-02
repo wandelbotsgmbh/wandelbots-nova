@@ -3,20 +3,26 @@
 :class:`ExecutionPolicy` bundles the knobs that decide what happens when the
 state stream does something the SDK did not expect:
 
-* ``strict`` — a frame that contradicts the tracked execution (``RUNNING`` while
-  paused by user or ended, with no start issued) fails the execution with
-  :class:`~nova.exceptions.UnexpectedTrajectoryState`. Without it the machine logs
-  a warning and follows the controller.
+* ``strict`` — ``PAUSED_ON_IO`` although the start carried no ``pause_on_io``
+  condition fails the execution with
+  :class:`~nova.exceptions.UnexpectedTrajectoryState`, and a resume the controller
+  does not take up raises :class:`~nova.exceptions.ResumeNotTakenUp`. Without it the
+  first is logged and followed (the controller holds the robot either way), the
+  second gets one more start and then waits for a new edge of the pause signal.
+
+``RUNNING`` while paused by user or ended, with no start issued, is not a knob: it
+fails under every policy (ADR 003 §3), since following it would let a robot run
+untracked to the end.
 * ``standstill`` — the :class:`StandstillConfig` that debounces the ``standstill``
   flag (see :mod:`nova.cell.movement_controller.standstill`).
 * ``resume_detect_s`` / ``resume_window_s`` — supervision of a resume out of an IO
   pause that the controller does not take up (see ``move_forward``).
 
 Presets: :meth:`ExecutionPolicy.robust` (the default), :meth:`ExecutionPolicy.strict`
-(raw flag, contradictions fail — the rules before this policy existed, plus failing
-on an ignored resume instead of waiting forever), :meth:`ExecutionPolicy.diagnose`
-(robust decisions, but every jitter, contradiction and ignored resume fails, to
-find out how often they happen).
+(raw flag, an unexpected IO pause fails — the rules before this policy existed, plus
+failing on an ignored resume instead of waiting forever),
+:meth:`ExecutionPolicy.diagnose` (robust decisions, but every jitter, unexpected IO
+pause and ignored resume fails, to find out how often they happen).
 
 The process-wide default comes from the environment and can be tuned per knob::
 
@@ -46,7 +52,9 @@ class ExecutionPolicy:
     """Knobs for reading the state stream of one execution.
 
     Attributes:
-        strict: Contradicting frames fail the execution instead of being followed.
+        strict: An IO pause the start did not arm and a resume the controller did not
+            take up fail the execution instead of being followed or retried.
+            ``RUNNING`` at rest without a start fails regardless.
         standstill: Debouncing of the ``standstill`` flag.
         resume_detect_s: After a resume start out of an IO pause, how long only the
             old ``PAUSED_ON_IO`` may be reported before the start counts as not taken

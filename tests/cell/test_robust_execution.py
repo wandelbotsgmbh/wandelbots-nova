@@ -8,8 +8,9 @@ Pins the cases seen on the real cell (long-running test programs, 2026-09-29/30)
 * a resume out of an IO pause the controller did not take up kept the machine
   ``armed`` on the old ``PAUSED_ON_IO`` forever (the ``pause`` app).
 
-And the policy contract around them: the strict preset keeps failing on contradictions,
-the robust one warns and follows the controller, the diagnose preset fails on jitter.
+And the policy contract around them: every preset fails on ``RUNNING`` at rest without a
+start (ADR 003 §3), the strict preset also on an unarmed IO pause and an ignored resume,
+the diagnose preset on jitter.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from nova.cell.movement_controller.trajectory_state_machine import (
     PauseReason,
     TrajectoryExecutionMachine,
 )
-from nova.exceptions import ResumeNotTakenUp
+from nova.exceptions import ResumeNotTakenUp, UnexpectedTrajectoryState
 
 # ---------------------------------------------------------------------------
 # Frames
@@ -190,8 +191,11 @@ class TestStandstillFlickerBeforeTheStart:
         assert "flickered" in (machine.failure_reason or "")
 
 
-class TestContradictionsAreFollowedWhenNotStrict:
-    def test_running_while_paused_by_user_resumes_tracking(self, caplog):
+class TestRunningAtRestFailsUnderEveryPolicy:
+    """ADR 003 §3: a robot moving without a start from this cursor is an error, debounced
+    or not."""
+
+    def test_running_while_paused_by_user_fails(self):
         machine = _robust_machine()
         machine.arm()
         _feed(machine, running(0.5), parked(0.8), parked(0.8), parked(0.8))
@@ -199,10 +203,10 @@ class TestContradictionsAreFollowedWhenNotStrict:
 
         _feed(machine, running(0.9))
 
-        assert machine.is_executing
-        assert "following the controller" in caplog.text
+        assert machine.is_error
+        assert "no start was issued" in (machine.failure_reason or "")
 
-    def test_running_after_the_end_resumes_tracking(self):
+    def test_running_after_the_end_fails(self):
         machine = _robust_machine()
         machine.arm()
         _feed(machine, running(0.5), ended(1.0), ended(1.0))
@@ -210,14 +214,17 @@ class TestContradictionsAreFollowedWhenNotStrict:
 
         _feed(machine, running(0.5))
 
-        assert machine.is_executing
-
-    def test_strict_still_fails(self):
-        machine = TrajectoryExecutionMachine(StandstillConfig.robust(), strict=True)
-        machine.arm()
-        _feed(machine, running(0.5), ended(1.0), ended(1.0), running(0.5))
-
         assert machine.is_error
+
+    def test_running_while_paused_on_io_is_still_an_observed_resume(self):
+        machine = _robust_machine()
+        machine.arm()
+        _feed(machine, running(0.5), paused_on_io(0.8), paused_on_io(0.8), paused_on_io(0.8))
+        assert machine.is_paused and machine.pause_reason is PauseReason.IO
+
+        _feed(machine, running(0.9))
+
+        assert machine.is_executing
 
 
 class TestPendingStart:
@@ -662,6 +669,32 @@ async def test_a_late_take_up_after_giving_up_is_stopped_and_tracked(caplog):
     states.feed(parked(1.5), running(2.0), ended(3.0), ended(3.0), ended(3.0))
     async with asyncio.timeout(5):
         await run
+
+
+@pytest.mark.asyncio
+async def test_a_take_up_after_the_sdk_pause_concluded_fails_the_execution(caplog):
+    """The backstop for the late take-up: the SDK's pause has concluded and the controller
+    moves anyway. Under the default policy too, execute() raises instead of waiting for
+    the operator's edge while the robot runs untracked (review on #579)."""
+    caplog.set_level("INFO", logger="nova")  # CI runs with LOG_LEVEL=WARNING
+    states, signal, requests = _FedStates(), _Signal(), []
+    run = asyncio.create_task(
+        _collect(move_forward(_supervised_context(states, signal, _FAST)), requests)
+    )
+    await _paused_on_io_once(states, signal, requests)
+
+    signal.set(pausing=False)
+    await _starts_become(requests, 2)
+    await _republish_until(states, paused_on_io(1.0), lambda: _pause_count(requests) >= 1)
+    states.feed(parked(1.0), parked(1.0), parked(1.0))  # the SDK's pause concludes
+    async with asyncio.timeout(5):
+        while "release it again to continue" not in caplog.text:
+            await asyncio.sleep(0.01)
+
+    states.feed(running(1.2), running(2.0), running(2.8), ended(3.0), ended(3.0), ended(3.0))
+    with pytest.raises(UnexpectedTrajectoryState, match="no start was issued"):
+        async with asyncio.timeout(5):
+            await run
 
 
 @pytest.mark.asyncio

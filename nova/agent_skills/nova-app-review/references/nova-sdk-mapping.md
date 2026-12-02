@@ -226,7 +226,8 @@ If the controller does not take up a resume (it keeps reporting the old IO pause
 within `resume_window_s` (1 s) of the release. After that it pauses the robot and waits for a new
 edge: the operator sets the signal to pause and releases it again, and only then does the robot
 move. The SDK never starts a robot long after the operator released the signal. With
-`NOVA_EXECUTION_POLICY=strict` or `diagnose` it raises `nova.exceptions.ResumeNotTakenUp` instead. Flag cell
+`NOVA_EXECUTION_POLICY=strict` or `diagnose` it raises `nova.exceptions.ResumeNotTakenUp` instead. If the
+controller still moves after that pause, `execute()` raises `UnexpectedTrajectoryState`. Flag cell
 logic that assumes the robot always continues after a release; an HMI should tell the operator
 to toggle the signal when the log says "set the signal to pause and release it again".
 
@@ -304,7 +305,7 @@ variable (see `nova/cell/movement_controller/policy.py`):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `NOVA_EXECUTION_POLICY` | `robust` | `robust` debounces standstill and follows contradicting frames; `strict` reads the raw flag and fails on them; `diagnose` debounces like `robust` but fails on every jitter, contradiction and ignored resume, to measure how often they happen |
+| `NOVA_EXECUTION_POLICY` | `robust` | `robust` debounces standstill, follows an IO pause the start did not arm, and retries an ignored resume; `strict` reads the raw flag and fails on both; `diagnose` debounces like `robust` but fails on every jitter, unexpected IO pause and ignored resume, to measure how often they happen. Under every preset, `RUNNING` while paused by the user or ended, with no start from the SDK, raises `UnexpectedTrajectoryState` |
 | `NOVA_STANDSTILL_MOTION_VOTES` / `_REST_VOTES` | `3` / `2` | frames needed to accept motion / rest |
 | `NOVA_STANDSTILL_LOCATION_EPSILON` | `1e-6` | location change that counts as motion (`none` disables) |
 | `NOVA_STANDSTILL_JOINT_EPSILON` / `_PRISMATIC_JOINT_EPSILON` | `1e-3` rad / `0.1` mm | joint change that counts as motion (`none` disables) |

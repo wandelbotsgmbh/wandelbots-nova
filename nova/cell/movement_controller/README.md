@@ -71,11 +71,16 @@ estimator ignored is reported as `jitter` on the reading and logged (or fails th
 `ExecutionPolicy` (`policy.py`) bundles this with the other knobs, set process-wide from the
 environment or per cursor / `MovementControllerContext.execution_policy`:
 
-| preset (`NOVA_EXECUTION_POLICY`) | standstill | contradictions | ignored resume |
-|---|---|---|---|
-| `robust` (default) | debounced (`motion_votes=3`, `rest_votes=2`, location, joints `1e-3` rad / `0.1` mm) | warn, follow the controller | one more start within the window, then wait for a new edge |
-| `strict` | raw flag | `UnexpectedTrajectoryState` | `ResumeNotTakenUp` |
-| `diagnose` | debounced, every jitter fails | `UnexpectedTrajectoryState` | `ResumeNotTakenUp` |
+| preset (`NOVA_EXECUTION_POLICY`) | standstill | `RUNNING` at rest without a start | IO pause the start did not arm | ignored resume |
+|---|---|---|---|---|
+| `robust` (default) | debounced (`motion_votes=3`, `rest_votes=2`, location, joints `1e-3` rad / `0.1` mm) | `UnexpectedTrajectoryState` | warn, follow the controller | one more start within the window, then pause and wait for a new edge |
+| `strict` | raw flag | `UnexpectedTrajectoryState` | `UnexpectedTrajectoryState` | `ResumeNotTakenUp` |
+| `diagnose` | debounced, every jitter fails | `UnexpectedTrajectoryState` | `UnexpectedTrajectoryState` | `ResumeNotTakenUp` |
+
+`RUNNING` in `paused(USER)` or `ended` is not a knob (ADR 003 §3): a robot moving without a start
+from this cursor fails the execution under every policy. It is also the backstop for the ignored
+resume: if the controller takes up a given-up start after the SDK's pause, `execute()` raises
+instead of waiting for a new edge while the robot runs untracked.
 
 Each knob can be overridden: `NOVA_STANDSTILL_MOTION_VOTES`, `NOVA_STANDSTILL_REST_VOTES`,
 `NOVA_STANDSTILL_LOCATION_EPSILON`, `NOVA_STANDSTILL_JOINT_EPSILON`,
@@ -103,8 +108,8 @@ Three regimes decide how a frame is read (ADR 003):
 - **transient** (`ending`, `pausing`) follows the discriminator — the robot is still moving, so a
   `RUNNING` frame returns to `executing` rather than waiting for a standstill that may be jitter;
 - **rest** (`paused`, `ended`) enforces it — `RUNNING` without a `start` from this machine is an
-  error for a user pause or a finished trajectory (strict), or a warning after which the machine
-  follows the controller to `executing` (not strict); for an IO pause it is an observed resume.
+  error for a user pause or a finished trajectory, under every policy; for an IO pause it is an
+  observed resume.
 
 ## Transitions
 

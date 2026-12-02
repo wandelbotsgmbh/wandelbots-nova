@@ -48,11 +48,10 @@ Three regimes decide how a frame is read:
   conclude the wrong thing at the next standstill flicker.
 * **rest** (``paused`` / ``ended``) — the operation is resolved and standstill
   was confirmed. ``RUNNING`` here without a start from this machine is a
-  contradiction: for a user pause or a finished trajectory a strict machine goes
-  to ``error`` with :attr:`failure_reason` set (nobody but this cursor may resume
-  or restart), a non-strict one logs a warning and follows the wire; for an IO
-  pause it always follows the wire (a controller that resumes an IO pause by
-  itself is conceivable, ADR 002).
+  contradiction: for a user pause or a finished trajectory the machine goes to
+  ``error`` with :attr:`failure_reason` set, under every policy (nobody but this
+  cursor may resume or restart, ADR 003 §3); for an IO pause it follows the wire
+  (a controller that resumes an IO pause by itself is conceivable, ADR 002).
 
 "Standstill" in all rules is the decision of a
 :class:`~nova.cell.movement_controller.standstill.StandstillEstimator`, not the raw
@@ -292,8 +291,6 @@ class TrajectoryExecutionMachine(StateMachine):
     # An IO pause the controller resumed without a start from this machine
     # (another client, or a controller that clears it by itself): follow the wire.
     _resume_observed = paused.to(executing)
-    # Non-strict only: a finished trajectory the controller runs again.
-    _restart_observed = ended.to(executing)
     # The controller did not take up a resume start (see abandon_start).
     _start_not_taken_up = armed.to(paused)
 
@@ -316,10 +313,10 @@ class TrajectoryExecutionMachine(StateMachine):
             prismatic_joints: Per joint, whether it is prismatic; lets the
                 estimator compare measured joints in their own unit. ``None``
                 (unknown) disables joint evidence.
-            strict: A frame contradicting the tracked execution (``RUNNING`` in
-                ``paused(USER)`` or ``ended``, ``PAUSED_ON_IO`` without a
-                ``pause_on_io`` condition) moves the machine to ``error``. When
-                ``False`` it logs a warning and follows the controller instead.
+            strict: ``PAUSED_ON_IO`` although the start carried no ``pause_on_io``
+                condition moves the machine to ``error``. When ``False`` it logs a
+                warning and follows the controller (which holds the robot either
+                way). ``RUNNING`` in ``paused(USER)`` or ``ended`` fails regardless.
             trajectory: Id of the tracked trajectory.  Frames that report another
                 trajectory are ignored entirely — neither their execute state nor
                 their ``standstill`` says anything about this execution.  ``None``
@@ -892,8 +889,8 @@ class TrajectoryExecutionMachine(StateMachine):
                 case api.models.TrajectoryRunning():
                     if self.pause_reason is PauseReason.IO:
                         self._resume_observed()
-                    elif not self._contradiction(state, trajectory_state):
-                        self._resume_observed()
+                    else:
+                        self._contradiction(state, trajectory_state)
                 case api.models.TrajectoryPausedByUser() | api.models.TrajectoryPausedOnIO():
                     # A user pause turns into an IO pause when the condition
                     # (re)starts being evaluated while the robot stands, e.g.
@@ -907,8 +904,7 @@ class TrajectoryExecutionMachine(StateMachine):
         else:
             match trajectory_state:
                 case api.models.TrajectoryRunning():
-                    if not self._contradiction(state, trajectory_state):
-                        self._restart_observed()
+                    self._contradiction(state, trajectory_state)
                 case api.models.TrajectoryPausedOnIO():
                     logger.warning(
                         "Controller reports PAUSED_ON_IO at location %s after the trajectory ended",
@@ -917,11 +913,11 @@ class TrajectoryExecutionMachine(StateMachine):
 
     def _contradiction(
         self, state: api.models.MotionGroupState, trajectory_state: TrajectoryState
-    ) -> bool:
-        """A frame the machine cannot reconcile; ``True`` when it failed the machine.
+    ) -> None:
+        """The robot moves at rest without a start from this machine: ``error``.
 
-        Strict: ``error`` with :attr:`failure_reason`. Otherwise a warning, and the
-        caller follows the controller.
+        Not a policy knob (ADR 003 §3): following the wire here would let a robot
+        run untracked to the end while the operation is already resolved.
         """
         self.failure_reason = (
             f"controller reports {type(trajectory_state).__name__} at location {self.location} "
@@ -929,13 +925,8 @@ class TrajectoryExecutionMachine(StateMachine):
             f"'{self._active_configuration_id()}' "
             "and no start was issued"
         )
-        if self.strict:
-            self.failed_frame = state
-            self.fail()
-            return True
-        logger.warning("%s; following the controller", self.failure_reason)
-        self.failure_reason = None
-        return False
+        self.failed_frame = state
+        self.fail()
 
     @staticmethod
     def _reason_of(trajectory_state: TrajectoryState) -> PauseReason:
