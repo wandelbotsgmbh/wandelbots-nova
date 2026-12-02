@@ -1,0 +1,31 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "895540a66cd5",
+  "strategy": "manual-commit",
+  "branch": "fix/NDX-956-rrt-location-span",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "nova/cell/motion_group.py",
+    "nova/cell/multi_motion_group_planner.py",
+    "nova/utils/joint_trajectory.py",
+    "tests/cell/test_multi_motion_group_planner.py",
+    "tests/cell/test_plan_limits.py",
+    "tests/utils/test_joint_trajectory.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/89/5540a66cd5/0/metadata.json",
+      "transcript": "/89/5540a66cd5/0/full.jsonl",
+      "compact_transcript": "/89/5540a66cd5/0/transcript.jsonl",
+      "content_hash": "/89/5540a66cd5/0/content_hash.txt",
+      "prompt": "/89/5540a66cd5/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
