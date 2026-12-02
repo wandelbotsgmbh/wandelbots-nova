@@ -1,0 +1,73 @@
+https://github.com/wandelbotsgmbh/wandelbots-nova/pulls 
+
+-> we have a lot of dependabot mrs. how can we improve this. most are failing and just clutter here. what are best practices and maybe collect them in one pr instead of many and update this one and not too many.
+
+---
+
+https://github.com/wandelbotsgmbh/wandelbots-nova/pulls 
+
+-> we have a lot of dependabot mrs. how can we improve this. most are failing and just clutter here. what are best practices and maybe collect them in one pr instead of many and update this one and not too many.
+
+---
+
+create a pr for htis
+
+---
+
+create a pr for htis
+
+---
+
+give me the draft again
+
+---
+
+give me the draft again
+
+---
+
+can you check how to improve the flakyness for the integration tests. we should keep the integration test CI
+
+---
+
+can you check how to improve the flakyness for the integration tests. we should keep the integration test CI
+
+---
+
+check the copilot review comments in the pr
+
+---
+
+check the copilot review comments in the pr
+
+---
+
+<system_notification>
+Shell command "Simulate Dockerfile install steps" (shellId: 1246) has completed successfully.
+</system_notification>
+
+---
+
+<system_notification>
+Shell command "Simulate Dockerfile install steps" (shellId: 1246) has completed successfully.
+</system_notification>
+
+---
+
+**Still for you (repo admin):** in the rulesets, require the checks `test`, `test-novapolicy-lerobot` and `integration-summary`. Also enable "Allow auto-merge" and "Allow GitHub Actions to create and approve pull requests". Without the required checks, auto-merge would merge failing PRs.
+
+sag mir genau was ich machen soll.
+
+---
+
+**Still for you (repo admin):** in the rulesets, require the checks `test`, `test-novapolicy-lerobot` and `integration-summary`. Also enable "Allow auto-merge" and "Allow GitHub Actions to create and approve pull requests". Without the required checks, auto-merge would merge failing PRs.
+
+sag mir genau was ich machen soll.
+
+---
+
+[Pasted Image](file:///Users/cbiering/Library/Application%20Support/Code/User/workspaceStorage/vscode-chat-images/image-1796210148772.png) not possible. any alternatives?
+
+---
+
+[Pasted Image](file:///Users/cbiering/Library/Application%20Support/Code/User/workspaceStorage/vscode-chat-images/image-1796210148772.png) not possible. any alternatives?
