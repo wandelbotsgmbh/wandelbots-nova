@@ -1,0 +1,28 @@
+{
+  "cli_version": "0.9.0",
+  "checkpoint_id": "eff6fbf59344",
+  "strategy": "manual-commit",
+  "branch": "feat/command-routine-execution",
+  "checkpoints_count": 3,
+  "files_touched": [
+    ".vscode/settings.json",
+    "pyproject.toml",
+    "uv.lock"
+  ],
+  "sessions": [
+    {
+      "metadata": "/ef/f6fbf59344/0/metadata.json",
+      "transcript": "/ef/f6fbf59344/0/full.jsonl",
+      "compact_transcript": "/ef/f6fbf59344/0/transcript.jsonl",
+      "content_hash": "/ef/f6fbf59344/0/content_hash.txt",
+      "prompt": "/ef/f6fbf59344/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 224,
+    "cache_creation_tokens": 847523,
+    "cache_read_tokens": 11317622,
+    "output_tokens": 39211,
+    "api_call_count": 112
+  }
+}
