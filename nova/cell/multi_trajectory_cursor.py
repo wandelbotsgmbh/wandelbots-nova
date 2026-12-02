@@ -3,7 +3,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncGenerator, AsyncIterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import ceil
 from typing import Protocol
@@ -189,6 +189,14 @@ async def _wait_until_waiting_for_io(states: AsyncIterable[api.models.MotionGrou
             if isinstance(state.execute.details.state, api.models.TrajectoryWaitForIO):
                 return
     raise RuntimeError("State stream ended before the group armed its start-on-IO trigger")
+
+
+def _first_failure(futures: Iterable[asyncio.Future[OperationResult]]) -> BaseException | None:
+    """The exception of the first future that already failed, if any."""
+    for future in futures:
+        if future.done() and not future.cancelled() and future.exception() is not None:
+            return future.exception()
+    return None
 
 
 async def _cancel_and_wait(task: asyncio.Task | None) -> None:
@@ -433,9 +441,19 @@ class MultiTrajectoryCursor:
                 )
                 for name, cursor in self._cursors.items()
             }
-            await asyncio.gather(
-                *(_wait_until_waiting_for_io(states) for states in subscriptions.values())
-            )
+            try:
+                await asyncio.gather(
+                    *(_wait_until_waiting_for_io(states) for states in subscriptions.values())
+                )
+            except RuntimeError:
+                # A group's stream ends before arming when its cursor failed —
+                # e.g. the controller rejected the start-on-IO trigger. The
+                # cursor fails its operation with the controller's message
+                # before the stream ends; surface that instead.
+                cause = _first_failure(futures.values())
+                if cause is not None:
+                    raise cause  # the object the cursor raised; keeps its own cause
+                raise
             await self._sync.release()
         except BaseException:
             for future in futures.values():

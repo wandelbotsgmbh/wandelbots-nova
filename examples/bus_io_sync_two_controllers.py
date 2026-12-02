@@ -80,6 +80,33 @@ async def declare_bus_trigger(ctx: nova.ProgramContext, gateway, cell: str) -> N
             )
 
 
+async def announce_bus_trigger(ctx: nova.ProgramContext, gateway, cell: str) -> None:
+    """Make sure every controller knows the trigger before it is armed on it.
+
+    A controller learns the cell's bus IOs only from the bus IO service's
+    ``bus-ios.ios`` message, which the service publishes when a value changes. A
+    controller created after the last change knows no bus IO and rejects a start
+    on one ("not found on bus-io"). Toggling the trigger publishes the list; it is
+    safe here because no group is armed yet, and it ends low, as the barrier needs.
+    """
+    announced = asyncio.Event()
+
+    async def on_ios(message) -> None:
+        ios = {entry["io"]: entry["value"] for entry in json.loads(message.data)}
+        if ios.get(SYNC_IO) is False:
+            announced.set()
+
+    subscription = await ctx.nova.nats.subscribe(f"nova.v2.cells.{cell}.bus-ios.ios", cb=on_ios)
+    try:
+        for value in (True, False):
+            await gateway.bus_ios_api.set_bus_io_values(
+                cell=cell, io_value=[api.models.IOBooleanValue(io=SYNC_IO, value=value)]
+            )
+        await asyncio.wait_for(announced.wait(), timeout=10)
+    finally:
+        await subscription.unsubscribe()
+
+
 async def ramp_from_here(
     groups: dict[str, nova.cell.MotionGroup],
 ) -> api.models.MultiJointTrajectory:
@@ -131,6 +158,7 @@ async def bus_io_sync_two_controllers(ctx: nova.ProgramContext):
 
     gateway = next(iter(groups.values()))._api_client
     await declare_bus_trigger(ctx, gateway, cell.cell_id)
+    await announce_bus_trigger(ctx, gateway, cell.cell_id)
 
     trajectory = await ramp_from_here(groups)
     ensemble = (
