@@ -1,9 +1,9 @@
 ---
 name: Dependabot auto-merge
 
-# Approves minor/patch Dependabot PRs from the allowed groups and enables auto-merge.
-# GitHub merges them only once all *required* status checks pass, so this relies on
-# required checks being configured for `main`.
+# Enables auto-merge for minor/patch Dependabot PRs from the allowed groups. A maintainer
+# still approves (the org doesn't let GITHUB_TOKEN approve PRs); GitHub then merges once
+# the review and all *required* status checks pass.
 on: pull_request
 
 permissions:
@@ -19,7 +19,7 @@ jobs:
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98  # v3.1.0
 
-      - name: Approve and enable auto-merge, or disable it
+      - name: Enable or disable auto-merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -57,5 +57,4 @@ jobs:
             exit 0
           fi
 
-          gh pr review --approve "$PR_URL"
           gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
