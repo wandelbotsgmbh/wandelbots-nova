@@ -767,37 +767,37 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-cublas" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-cuda-runtime" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-cufft" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "sys_platform == 'linux'" },
+    { name = "nvidia-cufile" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-cuda-cupti" },
 ]
 curand = [
-    { name = "nvidia-curand", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-curand" },
 ]
 cusolver = [
-    { name = "nvidia-cusolver", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-cusolver" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-cusparse" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-nvjitlink" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-cuda-nvrtc" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "nvidia-nvtx" },
 ]
 
 [[package]]
@@ -3703,7 +3703,7 @@ wheels = [
 
 [[package]]
 name = "wandelbots-api-client"
-version = "26.9.0.dev190"
+version = "26.9.0rc2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -3718,9 +3718,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/47/a1/bcdd4d33191d4d93a49ce67cb56f1199311505785393f3c4a8c77fb19c80/wandelbots_api_client-26.9.0.dev190.tar.gz", hash = "sha256:cde874bf2b43c10873022c8b71a85fdfd55b4b766e14b79caa49fc628fb43b59", size = 554531, upload-time = "2026-11-27T08:45:00.701Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0c/55/8a446cbb820ef638cfe196b73ae051aca7c7d801286aa9a87a127e3d020e/wandelbots_api_client-26.9.0rc2.tar.gz", hash = "sha256:328a2902d8f6e50c276eefe54d62b0bc057819273e74cec499e8e1a4d9f68858", size = 564810, upload-time = "2026-11-30T16:39:29.986Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/09/70a22eee648fe0b14360ca08802a55daa1aa183f64a7967f3ce294b86ee6/wandelbots_api_client-26.9.0.dev190-py3-none-any.whl", hash = "sha256:9069b36ff9e6a50539872afa02549a2b17a139fa3ce80eb41e8dc5d623019f5b", size = 1203191, upload-time = "2026-11-27T08:45:04.11Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/58/819e9d501ed4932e9749622b7059ab0cf079874f087463a79aed2bed8f31/wandelbots_api_client-26.9.0rc2-py3-none-any.whl", hash = "sha256:58e6b9854457b24f7950e5be5eacdaee27743a4b25f6d8578e96930b5d114c5a", size = 1220102, upload-time = "2026-11-30T16:39:28.145Z" },
 ]
 
 [[package]]
@@ -3878,7 +3878,7 @@ requires-dist = [
     { name = "typer", marker = "extra == 'wandelscript'", specifier = ">=0.12,<0.20" },
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uvicorn", marker = "extra == 'novax'", specifier = ">=0.34.0" },
-    { name = "wandelbots-api-client", specifier = "==26.9.0.dev190" },
+    { name = "wandelbots-api-client", specifier = "==26.9.0rc2" },
     { name = "websockets", specifier = ">=14.1.0,<15" },
 ]
 provides-extras = ["nova-rerun-bridge", "wandelscript", "novax", "novapolicy", "novapolicy-gr00t", "novapolicy-lerobot", "novapolicy-leapp", "benchmark"]
