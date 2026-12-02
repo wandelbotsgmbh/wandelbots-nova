@@ -88,6 +88,8 @@ class TestDelegation:
             actions=actions,
             groups=group_args,
             external_tool_coordinate_system=None,
+            pause_on_io=None,
+            resume_on_io_release=False,
         )
 
     async def test_attach_delegates_to_the_executor(self):
@@ -95,9 +97,21 @@ class TestDelegation:
 
         @asynccontextmanager
         async def fake_attach(
-            trajectory, tcp=None, actions=None, groups=None, external_tool_coordinate_system=None
+            trajectory,
+            tcp=None,
+            actions=None,
+            groups=None,
+            external_tool_coordinate_system=None,
+            pause_on_io=None,
         ):
-            fake_attach.args = (trajectory, tcp, actions, groups, external_tool_coordinate_system)
+            fake_attach.args = (
+                trajectory,
+                tcp,
+                actions,
+                groups,
+                external_tool_coordinate_system,
+                pause_on_io,
+            )
             yield "CURSOR"
 
         executor.attach = fake_attach
@@ -106,7 +120,7 @@ class TestDelegation:
 
         async with ensemble.attach("TRAJ", tcp={"a": "flange"}, actions=actions) as cursor:
             assert cursor == "CURSOR"
-        assert fake_attach.args == ("TRAJ", {"a": "flange"}, actions, None, None)
+        assert fake_attach.args == ("TRAJ", {"a": "flange"}, actions, None, None, None)
 
     async def test_plan_and_execute_chains_the_same_actions_into_both_halves(self):
         executor = _fake_executor()
@@ -123,6 +137,8 @@ class TestDelegation:
             groups=None,
             actions=actions,
             external_tool_coordinate_system=None,
+            pause_on_io=None,
+            resume_on_io_release=False,
         )
 
     async def test_plan_and_execute_forwards_tcp_and_groups_orthogonally(self):
@@ -139,7 +155,13 @@ class TestDelegation:
 
         planner.plan.assert_awaited_once_with(actions, tcp, None, None)
         executor.execute.assert_awaited_once_with(
-            "TRAJ", tcp=tcp, groups=groups, actions=actions, external_tool_coordinate_system=None
+            "TRAJ",
+            tcp=tcp,
+            groups=groups,
+            actions=actions,
+            external_tool_coordinate_system=None,
+            pause_on_io=None,
+            resume_on_io_release=False,
         )
 
     async def test_execute_does_not_touch_the_planner(self):
