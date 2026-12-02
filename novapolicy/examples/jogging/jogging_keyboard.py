@@ -12,7 +12,7 @@ terminal starts repeating. The speed ramps at a fixed acceleration, so taps and 
 jerk. The TCP stays inside a box around its start.
 
 Each pose goes out as a live target (``set_target``) on the default pipeline. For a smoother path
-at a little more delay, add a ``ServoHorizon`` to the pipeline (see jogging_quest.py).
+at a little more delay, add a ``SpringServo`` to the pipeline (see jogging_quest.py).
 """
 
 import contextlib

@@ -11,22 +11,24 @@ import math
 from typing import TYPE_CHECKING, NamedTuple, Protocol, runtime_checkable
 
 from novapolicy.pipeline.modules.drop_late import MIN_LEAD_MS
-from novapolicy.pipeline.placement import resample_on_grid
+from novapolicy.pipeline.placement import on_cycle, resample_on_grid
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from novapolicy.mapping.joint_limits import JointLimits
+    from novapolicy.mapping.kinematics import ArmKinematics
+    from novapolicy.mapping.motion_limits import MotionLimits
     from novapolicy.transport.action_chunks import PendingChunk
     from novapolicy.transport.clock import ServerMs
     from novapolicy.types import JoggingMode
 
 CHUNK_STAGES = ("input", "smooth", "timeline", "anchor", "shape", "horizon")
-"""The order of the built-in chunk modules, by their ``stage``: ServoHorizon, Smoothing,
+"""The order of the built-in chunk modules, by their ``stage``: SpringServo, Smoothing,
 TimestepTimeline, Bridge, EndpointRamp, HoldPadding. A module without a ``stage`` (JointClamp, your
 own) may stand anywhere among them."""
 
-_STAGE_ORDER = "ServoHorizon, Smoothing, TimestepTimeline, Bridge, EndpointRamp, HoldPadding"
+_STAGE_ORDER = "SpringServo, Smoothing, TimestepTimeline, Bridge, EndpointRamp, HoldPadding"
 
 TimedWaypoint = tuple["ServerMs", list[float]]
 """A waypoint about to be sent: its time on the session clock and its values."""
@@ -50,6 +52,14 @@ class ModuleContext:
     """The robot's joint limits, read at start for a ``JointClamp``; else ``None``."""
     scheduled_start: tuple[int, ServerMs] | None = None
     """``(timestep, due)`` of the policy's first step of the latest chunk sent with timesteps."""
+    cycle_ms: float | None = None
+    """The controller's cycle, from the description, read with ``kinematics``; else ``None``."""
+    kinematics: ArmKinematics | None = None
+    """The arm's kinematics to the session's TCP, read at start for a module that sets
+    ``uses_kinematics``; else ``None``."""
+    motion_limits: MotionLimits | None = None
+    """The robot's speed and acceleration limits, read at start for a module that sets
+    ``uses_motion_limits``; else ``None``."""
 
 
 @runtime_checkable
@@ -89,14 +99,25 @@ class Timestamps:
 
     ``grid_ms`` puts one-step joint waypoints on the multiples of ``grid_ms`` of the session clock,
     resampled from the policy's path, instead of at the policy's own times. NOVA's follower steers
-    toward the next waypoint with a gain of 1 / (time left), from a state one 8 ms cycle old: a
-    waypoint due just after a cycle makes that gain spike and the arm pulse around the policy's
-    pace. A multiple of the 8 ms cycle (32 for a 30 Hz policy) keeps a cycle of time left
-    (ADR 0021). Off by default.
+    toward the next waypoint with a gain of 1 / (time left), from a state one controller cycle
+    old: a waypoint due just after a cycle makes that gain spike and the arm pulse around the
+    policy's pace. The grid is a multiple of the controller's cycle (32 for a 30 Hz policy on an
+    8 ms cycle): ``grid_ms`` is rounded to the nearest multiple, at least one, of the cycle the
+    motion group's description reports (UR 8 ms, KUKA 4, Yaskawa 16, FANUC 24 or 44), read when
+    the session starts (ADR 0021). Off by default.
     """
 
     grid_ms: float | None = None
+    cycle_ms: float | None = field(default=None, compare=False)
+    """The controller's cycle, set by the session at start; 8 ms until then."""
     _path: list[tuple[float, list[float]]] = field(default_factory=list, repr=False, compare=False)
+
+    @property
+    def effective_grid_ms(self) -> float | None:
+        """``grid_ms`` on the controller's cycle; ``None`` when the grid is off."""
+        if self.grid_ms is None:
+            return None
+        return on_cycle(self.grid_ms, self.cycle_ms)
 
     def __post_init__(self) -> None:
         if self.grid_ms is not None and not (math.isfinite(self.grid_ms) and self.grid_ms > 0):
@@ -112,7 +133,7 @@ class Timestamps:
         onto the grid, from ``now_ms`` plus the minimum lead; empty when the grid is off or has no
         point yet. The path continues from the targets before the window, or starts at the
         ``current`` joints at ``now_ms``. Pass an empty window to forget the path."""
-        grid = self.grid_ms
+        grid = self.effective_grid_ms
         if grid is None or not window:
             self._path = []
             return []

@@ -981,9 +981,9 @@ def test_the_pipeline_is_handed_to_every_session():
     """The sessions run exactly the list given, in order; the executor's defaults without one."""
     from novapolicy import EaseIn
     from novapolicy.pipeline.base import Timestamps
-    from novapolicy.pipeline.modules.servo_horizon import ServoHorizon
+    from novapolicy.pipeline.modules.spring_servo import SpringServo
 
-    pipeline = [ServoHorizon(), Timestamps(), EaseIn(duration_s=1.0)]
+    pipeline = [SpringServo(), Timestamps(), EaseIn(duration_s=1.0)]
     with patch("novapolicy.transport.lifecycle.ActionChunkSession") as session_cls:
         executor = PolicyExecutor(
             _schema(), _hold, execution=ContinuousExecution(), pipeline=pipeline
@@ -997,14 +997,14 @@ def test_the_pipeline_is_handed_to_every_session():
 
 def test_a_misordered_pipeline_is_refused_before_anything_moves():
     from novapolicy import EaseIn
-    from novapolicy.pipeline.modules.servo_horizon import ServoHorizon
+    from novapolicy.pipeline.modules.spring_servo import SpringServo
 
     with pytest.raises(ValueError, match="before Timestamps"):
         PolicyExecutor(
             _schema(),
             _hold,
             execution=ContinuousExecution(),
-            pipeline=[EaseIn(duration_s=1.0), ServoHorizon()],
+            pipeline=[EaseIn(duration_s=1.0), SpringServo()],
         )
 
 

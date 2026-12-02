@@ -165,7 +165,7 @@ async def test_streaming_observes_every_session_until_it_stops(
 
 # ---------------------------------------------------------------------------
 # The live-target push: one waypoint, exactly where the target is. Turning it into a
-# horizon is a pipeline module's job, in the session (ServoHorizon, test_servo_horizon.py).
+# horizon is a pipeline module's job, in the session (SpringServo, test_spring_servo.py).
 # ---------------------------------------------------------------------------
 
 
@@ -221,13 +221,13 @@ def test_a_live_target_is_sent_alone_and_unmodified() -> None:
 
 
 def test_nothing_is_buffered_or_eased_unless_passed() -> None:
-    """The default pipeline holds only the built-ins: no ServoHorizon, no EaseIn."""
+    """The default pipeline holds only the built-ins: no SpringServo, no EaseIn."""
     import inspect
 
-    from novapolicy.jogging import EaseIn, ServoHorizon, default_pipeline
+    from novapolicy.jogging import EaseIn, SpringServo, default_pipeline
     from novapolicy.jogging.jogger import jog_joints, jog_tcp
 
-    assert not any(isinstance(m, (ServoHorizon, EaseIn)) for m in default_pipeline())
+    assert not any(isinstance(m, (SpringServo, EaseIn)) for m in default_pipeline())
     for factory in (jog_joints, jog_tcp):
         params = inspect.signature(factory).parameters
         assert params["pipeline"].default is None, factory.__name__
