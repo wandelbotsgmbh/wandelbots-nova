@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - main
+  # Auto-merged Dependabot PRs are merged with GITHUB_TOKEN, which doesn't trigger `push`
+  # workflows; the daily run picks those fixes up into the release PR.
+  schedule:
+    - cron: "0 6 * * *"
 
 permissions:
   contents: write

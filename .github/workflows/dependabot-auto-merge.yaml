@@ -19,15 +19,43 @@ jobs:
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98  # v3.1.0
 
-      # update-type is the highest semver change in the PR, so any major bump opts out.
-      - name: Approve and enable auto-merge
-        if: >-
-          steps.metadata.outputs.update-type != 'version-update:semver-major' &&
-          contains(fromJSON('["minor-patch", "security", "lint-tools"]'),
-          steps.metadata.outputs.dependency-group)
+      - name: Approve and enable auto-merge, or disable it
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GROUP: ${{ steps.metadata.outputs.dependency-group }}
+          UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
         run: |
+          set -euo pipefail
+          reason=""
+
+          case "$GROUP" in
+            minor-patch|security|lint-tools) ;;
+            *) reason="group '${GROUP}' is not auto-merged" ;;
+          esac
+
+          # Every single update must be explicitly minor or patch; unknown types opt out.
+          if [ -z "$reason" ] && ! jq -e 'length > 0 and all(.[]; .updateType | IN(
+              "version-update:semver-minor", "version-update:semver-patch"))' \
+              <<<"$UPDATES" >/dev/null; then
+            reason="not every update is a minor or patch bump"
+          fi
+
+          # Only Dependabot's own signed commits may be merged without a human review.
+          if [ -z "$reason" ] && ! gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/commits" \
+              --jq '.[] | (.author.login == "dependabot[bot]" and .commit.verification.verified)' \
+              | jq -se 'length > 0 and all' >/dev/null; then
+            reason="PR contains commits not authored and signed by Dependabot"
+          fi
+
+          if [ -n "$reason" ]; then
+            echo "Skipping auto-merge: ${reason}"
+            gh pr merge --disable-auto "$PR_URL" || true
+            exit 0
+          fi
+
           gh pr review --approve "$PR_URL"
-          gh pr merge --auto --squash "$PR_URL"
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
