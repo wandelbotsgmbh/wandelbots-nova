@@ -20,11 +20,10 @@ RUN --mount=from=uv,source=/uv,target=/bin/uv \
     uv sync --no-install-project --no-dev
 
 COPY static static
-COPY README.md ./
-COPY app app
+COPY programs programs
 
 # Set INSTALL_DEV=true (e.g. via Skaffold) to include the dev dependency group
-# (adds watchfiles, which powers uvicorn --reload for the hot-reload dev loop).
+# (adds watchfiles, which powers `novax serve --reload` for the hot-reload dev loop).
 ARG INSTALL_DEV=false
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
     --mount=type=cache,target=/root/.cache/uv \
@@ -33,4 +32,5 @@ RUN --mount=from=uv,source=/uv,target=/bin/uv \
 # Place executables in the environment at the front of the path
 ENV PATH="/app/.venv/bin:$PATH"
 
-ENTRYPOINT ["python", "-m", "app"]
+# Serves every @nova.program under programs/, under the BASE_PATH NOVA sets for the app.
+ENTRYPOINT ["novax", "serve"]
