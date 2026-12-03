@@ -1397,6 +1397,23 @@ async def test_the_session_reads_joint_limits_only_for_a_joint_clamp(clamp: bool
             assert sent[:3] == ([1.0, -1.0, 0.5] if clamp else [2.0, -2.0, 0.5])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("servo", [True, False])
+async def test_the_session_reads_motion_limits_only_for_a_module_that_uses_them(servo: bool):
+    """A SpringServo gets the robot's speed limits, read once at the start (ADR 0023);
+    without one the session makes no extra call."""
+    from novapolicy.mapping.motion_limits import MotionLimits
+    from novapolicy.pipeline.modules.spring_servo import SpringServo
+
+    limits = MotionLimits(tcp_velocity=250.0)
+    pipeline = [SpringServo(), *_unpadded()] if servo else _unpadded()
+    fetch = AsyncMock(return_value=limits)
+    with patch(f"{_SESSION}.fetch_motion_limits", fetch):
+        async with _started(pipeline=pipeline) as (session, _server):
+            assert fetch.await_count == (1 if servo else 0)
+            assert session._module_context().motion_limits is (limits if servo else None)
+
+
 # ---------------------------------------------------------------------------
 # Stop handshake (ADR 0019)
 # ---------------------------------------------------------------------------
@@ -1537,3 +1554,26 @@ def test_a_tcp_session_takes_six_values_per_step_before_it_starts():
         session.update_chunk(steps=[[0.0] * 7], dt_ms=50.0)
     session.update_chunk(steps=[[500.0, 0.0, 300.0, 0.0, 3.14, 0.0]], dt_ms=50.0)
     assert session.queued_chunk_count == 1
+
+
+@pytest.mark.asyncio
+async def test_the_session_reads_the_controllers_cycle_for_the_grid():
+    """A grid or a module that times on the cycle gets the description's cycle (ADR 0021); an
+    unreadable description keeps the default instead of stopping the run."""
+    from types import SimpleNamespace
+
+    from novapolicy.pipeline.base import Timestamps
+
+    with _built(pipeline=[Timestamps(grid_ms=32.0), DropLate()]) as (session, server):
+        session._motion_group.get_description = AsyncMock(
+            return_value=SimpleNamespace(cycle_time=24)
+        )
+        try:
+            await session.start()
+            assert session._timestamps.effective_grid_ms == 24.0
+            assert session._module_context().cycle_ms == 24.0
+        finally:
+            await session.stop()
+            server.stop()
+    async with _started(pipeline=[Timestamps(grid_ms=32.0), DropLate()]) as (session, _server):
+        assert session._timestamps.effective_grid_ms == 32.0  # the description unreadable

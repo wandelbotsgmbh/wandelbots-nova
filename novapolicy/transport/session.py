@@ -20,6 +20,8 @@ from nova import api
 from nova.types import Pose, RobotState
 from novapolicy._sdk import get_api_gateway, get_cell, get_controller_id
 from novapolicy.mapping.joint_limits import fetch_joint_limits
+from novapolicy.mapping.kinematics import kinematics_from_description, matched_to_stream
+from novapolicy.mapping.motion_limits import fetch_motion_limits
 from novapolicy.pipeline.base import ModuleContext, split_pipeline
 from novapolicy.pipeline.defaults import default_pipeline
 from novapolicy.pipeline.modules.drop_late import MIN_LEAD_MS
@@ -44,6 +46,8 @@ if TYPE_CHECKING:
 
     from nova.cell.motion_group import MotionGroup
     from novapolicy.mapping.joint_limits import JointLimits
+    from novapolicy.mapping.kinematics import ArmKinematics
+    from novapolicy.mapping.motion_limits import MotionLimits
     from novapolicy.types import ActionChunkConfig, JoggingMode, StopCondition, ValueType
 
 logger = logging.getLogger(__name__)
@@ -217,6 +221,10 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
     """Sends action chunks as timestamped joint or TCP waypoints via NOVA action chunk streaming;
     the server computes the motion profile and, for TCP waypoints, the IK."""
 
+    _motion_limits: MotionLimits | None
+    _kinematics: ArmKinematics | None
+    _cycle_ms: float | None
+
     def __init__(
         self,
         motion_group: MotionGroup,
@@ -239,8 +247,10 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
         self._scheduled = Scheduled()
         self._commanded: dict[int, list[float]] = {}
         """Sent waypoint values by timestamp, as the server holds them."""
+        # Read at start: joint limits for a JointClamp, speed limits for a module that sets
+        # ``uses_motion_limits`` (ADR 0023).
         self._joint_limits: JointLimits | None = None
-        """Read at :meth:`start` when a ``JointClamp`` is in the pipeline."""
+        self._motion_limits, self._kinematics, self._cycle_ms = None, None, None
         self._config = config
         self._tcp = tcp
         self._mode: JoggingMode = mode
@@ -557,6 +567,11 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
         if clamp is not None and self._mode == "joint" and self._joint_limits is None:
             limits = await fetch_joint_limits([self._motion_group], margin=clamp.margin_rad)
             self._joint_limits = limits.get(self.motion_group_id)
+        if self._motion_limits is None and any(
+            getattr(m, "uses_motion_limits", False) for m in self._chunk_modules
+        ):
+            self._motion_limits = await fetch_motion_limits(self._motion_group)
+        await self._read_description(initial_state)
 
         self._state_task = asyncio.create_task(
             self._stream_state(), name=f"wp-state-{self.motion_group_id}"
@@ -569,6 +584,46 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
             self.motion_group_id,
             self._num_joints,
         )
+
+    async def _read_description(self, initial_state: RobotState) -> None:
+        """What the pipeline needs from the motion group's description, read once at start:
+        the controller's cycle for the grid and the modules that time on it (ADR 0021), the
+        kinematics for a module that sets ``uses_kinematics`` (ADR 0024)."""
+        kinematic = next(
+            (m for m in self._chunk_modules if getattr(m, "uses_kinematics", False)), None
+        )
+        wants_cycle = self._timestamps.grid_ms is not None or any(
+            getattr(m, "uses_cycle", False) for m in self._chunk_modules
+        )
+        if not (wants_cycle or kinematic is not None) or self._cycle_ms is not None:
+            return
+        try:
+            description = await self._motion_group.get_description()
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            api.OpenApiException,
+        ) as exc:
+            if kinematic is not None:
+                raise
+            # Only the cycle was wanted: the default cycle keeps the run going.
+            logger.warning("Could not read the description of %s: %s", self.motion_group_id, exc)
+            return
+        cycle = getattr(description, "cycle_time", None)
+        self._cycle_ms = float(cycle) if isinstance(cycle, (int, float)) and cycle > 0 else None
+        self._timestamps.cycle_ms = self._cycle_ms
+        if kinematic is not None and self._kinematics is None:
+            # The TCP the stream reports the pose of, so the check below compares like with like.
+            tcp = getattr(kinematic, "tcp", None) or initial_state.tcp or self._tcp or None
+            arm = kinematics_from_description(description, tcp)
+            if arm is not None and initial_state.pose is not None:
+                pose = [*initial_state.pose.position, *initial_state.pose.orientation]
+                mounting = getattr(description, "mounting", None)
+                arm = matched_to_stream(arm, list(initial_state.joints), pose, mounting)
+            self._kinematics = arm
 
     async def drain(self, timeout_s: float = _DRAIN_TIMEOUT_S) -> bool:
         """Wait until the server acknowledged ``scheduled.until_server_ms``; with
@@ -1047,6 +1102,9 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
             mode=self._mode,
             joint_limits=self._joint_limits,
             scheduled_start=None if self._scheduled_start is None else self._scheduled_start[:2],
+            motion_limits=self._motion_limits,
+            kinematics=self._kinematics,
+            cycle_ms=self._cycle_ms,
         )
 
     def _position(self) -> list[float] | None:

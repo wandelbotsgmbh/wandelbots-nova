@@ -1,8 +1,10 @@
 # 0022 Live targets can follow a spring-damper and go out as a braking horizon (opt-in)
 
-Status: accepted, 2026-11-24. `ServoHorizon` in `pipeline/modules/servo_horizon.py`; the Quest
+Status: accepted, 2026-11-24. Renamed `SpringServo` on 2026-12-02 (it was `ServoHorizon`, which
+remains as a deprecated alias); its sibling for TCP targets within every limit is
+`CartesianServo` (ADR 0024). `SpringServo` in `pipeline/modules/spring_servo.py`; the Quest
 teleoperation example (`examples/jogging/jogging_quest.py`) uses it. Later on 2026-11-24
-`LiveBuffer` was removed (ADR 0013): `ServoHorizon` is the only module of the `input` stage, and
+`LiveBuffer` was removed (ADR 0013): `SpringServo` is the only module of the `input` stage, and
 the joint and TCP jogging examples use it too.
 
 **Context.** Teleoperation sends the hand's pose as a live target, about 70 to 100 times a
@@ -22,7 +24,7 @@ overshoot.
 
 **Decision.**
 
-- `ServoHorizon` runs that spring on the client, on live targets, at 2 ms steps: the newest
+- `SpringServo` runs that spring on the client, on live targets, at 2 ms steps: the newest
   target is the reference, the state is kept on the session clock and advanced to the time the
   target is due, then simulated forward with the target held. That path, braking onto the
   target, goes out as the chunk: `horizon_ms` (400) of waypoints `step_ms` (32) apart, the first
@@ -45,7 +47,7 @@ With the client in a pod on the NOVA instance, two runs each:
 | | lag | position rms / max | overshoot, median / max | rotation rms |
 | --- | --- | --- | --- | --- |
 | each pose alone | does not settle | 95 to 101 / 282 to 299 mm | 0.1 to 0.9 / 33 to 61 mm | 9 to 12° |
-| `ServoHorizon()` | 188 to 196 ms | 6.8 to 7.0 / 24 to 26 mm | 0 / 0.2 mm | 0.9° |
+| `SpringServo()` | 188 to 196 ms | 6.8 to 7.0 / 24 to 26 mm | 0 / 0.2 mm | 0.9° |
 
 Each pose alone, the 0.9 m/s zigzag set the arm ringing by about ±60 mm, on for half a second
 after the hand had stopped.
@@ -56,10 +58,10 @@ Over a remote network, one or two runs each (runs scatter by up to 2×):
 | --- | --- | --- | --- |
 | each pose alone | 176 ms | 34 / 138 mm | 32 / 125 mm |
 | `LiveBuffer(200)` | 352 ms | 28 / 131 mm | 12 / 44 mm |
-| `ServoHorizon()` | 220 ms | 19 / 95 mm | 3 / 48 mm |
+| `SpringServo()` | 220 ms | 19 / 95 mm | 3 / 48 mm |
 
 The targets' jitter over the remote network damped the ringing of each pose alone; it added
-about 30 ms of lag to `ServoHorizon` and most of its error.
+about 30 ms of lag to `SpringServo` and most of its error.
 
 **Consequences.** Opt-in: the joggers' default pipeline is unchanged. A robot controller that
 filters its servo input again adds that filter's lag on top. Where the hand moves harder than the

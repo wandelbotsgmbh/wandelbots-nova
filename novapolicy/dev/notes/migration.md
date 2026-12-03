@@ -10,7 +10,7 @@ paths). The text is kept as it was, with links fixed for this folder.
 at a ~90 Hz loop, 0.45–0.84° from the target instead of 0.015°, with arm peaks up to twice the
 commanded speed. Add `LiveBuffer(window_ms=500)` in front of the defaults to keep the old
 behaviour; the joint and TCP jogging examples (`jogging_joints.py`, `jogging_tcp.py`) did until
-`LiveBuffer` was removed on 2026-11-24 (ADR 0013); they use `ServoHorizon` now. For a
+`LiveBuffer` was removed on 2026-11-24 (ADR 0013); they use `SpringServo` now. For a
 one-step policy in `PolicyExecutor` the buffer measured worse than the default lead path
 ([ADR 0009](../adr/0009-opt-in-pre-send-modules.md)).
 
@@ -73,5 +73,5 @@ see [executor.md](../../docs/executor.md#one-step-joint-targets-on-the-cycle-gri
 - **A `LiveBuffer` horizon ends at or before the newest target.** It used to reach up to one step
   past it, holding the newest value, and the next target rewrote that waypoint under the
   controller (up to 46 mm in a fast teleoperation run).
-- **New, opt-in: `ServoHorizon`** follows live targets with a spring-damper and sends its braking
+- **New, opt-in: `SpringServo`** follows live targets with a spring-damper and sends its braking
   path as a 400 ms horizon (ADR 0022, [jogging.md](../../docs/jogging.md#following-a-hand-servohorizon)).
