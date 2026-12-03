@@ -3,7 +3,7 @@
   "checkpoint_id": "b9fa8f756fc8",
   "session_id": "61b25de2-6fbd-45e4-a4b2-992bc7fe60a1",
   "strategy": "manual-commit",
-  "created_at": "2026-12-03T15:31:54.484104Z",
+  "created_at": "2026-12-03T15:32:07.595643Z",
   "branch": "feat/NDX-1012-novax-serve",
   "checkpoints_count": 1,
   "files_touched": [
@@ -39,14 +39,14 @@
     "api_call_count": 0
   },
   "initial_attribution": {
-    "calculated_at": "2026-12-03T15:31:54.415952Z",
-    "agent_lines": 21,
-    "agent_removed": 7,
+    "calculated_at": "2026-12-03T15:32:07.54452Z",
+    "agent_lines": 19,
+    "agent_removed": 4,
     "human_added": 0,
     "human_modified": 0,
     "human_removed": 0,
-    "total_committed": 21,
-    "total_lines_changed": 28,
+    "total_committed": 19,
+    "total_lines_changed": 23,
     "agent_percentage": 100,
     "metric_version": 2
   },
