@@ -122,3 +122,14 @@ def test_routine_round_trips_through_json():
 def test_commands_built_with_comprehension():
     routine = command_routine("routine", commands=[move_linear(p) for p in ("a", "b", "c")])
     assert len(routine.commands) == 3
+
+
+def test_builders_can_still_be_imported_from_their_module_of_version_6():
+    # GIVEN code written against wandelbots-nova 6.0 and 6.1
+    # WHEN
+    from nova.command_routines.routine import command_routine as old_command_routine
+    from nova.command_routines.routine import with_settings as old_with_settings
+
+    # THEN
+    assert old_command_routine is command_routine
+    assert old_with_settings is with_settings

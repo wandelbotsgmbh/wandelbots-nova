@@ -7,6 +7,7 @@ the run by polling the API themselves; the library does not wait (that will use 
 
 import asyncio
 import math
+import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -39,6 +40,8 @@ _State = api.models.CommandRoutineRunState
 _FINAL = (_State.COMPLETED, _State.FAILED, _State.STOPPED)
 
 OUT_1, OUT_2, IN_1 = "OUT#1", "OUT#2", "IN#1"
+_MIN_SERVER_VERSION = (26, 9)
+_OTHER_ROBOT = "kuka-routine-other"
 HOME = (0.0, -math.pi / 2, math.pi / 2, 0.0, math.pi / 2, math.pi)
 """Where every test starts: the position a virtual KUKA has when it is created."""
 
@@ -176,6 +179,17 @@ async def _go_home(mg):
     await mg.plan_and_execute([joint_ptp(HOME)], tcp)
 
 
+async def _require_command_routines(nova: Nova) -> None:
+    """NOVA has the routines service, which plans and runs routines, from 26.9 on."""
+    version = await nova.api.system_api.get_system_version()
+    match = re.match(r"(\d+)\.(\d+)", str(version))
+    if match is None:
+        return  # unknown format: run the test rather than skip it silently
+    if (int(match[1]), int(match[2])) < _MIN_SERVER_VERSION:
+        required = ".".join(map(str, _MIN_SERVER_VERSION))
+        pytest.skip(f"command routines need NOVA >= {required}, the server is {version}")
+
+
 async def _stop_active_runs(nova: Nova):
     """A run that is left active keeps its motion group busy for every later test."""
     routines = nova.api.command_routines_api
@@ -190,6 +204,7 @@ async def _stop_active_runs(nova: Nova):
 @pytest.fixture
 async def robot():
     async with Nova() as nova:
+        await _require_command_routines(nova)
         controller = await nova.cell().ensure_controller(_kuka("kuka-routine-test"))
         async with controller[0] as mg:
             await _stop_active_runs(nova)
@@ -394,7 +409,7 @@ class TestAtTrigger:
         final = await _final(nova, run)
 
         # THEN
-        [placed] = [c for c in plan.commands if c.command_index == 1]
+        placed = plan.commands[1]  # the plan lists the routine's commands in order
         assert placed.location == pytest.approx(0.5, abs=0.05)  # inside the first motion
         assert final.state == _State.COMPLETED, final.error
         assert await controller.read(OUT_1) is True
@@ -450,30 +465,58 @@ class TestDatasetPoses:
         await mg.plan_and_execute([joint_ptp(tuple(ctx.start))], ctx.tcp)
 
 
-class TestOtherMotionGroup:
-    async def test_a_routine_runs_on_a_motion_group_other_than_the_routines(self):
-        async with Nova() as nova:
-            cell = nova.cell()
-            first = await cell.ensure_controller(_kuka("kuka-routine-test"))
-            second = await cell.ensure_controller(_kuka("kuka-routine-other"))
+@pytest.fixture
+async def two_robots():
+    """The robot of ``robot`` and a second one, which is removed again afterwards."""
+    async with Nova() as nova:
+        await _require_command_routines(nova)
+        cell = nova.cell()
+        first = await cell.ensure_controller(_kuka("kuka-routine-test"))
+        second = await cell.ensure_controller(_kuka(_OTHER_ROBOT))
+        try:
             async with first[0] as mg_named, second[0] as mg_used:
-                # GIVEN
                 await _stop_active_runs(nova)
                 await _go_home(mg_named)
                 await _go_home(mg_used)
-                ctx = await _context(mg_named)  # the routine names the first motion group
-                routine = _routine(ctx, "other-motion-group", move_joint_ptp(ctx.moved))
-                assert await mg_used.joints() == pytest.approx(ctx.start, abs=1e-2)
+                try:
+                    yield nova, mg_named, mg_used
+                finally:
+                    await _stop_active_runs(nova)
+                    await _go_home(mg_named)
+                    await _go_home(mg_used)
+        finally:
+            await cell.delete_robot_controller(_OTHER_ROBOT)
 
-                # WHEN
-                run = await routine.execute(mg_used)
-                final = await _final(nova, run)
 
-                # THEN
-                assert final.state == _State.COMPLETED, final.error
-                assert await mg_used.joints() == pytest.approx(ctx.moved, abs=1e-2)
-                assert await mg_named.joints() == pytest.approx(ctx.start, abs=1e-2)
-                await mg_used.plan_and_execute([joint_ptp(tuple(ctx.start))], ctx.tcp)
+class TestOtherMotionGroup:
+    async def test_a_routine_runs_on_a_motion_group_other_than_the_routines(self, two_robots):
+        # GIVEN
+        nova, mg_named, mg_used = two_robots
+        ctx = await _context(mg_named)  # the routine names the first motion group
+        routine = _routine(ctx, "other-motion-group", move_joint_ptp(ctx.moved))
+        assert await mg_used.joints() == pytest.approx(ctx.start, abs=1e-2)
+
+        # WHEN
+        run = await routine.execute(mg_used)
+        final = await _final(nova, run)
+
+        # THEN
+        assert final.state == _State.COMPLETED, final.error
+        assert await mg_used.joints() == pytest.approx(ctx.moved, abs=1e-2)
+        assert await mg_named.joints() == pytest.approx(ctx.start, abs=1e-2)
+
+    async def test_a_plan_for_another_motion_group_is_not_run(self, two_robots):
+        # GIVEN a plan made for the first robot
+        _, mg_named, mg_used = two_robots
+        ctx = await _context(mg_named)
+        routine = _routine(ctx, "plan-of-another-robot", move_joint_ptp(ctx.moved))
+        plan = await routine.plan(mg_named)
+
+        # WHEN
+        # THEN NOVA would run it on the second robot without comparing the two
+        with pytest.raises(CommandRoutineError, match="plan"):
+            await routine.execute(mg_used, plan)
+        assert await mg_used.joints() == pytest.approx(ctx.start, abs=1e-3)  # nothing moved
 
 
 class TestErrors:
@@ -488,6 +531,7 @@ class TestErrors:
         with pytest.raises(CommandRoutineError) as raised:
             await routine.execute(mg)
         assert type(raised.value) is CommandRoutineError
+        assert raised.value.status == 422
         assert await mg.joints() == pytest.approx(ctx.start, abs=1e-3)  # nothing moved
 
     async def test_a_pose_of_another_tcp_is_unsupported(self, robot):
@@ -498,6 +542,7 @@ class TestErrors:
 
         # WHEN
         # THEN
-        with pytest.raises(UnsupportedRoutineCommand):
+        with pytest.raises(UnsupportedRoutineCommand) as raised:
             await routine.execute(mg)
+        assert raised.value.status == 501
         assert await mg.joints() == pytest.approx(ctx.start, abs=1e-3)  # nothing moved
