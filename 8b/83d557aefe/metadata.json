@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "8b83d557aefe",
+  "strategy": "manual-commit",
+  "branch": "docs/programs-as-novaflow-actions-spec",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "openspec/changes/program-outputs-and-host-hooks/tasks.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/8b/83d557aefe/0/metadata.json",
+      "transcript": "/8b/83d557aefe/0/full.jsonl",
+      "compact_transcript": "/8b/83d557aefe/0/transcript.jsonl",
+      "content_hash": "/8b/83d557aefe/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
