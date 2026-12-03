@@ -15,8 +15,10 @@ PR: wandelbotsgmbh/wandelbots-nova#588
 
 ## 2. Parallel programs
 
-- [ ] 2.1 Replace `ProgramManager._runner` with runners per program id, reject a second start of the same program, keep `running_program` as a deprecated alias; verify in `tests/novax/test_program_manager.py` (two programs complete in parallel, same program rejected, stop one leaves the other, shutdown stops all)
-- [ ] 2.2 Update the NOVAx API and `docs/programs.md` for parallel runs; verify the API tests in `tests/novax/api/` pass
+PR: wandelbotsgmbh/wandelbots-nova#589
+
+- [x] 2.1 Replace `ProgramManager._runner` with runners per program id, reject a second start of the same program, keep `running_program` as a deprecated alias; verify in `tests/novax/test_program_manager.py` (two programs complete in parallel, same program rejected, stop one leaves the other, shutdown stops all)
+- [x] 2.2 Update the NOVAx API and `docs/programs.md` for parallel runs; verify the API tests in `tests/novax/api/` pass
 
 ## 3. Pause points and progress
 
