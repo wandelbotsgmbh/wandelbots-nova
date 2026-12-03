@@ -1,0 +1,42 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "b9fa8f756fc8",
+  "strategy": "manual-commit",
+  "branch": "feat/NDX-1012-novax-serve",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "README.md",
+    "docs/programs.md",
+    "examples/your-nova-app/.github/copilot-instructions.md",
+    "examples/your-nova-app/.github/prompts/start_server.novax.prompt.md",
+    "examples/your-nova-app/.github/prompts/test_program.novax.prompt.md",
+    "examples/your-nova-app/.vscode/launch.json",
+    "examples/your-nova-app/Dockerfile",
+    "examples/your-nova-app/README.md",
+    "examples/your-nova-app/app/__init__.py",
+    "examples/your-nova-app/app/__main__.py",
+    "examples/your-nova-app/app/programs/start_here.py",
+    "examples/your-nova-app/app/register_programs.py",
+    "examples/your-nova-app/k8s/app.yaml",
+    "examples/your-nova-app/programs/start_here.py",
+    "examples/your-nova-app/pyproject.toml",
+    "examples/your-nova-app/skaffold.yaml",
+    "examples/your-nova-app/uv.lock"
+  ],
+  "sessions": [
+    {
+      "metadata": "/b9/fa8f756fc8/0/metadata.json",
+      "transcript": "/b9/fa8f756fc8/0/full.jsonl",
+      "compact_transcript": "/b9/fa8f756fc8/0/transcript.jsonl",
+      "content_hash": "/b9/fa8f756fc8/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
