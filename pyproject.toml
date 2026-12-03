@@ -112,6 +112,7 @@ dev = [
     "pytest-xdist>=3.8.0",
     "ty>=0.0.53",
     "pytest-timeout>=2.3.1",
+    "jsonschema>=4.23",
 ]
 
 [tool.hatch.metadata]

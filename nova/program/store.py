@@ -1,13 +1,13 @@
 import asyncio
 import logging
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 import nats
 from nats.js.api import KeyValueConfig
 from nats.js.client import KeyValue
 from nats.js.errors import KeyNotFoundError as KvKeyError
 from nats.js.errors import NoKeysError, NotFoundError
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from nova import api
 from nova.cell.cell import Cell
@@ -183,7 +183,20 @@ class _KeyValueStore(Generic[_T]):
         return models
 
 
-class ProgramStore(_KeyValueStore[api.models.Program]):
+class ProgramDescriptor(api.models.Program):
+    """A program as published in the program store and by NOVAx.
+
+    Extends `api.models.Program` with fields the released API does not have yet. Readers
+    that only know `api.models.Program` ignore them.
+    """
+
+    output_schema: dict[str, Any] | None = Field(
+        default=None,
+        description="JSON object schema of the program's output, None if it returns nothing",
+    )
+
+
+class ProgramStore(_KeyValueStore[ProgramDescriptor]):
     """
     Program store manages all the programs registered in a cell.
     """
@@ -197,7 +210,7 @@ class ProgramStore(_KeyValueStore[api.models.Program]):
         )
 
         super().__init__(
-            api.models.Program,
+            ProgramDescriptor,
             nats_bucket_name=self._nats_bucket_name,
             nats_client=cell.nats,
             nats_kv_config=self._kv_config if create_bucket else None,

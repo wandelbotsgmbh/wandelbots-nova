@@ -4,12 +4,24 @@ from typing import Sequence, Sized
 
 import numpy as np
 import pydantic
+import pydantic.json_schema
+import pydantic_core
 from scipy.spatial.transform import Rotation
 
 from nova import api
 from nova.types.vector3d import Vector3d
 
 _POSE_EQUALITY_PRECISION = 6
+
+
+class _PoseWireFormat(pydantic.BaseModel):
+    """JSON schema of `Pose` as it is validated and dumped: arrays, like `api.models.Pose`."""
+
+    model_config = pydantic.ConfigDict(title="Pose")
+
+    position: api.models.Vector3d
+    orientation: api.models.RotationVector
+    kinematic_configuration: api.models.KinematicConfiguration | None = None
 
 
 def _pose_from_args(
@@ -301,6 +313,23 @@ class Pose(pydantic.BaseModel, Sized):
         if self.kinematic_configuration is not None:
             result["kinematic_configuration"] = self.kinematic_configuration.model_dump()
         return result
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: pydantic_core.CoreSchema, handler: pydantic.GetJsonSchemaHandler
+    ) -> pydantic.json_schema.JsonSchemaValue:
+        """Describe the wire format (position and orientation as arrays), not the attributes.
+
+        Examples:
+        >>> schema = Pose.model_json_schema()
+        >>> schema["properties"]["position"]
+        {'$ref': '#/$defs/Vector3d'}
+        >>> schema["$defs"]["Vector3d"]["type"]
+        'array'
+        >>> schema["required"]
+        ['position', 'orientation']
+        """
+        return handler(_PoseWireFormat.__pydantic_core_schema__)
 
     @pydantic.model_validator(mode="before")
     @classmethod

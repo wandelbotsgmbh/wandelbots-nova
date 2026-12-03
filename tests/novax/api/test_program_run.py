@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 import nova
 from nova import api
 from nova.core.nova import Nova
+from nova.program.function import Program
 from nova.program.runner import ProgramRun, ProgramStatus
 from novax.novax import Novax
 from tests.novax.api.wait_utils import wait_for_message_count
@@ -321,3 +322,70 @@ async def test_stop_program_on_lifespan_end():
         assert start_response.status_code == 200
 
     assert novax.program_manager.is_any_program_running is False
+
+
+class PickResult(BaseModel):
+    picked: bool
+    count: int
+
+
+@nova.program(id="program_with_output")
+async def program_with_output(ctx: nova.ProgramContext) -> PickResult:
+    return PickResult(picked=True, count=2)
+
+
+@nova.program(id="program_with_oversized_output")
+async def program_with_oversized_output(ctx: nova.ProgramContext) -> str:
+    return "x" * (128 * 1024)
+
+
+async def _run_and_collect_statuses(program: Program) -> list[ProgramStatus]:
+    novax = Novax(app_name="novax_test")
+    app = novax.create_app()
+    novax.register_program(program)
+    novax.include_programs_router(app)
+
+    nova_client = Nova()
+    await nova_client.open()
+    messages = []
+
+    async def cb(msg):
+        status = ProgramStatus.model_validate_json(msg.data)
+        if status.program == program.program_id:
+            messages.append(status)
+
+    subscription = await nova_client.nats.subscribe("nova.v2.cells.cell.programs", cb=cb)
+    try:
+        with TestClient(app) as client:
+            response = client.post(f"/programs/{program.program_id}/start", json={"arguments": {}})
+            assert response.status_code == 200
+            await wait_for_message_count(messages, 3)
+    finally:
+        await subscription.unsubscribe()
+        await nova_client.close()
+    return messages
+
+
+@pytest.mark.integration
+@pytest.mark.xdist_group("program-runs")
+@pytest.mark.asyncio
+async def test_completed_run_event_carries_output():
+    statuses = await _run_and_collect_statuses(program_with_output)
+
+    assert [s.state for s in statuses] == [
+        api.models.ProgramRunState.PREPARING,
+        api.models.ProgramRunState.RUNNING,
+        api.models.ProgramRunState.COMPLETED,
+    ]
+    assert [s.output for s in statuses] == [None, None, {"picked": True, "count": 2}]
+
+
+@pytest.mark.integration
+@pytest.mark.xdist_group("program-runs")
+@pytest.mark.asyncio
+async def test_oversized_output_fails_run_without_publishing_it():
+    statuses = await _run_and_collect_statuses(program_with_oversized_output)
+
+    assert statuses[-1].state == api.models.ProgramRunState.FAILED
+    assert "object store" in (statuses[-1].error or "")
+    assert all(s.output is None for s in statuses)
