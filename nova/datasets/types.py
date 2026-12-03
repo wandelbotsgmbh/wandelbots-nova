@@ -107,7 +107,7 @@ class Dataset(api.models.Dataset):
                 pose.dataset_pose: DatasetPose.model_validate(pose) for pose in api_dataset.poses
             },
             command_routines={
-                routine.command_routine: CommandRoutine.model_validate(routine.model_dump())
+                routine.command_routine: CommandRoutine.model_validate(routine)
                 for routine in api_dataset.command_routines
             },
             frames={

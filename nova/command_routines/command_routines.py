@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pydantic import ConfigDict
+
 from nova import api
 from nova.command_routines.exceptions import error_from_api_exception
 from nova.config import CELL_NAME
@@ -121,6 +123,9 @@ class CommandRoutine(api.models.CommandRoutine):
     >>> routine.command_routine
     'io'
     """
+
+    # `from_attributes` lets an `api.models.CommandRoutine` be validated into this type as-is.
+    model_config = ConfigDict(from_attributes=True)
 
     @classmethod
     async def resolve(
