@@ -1432,3 +1432,13 @@ Several people use this Crew and share its memory. A stored fact about a person 
 ah okay, so this would also resolve the following remark by my review agent?
 
 🔴 Code that builds a Dataset with plain api.models.CommandRoutine values now gets a ValidationError. On the base branch those values were accepted. The field type changed to the new CommandRoutine subclass, which has no from_attributes. Pydantic therefore rejects an instance of the parent class. The sibling DatasetPose and DatasetFrame set ConfigDict(from_attributes=True) for exactly this case (types.py:30-31). Fix: give CommandRoutine model_config = ConfigDict(from_attributes=True), so Dataset(...) keeps accepting generated routines.
+
+---
+
+Several people use this Crew and share its memory. A stored fact about a person (a name, an email, a role) may be about someone else: apply it to the person typing now only when it names them. When it matters who they are and you cannot tell, ask.
+[CURRENT USER REQUEST -- respond to this]
+okay cool, then make the change and push it
+
+---
+
+but also write me a test for it
