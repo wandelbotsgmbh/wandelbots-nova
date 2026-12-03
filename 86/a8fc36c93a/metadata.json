@@ -3,7 +3,7 @@
   "checkpoint_id": "86a8fc36c93a",
   "strategy": "manual-commit",
   "branch": "docs/programs-as-novaflow-actions-spec",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     "openspec/changes/program-outputs-and-host-hooks/tasks.md"
   ],
@@ -13,6 +13,13 @@
       "transcript": "/86/a8fc36c93a/0/full.jsonl",
       "compact_transcript": "/86/a8fc36c93a/0/transcript.jsonl",
       "content_hash": "/86/a8fc36c93a/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/86/a8fc36c93a/1/metadata.json",
+      "transcript": "/86/a8fc36c93a/1/full.jsonl",
+      "compact_transcript": "/86/a8fc36c93a/1/transcript.jsonl",
+      "content_hash": "/86/a8fc36c93a/1/content_hash.txt",
       "prompt": ""
     }
   ],
