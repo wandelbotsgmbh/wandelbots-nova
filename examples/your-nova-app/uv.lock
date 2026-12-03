@@ -240,35 +240,6 @@ wheels = [
 ]
 
 [[package]]
-name = "app"
-version = "0.0.1"
-source = { editable = "." }
-dependencies = [
-    { name = "python-decouple" },
-    { name = "requests" },
-    { name = "wandelbots-nova", extra = ["nova-rerun-bridge", "novax"] },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "ruff" },
-    { name = "watchfiles" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "python-decouple", specifier = "~=3.8" },
-    { name = "requests", specifier = ">=2.32.3,<3" },
-    { name = "wandelbots-nova", extras = ["novax", "nova-rerun-bridge"], specifier = ">=6.0.0,<7" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "ruff", specifier = ">=0.16.8" },
-    { name = "watchfiles", specifier = ">=0.24" },
-]
-
-[[package]]
 name = "apscheduler"
 version = "3.11.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1980,4 +1951,27 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/38/02/eef443559563ef8f2e10469387b8b1e97cb5efee95b288a56da60801f7ee/yarl-1.25.1-cp315-cp315t-win_amd64.whl", hash = "sha256:b13b88747769537f3d32e89e3a735da10c0a9e35d7322928c701b5f93d3afffd", size = 106811, upload-time = "2026-09-15T19:34:54.935Z" },
     { url = "https://files.pythonhosted.org/packages/88/91/41e284ca2cf5211e05dae031d126a3668aea88fa759df56e7e35c6ad25ba/yarl-1.25.1-cp315-cp315t-win_arm64.whl", hash = "sha256:783dd1467083f4d3f7722ad6a313f24c173e7571372738fcb7a6e6d1ba48df25", size = 101804, upload-time = "2026-09-15T19:34:57.231Z" },
     { url = "https://files.pythonhosted.org/packages/54/22/318c7980066769c6bcd9221ed2248294f5698811da099013098c670565ed/yarl-1.25.1-py3-none-any.whl", hash = "sha256:681c758b0490f9e96b78e5fa8e8dc6e648e9185bb6eaebe73183c33ea0c445f3", size = 63617, upload-time = "2026-09-15T19:34:59.616Z" },
+]
+
+[[package]]
+name = "your-nova-app"
+version = "0.0.1"
+source = { virtual = "." }
+dependencies = [
+    { name = "wandelbots-nova", extra = ["nova-rerun-bridge", "novax"] },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "ruff" },
+    { name = "watchfiles" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "wandelbots-nova", extras = ["novax", "nova-rerun-bridge"], specifier = ">=6.0.0,<7" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "ruff", specifier = ">=0.16.8" },
+    { name = "watchfiles", specifier = ">=0.24" },
 ]
