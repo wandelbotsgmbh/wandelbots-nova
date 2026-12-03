@@ -3,7 +3,7 @@
   "checkpoint_id": "ddbbdec99296",
   "strategy": "manual-commit",
   "branch": "feat/NDX-1012-parallel-programs",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     "docs/programs.md",
     "nova/program/runner.py",
@@ -20,6 +20,13 @@
       "transcript": "/dd/bbdec99296/0/full.jsonl",
       "compact_transcript": "/dd/bbdec99296/0/transcript.jsonl",
       "content_hash": "/dd/bbdec99296/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/dd/bbdec99296/1/metadata.json",
+      "transcript": "/dd/bbdec99296/1/full.jsonl",
+      "compact_transcript": "/dd/bbdec99296/1/transcript.jsonl",
+      "content_hash": "/dd/bbdec99296/1/content_hash.txt",
       "prompt": ""
     }
   ],
