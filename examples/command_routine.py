@@ -1,11 +1,10 @@
 """
 Run a CommandRoutine stored in a Dataset on a virtual KUKA KR16.
 
-The program's preconditions load the Dataset `pick-and-place` from the NOVA instance. The routine
-`pick-and-place` is taken from it and resolved by NOVA: its references to the dataset's poses and
-frames become inline poses in the world frame, so it runs without the dataset. NOVA plans and runs
-the whole routine with its own context. `execute` returns once NOVA has accepted the run, not when
-the robot is done.
+The program's preconditions load the Dataset `default` from the NOVA instance. NOVA resolves its
+routine `pick-and-place`: the routine's references to the dataset's poses and frames become inline
+poses in the world frame, so it runs without the dataset. NOVA plans and runs the whole routine
+with its own context. `execute` returns once NOVA has accepted the run, not when the robot is done.
 
 See `docs/command_routines.md` for what is supported.
 """
@@ -41,11 +40,11 @@ async def start(ctx: nova.ProgramContext):
     controller = await ctx.cell.controller("kuka-kr16-r2010")
     motion_group = controller[0]
 
-    # Let NOVA resolve the dataset's routine, so that its dataset poses become world poses.
-    resolved = await CommandRoutine.resolve(ctx.nova, ctx.dataset.id, ROUTINE)
+    # Let NOVA resolve the dataset's routine: its pose and frame references become world poses.
+    routine = await CommandRoutine.resolve(ctx.nova, ctx.dataset.id, ROUTINE)
 
     print("Starting routine...")
-    run = await resolved.execute(motion_group)
+    run = await routine.execute(motion_group)
     print(f"NOVA runs the routine now: run {run.run} is {run.state.value}.")
 
 
