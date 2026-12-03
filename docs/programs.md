@@ -109,8 +109,9 @@ Key points:
 
 ## 2. Run it locally (no app needed)
 
-To iterate quickly without scaffolding an app, serve your programs straight from a short
-script — no FastAPI boilerplate:
+To iterate quickly without scaffolding an app, run `novax serve` in the folder that holds
+your `programs/` directory, or serve your programs from a short script — no FastAPI
+boilerplate:
 
 ```python
 from nova import Novax
@@ -120,7 +121,7 @@ if __name__ == "__main__":
     novax.serve(port=3000)  # register programs and run uvicorn
 ```
 
-Run it against your live NOVA, then open the API docs at `http://localhost:3000/docs`
+Run it against your live NOVA, then open the API docs at `http://localhost:3000/`
 and execute the program from there.
 
 You can also run a single program directly as a script, without any server:
@@ -196,6 +197,18 @@ uv run app            # runs the app defined by the scaffold
 # docs available at http://localhost:3000/docs
 ```
 
+Or serve a `programs/` directory with the `novax` command, without any server code:
+
+```bash
+uv run novax serve    # serves ./programs; API docs at http://localhost:3000/
+```
+
+`novax serve [--programs-dir programs] [--host 0.0.0.0] [--port 3000] [--static-dir static]
+[--reload]` reads `NOVA_API`, `CELL_NAME` and `BASE_PATH` from the environment or a `.env`
+file, the same variables NOVA sets for an installed app. It uses `BASE_PATH` as the app's
+root path, serves `static/` under `/static` and its `app_icon.png` at `/app_icon.png`, and
+with `--reload` (or `DEV_RELOAD=true`) restarts when a program file changes.
+
 Or serve directly from a `Novax` instance without extra FastAPI boilerplate:
 
 ```python
@@ -248,7 +261,8 @@ when deploying to your instance.
 | `NOVA_API`          | Base URL of the NOVA instance (required).                          |
 | `NOVA_ACCESS_TOKEN` | Authentication token. Keep it out of committed `.env` files.       |
 | `CELL_NAME`         | NOVA cell to register/sync programs in. Unset ⇒ local dev only.    |
-| `BASE_PATH`         | Proxy prefix NOVAx derives the app name (`APP_NAME`) from. The scaffold also applies it as the FastAPI `root_path`; `Novax.serve()` does not unless you pass `root_path`. |
+| `BASE_PATH`         | Proxy prefix NOVAx derives the app name (`APP_NAME`) from. The scaffold and `novax serve` also apply it as the FastAPI `root_path`; `Novax.serve()` does not unless you pass `root_path`. |
+| `DEV_RELOAD`        | `true` makes `novax serve` reload on program changes (as `--reload`). |
 | `LOG_LEVEL`         | Log verbosity (e.g. `info`, `debug`).                              |
 
 Common `Novax` options:
@@ -257,6 +271,7 @@ Common `Novax` options:
 | ------------------------------------ | ------------------------------------------------------- |
 | `Novax(app)`                         | Wire router and auto-register imported programs (no scan). |
 | `Novax(app, programs_dir=...)`       | Also scan a directory; `None` disables it (the default). |
+| `novax serve` (command)              | Serve `./programs` with the settings NOVA sets for an app. |
 | `novax.serve(host=..., port=...)`    | Build the app and run uvicorn in one call.              |
 | `novax.register_module(mod)`         | Import a module/file and register its programs.         |
 | `novax.scan_programs(directory)`     | Import a directory's programs and register them.        |
