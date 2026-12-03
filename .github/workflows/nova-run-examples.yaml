@@ -6,8 +6,12 @@ on:
     branches:
       - main
 
+# One group per pull request: a new push replaces that PR's older pending run, but no
+# other PR's run can cancel it. In-progress runs are not cancelled, because setup-instance
+# only outputs the instance ID after the instance is ready; a cancelled setup would leave
+# an instance behind that cleanup-instance cannot delete.
 concurrency:
-  group: run-examples-workflow
+  group: run-examples-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
