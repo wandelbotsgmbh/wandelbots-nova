@@ -121,7 +121,7 @@ if __name__ == "__main__":
     novax.serve(port=3000)  # register programs and run uvicorn
 ```
 
-Run it against your live NOVA, then open the API docs at `http://localhost:3000/docs`
+Run it against your live NOVA, then open the API docs at `http://localhost:3000/`
 and execute the program from there.
 
 You can also run a single program directly as a script, without any server:
@@ -208,7 +208,7 @@ three ways to make that happen — they can be combined:
 During development, in the app's folder:
 
 ```bash
-uv run novax serve    # serves ./programs; docs at http://localhost:3000/docs
+uv run novax serve    # serves ./programs; API docs at http://localhost:3000/
 ```
 
 `novax serve [--programs-dir programs] [--host 0.0.0.0] [--port 3000] [--static-dir static]
