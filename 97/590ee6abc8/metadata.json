@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.9.0",
+  "checkpoint_id": "97590ee6abc8",
+  "strategy": "manual-commit",
+  "branch": "feat/command-routine-execution",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "nova/agent_skills/nova-app-review/references/nova-sdk-mapping.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/97/590ee6abc8/0/metadata.json",
+      "transcript": "/97/590ee6abc8/0/full.jsonl",
+      "compact_transcript": "/97/590ee6abc8/0/transcript.jsonl",
+      "content_hash": "/97/590ee6abc8/0/content_hash.txt",
+      "prompt": "/97/590ee6abc8/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 268,
+    "cache_creation_tokens": 1209434,
+    "cache_read_tokens": 15199591,
+    "output_tokens": 48618,
+    "api_call_count": 134
+  }
+}
