@@ -532,6 +532,10 @@ class TestErrors:
             await routine.execute(mg)
         assert type(raised.value) is CommandRoutineError
         assert raised.value.status == 422
+        assert raised.value.failure is not None
+        assert raised.value.failure.code == api.models.CommandRoutineErrorCode.INVALID_ROUTINE
+        assert raised.value.failure.command_index == 0
+        assert "slot" in raised.value.failure.message
         assert await mg.joints() == pytest.approx(ctx.start, abs=1e-3)  # nothing moved
 
     async def test_a_pose_of_another_tcp_is_unsupported(self, robot):
@@ -545,4 +549,34 @@ class TestErrors:
         with pytest.raises(UnsupportedRoutineCommand) as raised:
             await routine.execute(mg)
         assert raised.value.status == 501
+        assert raised.value.failure is not None
+        assert raised.value.failure.code == api.models.CommandRoutineErrorCode.NOT_IMPLEMENTED
+        assert raised.value.failure.command_index == 0
+        assert "OtherTcp" in raised.value.failure.message
+        assert await mg.joints() == pytest.approx(ctx.start, abs=1e-3)  # nothing moved
+
+    async def test_a_target_that_cannot_be_reached_names_where_planning_stopped(self, robot):
+        # GIVEN a second motion to a pose 5 m away
+        _, _, mg = robot
+        ctx = await _context(mg)
+        routine = _routine(
+            ctx,
+            "unreachable",
+            move_joint_ptp(ctx.moved),  # command 0: from location 0 to location 1
+            move_linear(_pose(ctx, 5000)),  # command 1: from location 1 to location 2
+        )
+
+        # WHEN
+        # THEN the failure names the motion and where on it planning stopped
+        with pytest.raises(CommandRoutineError) as raised:
+            await routine.plan(mg)
+        assert raised.value.status == 422
+        failure = raised.value.failure
+        assert failure is not None
+        assert failure.code == api.models.CommandRoutineErrorCode.PLANNING_FAILED
+        assert failure.command_index == 1
+        assert failure.error_location_on_trajectory is not None
+        assert 1.0 <= failure.error_location_on_trajectory < 2.0  # inside command 1
+        assert failure.joint_trajectory is not None  # the part that could be planned
+        assert failure.error_feedback is not None  # e.g. the singularity it ran into
         assert await mg.joints() == pytest.approx(ctx.start, abs=1e-3)  # nothing moved
