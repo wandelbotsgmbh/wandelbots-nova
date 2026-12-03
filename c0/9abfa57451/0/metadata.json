@@ -1,0 +1,97 @@
+{
+  "cli_version": "0.9.0",
+  "checkpoint_id": "c09abfa57451",
+  "session_id": "e473cd03-221d-4e7d-85d9-82da4b4a63b8",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-03T09:17:02.927974Z",
+  "branch": "feat/command-routine-execution",
+  "checkpoints_count": 3,
+  "save_step_count": 4,
+  "files_touched": [
+    "nova/command_routines/command_routines.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "6c55499ec73c",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 312,
+    "cache_creation_tokens": 1640266,
+    "cache_read_tokens": 19738589,
+    "output_tokens": 56919,
+    "api_call_count": 156
+  },
+  "session_metrics": {
+    "turn_count": 10
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-12-03T09:17:02.662139Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 22,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 22,
+    "total_lines_changed": 23,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 1781,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2,
+      "agent_lines_removed": 509,
+      "user_added_per_file": {
+        ".claude/settings.local.json": 29,
+        ".specs/command-routine/pose-resolution/spec.md": 70,
+        "examples/09_trajectory_cursor.py": 194,
+        "examples/abb-irb-1300-demo.json": 681,
+        "examples/start_here_cr.py": 112,
+        "tests/command_routines/test_execute_routine.py": 503,
+        "trajectory_cursor_overview.md": 192
+      }
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 1781,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2,
+      "agent_lines_removed": 509,
+      "user_added_per_file": {
+        ".claude/settings.local.json": 29,
+        ".specs/command-routine/pose-resolution/spec.md": 70,
+        "examples/09_trajectory_cursor.py": 194,
+        "examples/abb-irb-1300-demo.json": 681,
+        "examples/start_here_cr.py": 112,
+        "tests/command_routines/test_execute_routine.py": 503,
+        "trajectory_cursor_overview.md": 192
+      }
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 1797,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2,
+      "agent_lines_removed": 509,
+      "user_added_per_file": {
+        ".claude/settings.local.json": 29,
+        ".specs/command-routine/pose-resolution/spec.md": 70,
+        "examples/09_trajectory_cursor.py": 194,
+        "examples/abb-irb-1300-demo.json": 681,
+        "examples/start_here_cr.py": 112,
+        "tests/command_routines/test_execute_routine.py": 503,
+        "tests/nova/datasets/test_types.py": 16,
+        "trajectory_cursor_overview.md": 192
+      }
+    }
+  ]
+}
