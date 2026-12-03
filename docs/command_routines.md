@@ -11,7 +11,7 @@ command routines of a loaded `Dataset` are `CommandRoutine`s too):
 | --- | --- |
 | `await CommandRoutine.resolve(nova, dataset, "routine-id")` | a routine stored in a Dataset, its poses resolved to world poses by NOVA |
 | `plan = await routine.plan(mg)` | the plan NOVA made for the routine: `joint_trajectory` (e.g. to draw its path) and where each command happens on it; nothing moves |
-| `run = await routine.execute(mg)` or `routine.execute(mg, plan)` | starts the routine on NOVA and returns the `CommandRoutineRun` (state, current command) once NOVA has accepted it. NOVA runs the plan and never plans again, so what was drawn is what runs; without a `plan`, the routine is planned first |
+| `run = await routine.execute(mg)` or `routine.execute(mg, plan)` | starts the routine on NOVA and returns the `CommandRoutineRun` (state, current command) once NOVA has accepted it. NOVA runs the plan and never plans again, so what was drawn is what runs; without a `plan`, the routine is planned first. A plan of another routine, or made for another motion group, raises `CommandRoutineError`: NOVA would run it without comparing it with the robot |
 | `await CommandRoutine.stop(mg, run)` | stops the run (a run or its id): the robot stops and no further outputs are written |
 
 `execute` does not wait for the robot. NOVA runs the routine on its own; awaiting the end
@@ -78,9 +78,11 @@ The full flow is in [`examples/command_routine.py`](../examples/command_routine.
 | `marker` (with payload) | runs |
 | `at` triggers, `pause_on_io` | run |
 | routine default settings, per-motion overrides | runs |
-| I/O-only routine (`motion_group_setup: None`): bus IOs, a wait, a marker | runs, nothing is planned or moved |
 
 ## Not supported yet
+
+An I/O-only routine (`motion_group_setup: None`) cannot be run yet: the client does not send the
+`None` (see below), so NOVA answers with HTTP 422, `motion_group_setup: Field required`.
 
 NOVA answers these before the robot moves with HTTP 501, which the SDK raises as
 `UnsupportedRoutineCommand` naming the command:
@@ -112,6 +114,9 @@ two things, which cannot be sent today:
 - **Errors**, raised before the robot moves:
   - `UnsupportedRoutineCommand` and `CommandRoutineError` (`nova.command_routines`): see above.
     `UnsupportedRoutineCommand` is a `CommandRoutineError`; the message is NOVA's and names the
-    command and its index.
+    command and its index. `status` is NOVA's HTTP status (e.g. 409 for a busy motion group, worth
+    retrying; 422 for a rejected routine) and `failure` NOVA's `CommandRoutineFailure` (`code`,
+    `command_index`, where on the trajectory planning failed); both are `None` for the errors the
+    SDK raises itself, such as a plan that does not fit.
   - `DatasetNotFoundError` / `DatasetError` from `CommandRoutine.resolve`: the Dataset or
     routine does not exist, or a pose cannot be resolved (the error names the pose).

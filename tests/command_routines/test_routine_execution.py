@@ -11,6 +11,7 @@ from nova.command_routines import (
     UnsupportedRoutineCommand,
     command_routine,
     move_joint_ptp,
+    set_io,
 )
 from nova.core.nova import Nova
 from nova.datasets import DatasetError, DatasetNotFoundError
@@ -18,9 +19,9 @@ from nova.datasets import DatasetError, DatasetNotFoundError
 pytestmark = pytest.mark.asyncio
 
 
-def _plan(**kwargs) -> api.models.PlanCommandRoutineResponse:
+def _plan(command_routine: str = "routine", **kwargs) -> api.models.PlanCommandRoutineResponse:
     return api.models.PlanCommandRoutineResponse(
-        command_routine="routine",
+        command_routine=command_routine,
         joint_trajectory=api.models.JointTrajectory(
             joint_positions=[[0.0] * 6, [0.1] * 6], times=[0.0, 1.0], locations=[0.0, 1.0]
         ),
@@ -44,7 +45,11 @@ def _run(state=api.models.CommandRoutineRunState.RUNNING) -> api.models.CommandR
 @pytest.fixture
 def routines_api():
     routines_api = MagicMock()
-    routines_api.plan_command_routine = AsyncMock(return_value=_plan())
+    routines_api.plan_command_routine = AsyncMock(
+        side_effect=lambda cell, plan_command_routine_request: _plan(
+            motion_group=plan_command_routine_request.command_routine.motion_group
+        )
+    )
     routines_api.start_command_routine_run = AsyncMock(return_value=_run())
     routines_api.get_command_routine_run = AsyncMock()
     routines_api.stop_command_routine_run = AsyncMock(
@@ -66,7 +71,18 @@ def motion_group(routines_api):
 
 
 def _routine(**kwargs) -> CommandRoutine:
-    return command_routine("routine", commands=[move_joint_ptp([0.0] * 6)], **kwargs)
+    return command_routine(
+        "routine",
+        motion_group_setup=api.models.MotionGroupSetup(
+            motion_group_model="UniversalRobots_UR10e", cycle_time=8
+        ),
+        commands=[move_joint_ptp([0.0] * 6)],
+        **kwargs,
+    )
+
+
+def _plan_request(routines_api) -> api.models.PlanCommandRoutineRequest:
+    return routines_api.plan_command_routine.await_args.kwargs["plan_command_routine_request"]
 
 
 def _start_request(routines_api) -> api.models.StartCommandRoutineRunRequest:
@@ -98,18 +114,22 @@ class TestPlan:
         assert plan.joint_trajectory.times == [0.0, 1.0]
         routines_api.start_command_routine_run.assert_not_awaited()
 
-    async def test_io_only_routine_is_planned_without_a_trajectory(
+    async def test_io_only_routine_is_planned_without_a_motion_group(
         self, motion_group, routines_api
     ):
-        # GIVEN
+        # GIVEN a routine without a motion group setup, which NOVA rejects with a motion group
+        routine = command_routine("io", commands=[set_io("OUT#1", True)])
+        routines_api.plan_command_routine.side_effect = None
         routines_api.plan_command_routine.return_value = api.models.PlanCommandRoutineResponse(
-            command_routine="routine", commands=[]
+            command_routine="io", commands=[]
         )
 
         # WHEN
-        plan = await _routine().plan(motion_group)
+        plan = await routine.plan(motion_group)
 
-        # THEN
+        # THEN only the controller is passed
+        assert _plan_request(routines_api).controller == "test-controller"
+        assert _plan_request(routines_api).command_routine.motion_group is None
         assert plan.joint_trajectory is None
 
 
@@ -122,10 +142,9 @@ class TestExecute:
         await routine.execute(motion_group)
 
         # THEN the plan NOVA returned is sent as it is, to this controller and motion group
-        planned = await routines_api.plan_command_routine()
+        planned = _plan(motion_group=api.models.MotionGroupReference(id="0@test-controller"))
         request = _start_request(routines_api)
-        assert request.joint_trajectory == planned.joint_trajectory
-        assert request.commands == planned.commands
+        assert request.model_dump() == planned.model_dump()
         assert routines_api.start_command_routine_run.await_args.kwargs["controller"] == (
             "test-controller"
         )
@@ -167,7 +186,7 @@ class TestExecute:
 
     async def test_runs_a_given_plan_without_planning_again(self, motion_group, routines_api):
         # GIVEN a plan that was drawn before
-        plan = _plan()
+        plan = _plan(motion_group=api.models.MotionGroupReference(id="0@test-controller"))
 
         # WHEN
         await _routine().execute(motion_group, plan)
@@ -175,6 +194,40 @@ class TestExecute:
         # THEN what was drawn is what runs
         routines_api.plan_command_routine.assert_not_awaited()
         assert _start_request(routines_api).joint_trajectory == plan.joint_trajectory
+
+    @pytest.mark.parametrize(
+        "plan",
+        [
+            _plan(command_routine="other-routine"),
+            _plan(motion_group=api.models.MotionGroupReference(id="0@other")),
+        ],
+        ids=["of another routine", "for another motion group"],
+    )
+    async def test_a_plan_that_does_not_fit_is_not_run(self, motion_group, routines_api, plan):
+        # GIVEN a plan of another routine or for another robot
+        routine = _routine()
+
+        # WHEN
+        # THEN NOVA would run it without comparing it with the routine or the robot
+        with pytest.raises(CommandRoutineError, match="plan"):
+            await routine.execute(motion_group, plan)
+        routines_api.start_command_routine_run.assert_not_awaited()
+
+    async def test_io_only_plan_is_run_without_a_motion_group(self, motion_group, routines_api):
+        # GIVEN
+        routine = command_routine("io", commands=[set_io("OUT#1", True)])
+        plan = api.models.PlanCommandRoutineResponse(
+            command_routine="io",
+            commands=[
+                api.models.CommandRoutinePlanCommand(location=0.0, command=set_io("OUT#1", True))
+            ],
+        )
+
+        # WHEN
+        await routine.execute(motion_group, plan)
+
+        # THEN
+        assert _start_request(routines_api).motion_group is None
 
     async def test_returns_the_started_run_without_waiting(self, motion_group, routines_api):
         # GIVEN
@@ -204,9 +257,12 @@ class TestExecute:
         )
 
         # WHEN
-        # THEN
-        with pytest.raises(error, match="command 0"):
+        # THEN the status and NOVA's failure are kept, e.g. to retry a 409
+        with pytest.raises(error, match="command 0") as raised:
             await _routine().execute(motion_group)
+        assert raised.value.status == status
+        assert raised.value.failure is not None
+        assert raised.value.failure.command_index == 0
 
 
 class TestStop:

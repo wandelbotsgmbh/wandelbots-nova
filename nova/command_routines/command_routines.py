@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from pydantic import ConfigDict
 
 from nova import api
-from nova.command_routines.exceptions import error_from_api_exception
+from nova.command_routines.exceptions import CommandRoutineError, error_from_api_exception
 from nova.config import CELL_NAME
 
 if TYPE_CHECKING:
@@ -164,8 +164,13 @@ class CommandRoutine(api.models.CommandRoutine):
         return cls.model_validate(resolved.model_dump())
 
     def _on(self, motion_group: MotionGroup) -> CommandRoutine:
-        """The routine naming ``motion_group``; NOVA runs a routine on the motion group it names."""
-        if self.motion_group is not None and self.motion_group.id == motion_group.id:
+        """The routine naming ``motion_group``; NOVA runs a routine on the motion group it names.
+
+        An I/O-only routine (no ``motion_group_setup``) names none: NOVA rejects one that does.
+        """
+        if self.motion_group_setup is None or (
+            self.motion_group is not None and self.motion_group.id == motion_group.id
+        ):
             return self
         return self.model_copy(
             update={"motion_group": api.models.MotionGroupReference(id=motion_group.id)}
@@ -203,24 +208,31 @@ class CommandRoutine(api.models.CommandRoutine):
 
         Args:
             motion_group: The motion group to run on. It must be at the start of the plan's trajectory.
-            plan: The plan to run, as returned by :meth:`plan`. When omitted, the routine is planned
-                for ``motion_group`` first.
+            plan: The plan to run, as returned by :meth:`plan` for this routine and ``motion_group``.
+                When omitted, the routine is planned for ``motion_group`` first.
 
         Raises:
-            CommandRoutineError: NOVA rejects the plan; the error names the command.
+            CommandRoutineError: The plan is of another routine or for another motion group (NOVA
+                does not compare them), or NOVA rejects the plan; the error names the command.
             UnsupportedRoutineCommand: The routine uses a feature NOVA does not implement yet.
         """
         if plan is None:
             plan = await self.plan(motion_group)
-        placed = plan.model_copy(
-            update={"motion_group": api.models.MotionGroupReference(id=motion_group.id)}
-        )
+        if plan.command_routine != self.command_routine:
+            raise CommandRoutineError(
+                f"The plan is of routine '{plan.command_routine}', not of '{self.command_routine}'"
+            )
+        if plan.motion_group is not None and plan.motion_group.id != motion_group.id:
+            raise CommandRoutineError(
+                f"The plan is for motion group '{plan.motion_group.id}', not for "
+                f"'{motion_group.id}'; plan the routine for '{motion_group.id}'"
+            )
         try:
             return await motion_group.api_client.command_routines_api.start_command_routine_run(
                 cell=motion_group.cell,
                 controller=motion_group.controller_id,
                 start_command_routine_run_request=api.models.StartCommandRoutineRunRequest.model_validate(
-                    placed.model_dump()
+                    plan.model_dump()
                 ),
             )
         except api.ApiException as exc:
