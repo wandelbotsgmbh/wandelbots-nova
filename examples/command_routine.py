@@ -41,11 +41,8 @@ async def start(ctx: nova.ProgramContext):
     controller = await ctx.cell.controller("kuka-kr16-r2010")
     motion_group = controller[0]
 
-    # The routine as stored in the dataset, extracted from the dataset of the preconditions.
-    routine = ctx.dataset.command_routines[ROUTINE]
-
-    # Resolve it, so that its dataset poses become world poses.
-    resolved = await CommandRoutine.resolve(ctx.nova, ctx.dataset.id, routine.command_routine)
+    # Let NOVA resolve the dataset's routine, so that its dataset poses become world poses.
+    resolved = await CommandRoutine.resolve(ctx.nova, ctx.dataset.id, ROUTINE)
 
     print("Starting routine...")
     run = await resolved.execute(motion_group)
