@@ -4,12 +4,14 @@ One PR per group, test-first; each passes `uv run ruff format && uv run ruff che
 
 ## 1. Program output contract
 
-- [ ] 1.1 Add `Program.output_json_schema` (model → its schema, scalar → `{"result": T}`, none → `None`), keeping `output_schema` unchanged; verify with new cases in `tests/program/test_function.py`, including the existing `{"type": "number"}` assertion
-- [ ] 1.2 Emit the api `Pose` schema for `nova.types.Pose` fields in `output_json_schema` only (scalar and `list[Pose]`); verify in `tests/program/test_function.py` that the value validates as api `Pose` and `input_schema` is unchanged
-- [ ] 1.3 Capture the return value into the new `ProgramRun.output` via `Program.serialize_output`, failing the run on validation errors; verify in `tests/program/test_runner.py` (model, scalar, `None`, wrong type, Wandelscript leaves `output` unset)
-- [ ] 1.4 Add `ProgramStatus.output`, set only on COMPLETED, with the 128 KiB check before the transition; verify in `tests/novax/api/test_program_run.py` (COMPLETED carries output, other states null, oversized fails without publishing, event without `output` still parses)
-- [ ] 1.5 Add `ProgramDescriptor` with `output_schema`, use it in `ProgramManager`, `ProgramStore` and the NOVAx `response_model`s; verify in `tests/novax/api/test_program_registry.py` (round-trip, `GET /programs/{id}`, entry still parses as `api.models.Program`)
-- [ ] 1.6 Document "Program outputs" (return types, `result` wrapping, size limit) in `docs/programs.md` and make an example program return a typed result; verify the example runs with `PYTHONPATH=. uv run pytest` on its test
+PR: wandelbotsgmbh/wandelbots-nova#588
+
+- [x] 1.1 Add `Program.output_json_schema` (model → its schema, scalar → `{"result": T}`, none → `None`), keeping `output_schema` unchanged; verify with new cases in `tests/program/test_function.py`, including the existing `{"type": "number"}` assertion
+- [x] 1.2 Publish `nova.types.Pose` in its wire format (arrays, like the api `Pose`) in input and output schemas (scalar and `list[Pose]`); verify in `tests/program/test_function.py` that a schema-conforming value validates as `Pose` and its output validates as api `Pose`
+- [x] 1.3 Capture the return value into the new `ProgramRun.output` via `Program.serialize_output`, failing the run on validation errors; verify in `tests/program/test_runner.py` (model, scalar, `None`, wrong type, Wandelscript leaves `output` unset)
+- [x] 1.4 Add `ProgramStatus.output`, set only on COMPLETED, with the 128 KiB check before the transition; verify in `tests/novax/api/test_program_run.py` (COMPLETED carries output, other states null, oversized fails without publishing, event without `output` still parses)
+- [x] 1.5 Add `ProgramDescriptor` with `output_schema`, use it in `ProgramManager`, `ProgramStore` and the NOVAx `response_model`s; verify in `tests/novax/api/test_program_registry.py` (round-trip, `GET /programs/{id}`, entry still parses as `api.models.Program`)
+- [x] 1.6 Document "Program outputs" (return types, `result` wrapping, size limit) in `docs/programs.md` and make an example program return a typed result; verify the example runs with `PYTHONPATH=. uv run pytest` on its test
 
 ## 2. Parallel programs
 

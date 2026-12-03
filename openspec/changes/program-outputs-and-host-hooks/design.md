@@ -25,8 +25,9 @@ Derived from [DEC-0002](https://github.com/wb-int/ndx/blob/main/content/decision
 `ProgramRun.output` (not `output_data`); `ProgramStatus.output` filled only on
 COMPLETED, after a 128 KiB size check; a store entry model
 `ProgramDescriptor(api.models.Program)` with `output_schema`. A pydantic
-schema hook emits the api `Pose` schema for `nova.types.Pose` in output
-schemas only.
+schema hook on `nova.types.Pose` publishes its wire format (position and
+orientation as arrays, like the api `Pose`) in input and output schemas;
+the former `{x, y, z}` input schema did not validate with `Pose`.
 
 ### D2. Parallel programs in `ProgramManager`
 Replace the single `_runner` with `dict[program_id, runner]`; drop finished

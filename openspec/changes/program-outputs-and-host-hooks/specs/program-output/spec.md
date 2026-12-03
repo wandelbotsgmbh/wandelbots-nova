@@ -29,14 +29,18 @@ nothing.
 - **THEN** the existing `output_schema` attribute of the SDK program still equals `{"type": "number"}`
 
 ### Requirement: Pose fields use the NOVA API Pose schema
-For every field typed `nova.types.Pose`, the output schema SHALL contain the
-NOVA API `Pose` schema (position and orientation only). The program's input
-schema SHALL stay unchanged.
+For every field typed `nova.types.Pose`, the input and output schemas SHALL
+describe the pose in its wire format, like the NOVA API `Pose`: position and
+orientation as arrays of three numbers.
 
 #### Scenario: Output with a pose
 - **WHEN** a program returns a model with a field `grasp_pose: nova.types.Pose`
 - **THEN** the output schema describes `grasp_pose` with the NOVA API `Pose` schema
 - **AND** the serialized value validates against the NOVA API `Pose`
+
+#### Scenario: Input with a pose
+- **WHEN** a program takes a parameter `approach: nova.types.Pose`
+- **THEN** a value that conforms to its input schema validates as `nova.types.Pose`
 
 ### Requirement: Return value captured as run output
 When a program completes, the run SHALL record its return value as a JSON
