@@ -114,23 +114,16 @@ class TestPlan:
         assert plan.joint_trajectory.times == [0.0, 1.0]
         routines_api.start_command_routine_run.assert_not_awaited()
 
-    async def test_io_only_routine_is_planned_without_a_motion_group(
-        self, motion_group, routines_api
-    ):
-        # GIVEN a routine without a motion group setup, which NOVA rejects with a motion group
+    async def test_io_only_routine_is_not_supported_yet(self, motion_group, routines_api):
+        # GIVEN a routine without a motion group setup
         routine = command_routine("io", commands=[set_io("OUT#1", True)])
-        routines_api.plan_command_routine.side_effect = None
-        routines_api.plan_command_routine.return_value = api.models.PlanCommandRoutineResponse(
-            command_routine="io", commands=[]
-        )
 
         # WHEN
-        plan = await routine.plan(motion_group)
-
-        # THEN only the controller is passed
-        assert _plan_request(routines_api).controller == "test-controller"
-        assert _plan_request(routines_api).command_routine.motion_group is None
-        assert plan.joint_trajectory is None
+        # THEN the client cannot send `motion_group_setup: None`, so NOVA is not asked
+        with pytest.raises(UnsupportedRoutineCommand, match="I/O-only") as raised:
+            await routine.plan(motion_group)
+        assert raised.value.status is None
+        routines_api.plan_command_routine.assert_not_awaited()
 
 
 class TestExecute:
@@ -213,7 +206,8 @@ class TestExecute:
             await routine.execute(motion_group, plan)
         routines_api.start_command_routine_run.assert_not_awaited()
 
-    async def test_io_only_plan_is_run_without_a_motion_group(self, motion_group, routines_api):
+    @pytest.mark.parametrize("given_plan", [False, True])
+    async def test_io_only_routine_is_not_run(self, motion_group, routines_api, given_plan):
         # GIVEN
         routine = command_routine("io", commands=[set_io("OUT#1", True)])
         plan = api.models.PlanCommandRoutineResponse(
@@ -224,10 +218,11 @@ class TestExecute:
         )
 
         # WHEN
-        await routine.execute(motion_group, plan)
-
         # THEN
-        assert _start_request(routines_api).motion_group is None
+        with pytest.raises(UnsupportedRoutineCommand, match="I/O-only"):
+            await routine.execute(motion_group, plan if given_plan else None)
+        routines_api.plan_command_routine.assert_not_awaited()
+        routines_api.start_command_routine_run.assert_not_awaited()
 
     async def test_returns_the_started_run_without_waiting(self, motion_group, routines_api):
         # GIVEN

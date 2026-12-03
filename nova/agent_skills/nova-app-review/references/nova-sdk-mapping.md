@@ -17,6 +17,7 @@ Source: <https://github.com/wandelbotsgmbh/wandelbots-nova> (`nova/` package, `e
 | `MotionGroup.plan` / `execute` / `plan_and_execute` have no timeout parameter | MOT-001, ASY-002 | Wrap in `asyncio.timeout` (below) |
 | `MotionGroup.stop()` is not functional (no-op, or `AttributeError` on the v2 API) | SAF-003, LIFE-001 | Cancel the execute task, or `TrajectoryCursor.pause()` |
 | `CommandRoutine.execute` returns once NOVA accepted the run; the SDK cannot await its end | MOT-001, SAF-003 | Keep the returned run and stop it with `CommandRoutine.stop` (below) |
+| I/O-only command routines (`motion_group_setup=None`) raise `UnsupportedRoutineCommand` | IO-003 | Write the IOs with `controller.write(...)` or an action list |
 | `nova.utils.io.wait_for_bus_io` and controller `wait_for_bool_io` have no timeout | IO-002, ASY-002 | Wrap in `asyncio.timeout` (below) |
 | `Nova()` / `cell.controller()` have no connect timeout or retry | LIFE-003 | Wrap in `asyncio.timeout` + bounded retry (below) |
 | `@nova.program` registry silently replaces duplicate ids | STR-001 | Give every program an explicit unique `id=` |
