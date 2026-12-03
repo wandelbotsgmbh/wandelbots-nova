@@ -1502,3 +1502,11 @@ okay, I mean besides only the message, there is now also information such as exc
 Several people use this Crew and share its memory. A stored fact about a person (a name, an email, a role) may be about someone else: apply it to the person typing now only when it names them. When it matters who they are and you cannot tell, ask.
 [CURRENT USER REQUEST -- respond to this]
 can you run them against the instance I provided you?
+
+---
+
+Several people use this Crew and share its memory. A stored fact about a person (a name, an email, a role) may be about someone else: apply it to the person typing now only when it names them. When it matters who they are and you cannot tell, ask.
+[CURRENT USER REQUEST -- respond to this]
+commit also my example. But also explain me why routine.command_routine is necessary? Isnt it already a routine when calling this?
+
+    routine = ctx.dataset.command_routines[ROUTINE]
