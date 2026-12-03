@@ -1,0 +1,32 @@
+{
+  "cli_version": "0.9.0",
+  "checkpoint_id": "d0160fc3ff81",
+  "strategy": "manual-commit",
+  "branch": "feat/command-routine-execution",
+  "checkpoints_count": 5,
+  "files_touched": [
+    ".specs/command-routine/execution/spec.md",
+    "docs/command_routines.md",
+    "examples/command_routine.py",
+    "nova/agent_skills/nova-app-review/references/nova-sdk-mapping.md",
+    "nova/command_routines/command_routines.py",
+    "tests/command_routines/test_execute_routine.py",
+    "tests/command_routines/test_routine_execution.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/d0/160fc3ff81/0/metadata.json",
+      "transcript": "/d0/160fc3ff81/0/full.jsonl",
+      "compact_transcript": "/d0/160fc3ff81/0/transcript.jsonl",
+      "content_hash": "/d0/160fc3ff81/0/content_hash.txt",
+      "prompt": "/d0/160fc3ff81/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 662,
+    "cache_creation_tokens": 2748960,
+    "cache_read_tokens": 78481089,
+    "output_tokens": 176860,
+    "api_call_count": 331
+  }
+}
