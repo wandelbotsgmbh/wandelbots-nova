@@ -142,15 +142,30 @@ For a deployable app, scaffold one with the
 nova app create "your-nova-app" -g python_app
 ```
 
-This creates a FastAPI app wired to NOVAx. The important line is:
+The app consists of its programs and needs no server code of its own (the layout mirrors
+[`examples/your-nova-app`](../examples/your-nova-app)):
+
+```text
+programs/       # your @nova.program functions
+static/         # app_icon.png, the home-screen icon
+pyproject.toml  # depends on wandelbots-nova[novax]
+Dockerfile      # ends in `novax serve`
+.nova           # NOVA app manifest for `nova app install`
+```
+
+`novax serve` imports every module under `programs/`, registers its programs and serves
+them. If you need your own FastAPI app (extra routes, middleware), wire NOVAx into it
+instead:
 
 ```python
 from pathlib import Path
 
+from decouple import config
 from fastapi import FastAPI
 from nova import Novax
 
-app = FastAPI(title="your-nova-app")
+# NOVA calls the app under BASE_PATH (/<cell>/<app>), so it must be the root path.
+app = FastAPI(title="your-nova-app", root_path=config("BASE_PATH", default=""))
 
 # Include the programs router and scan a directory for @nova.program modules.
 novax = Novax(app, programs_dir=Path(__file__).parent / "programs")
@@ -190,14 +205,7 @@ three ways to make that happen — they can be combined:
 
 ## 5. Serve the app
 
-During development:
-
-```bash
-uv run app            # runs the app defined by the scaffold
-# docs available at http://localhost:3000/docs
-```
-
-Or serve a `programs/` directory with the `novax` command, without any server code:
+During development, in the app's folder:
 
 ```bash
 uv run novax serve    # serves ./programs; API docs at http://localhost:3000/
@@ -209,7 +217,7 @@ file, the same variables NOVA sets for an installed app. It uses `BASE_PATH` as 
 root path, serves `static/` under `/static` and its `app_icon.png` at `/app_icon.png`, and
 with `--reload` (or `DEV_RELOAD=true`) restarts when a program file changes.
 
-Or serve directly from a `Novax` instance without extra FastAPI boilerplate:
+Or serve from a `Novax` instance in Python:
 
 ```python
 from nova import Novax
@@ -238,7 +246,7 @@ executed from there.
 
 To develop against a real instance with hot reload, the scaffold ships a setup for
 [Skaffold](https://skaffold.dev/), an external Kubernetes development tool you install
-separately. Editing a program file syncs it into the running pod, `uvicorn --reload`
+separately. Editing a program file syncs it into the running pod, `novax serve --reload`
 restarts, and the program re-registers on the instance — no image rebuild per change:
 
 ```bash
@@ -261,7 +269,7 @@ when deploying to your instance.
 | `NOVA_API`          | Base URL of the NOVA instance (required).                          |
 | `NOVA_ACCESS_TOKEN` | Authentication token. Keep it out of committed `.env` files.       |
 | `CELL_NAME`         | NOVA cell to register/sync programs in. Unset ⇒ local dev only.    |
-| `BASE_PATH`         | Proxy prefix NOVAx derives the app name (`APP_NAME`) from. The scaffold and `novax serve` also apply it as the FastAPI `root_path`; `Novax.serve()` does not unless you pass `root_path`. |
+| `BASE_PATH`         | Proxy prefix NOVAx derives the app name (`APP_NAME`) from. `novax serve` also applies it as the FastAPI `root_path`; `Novax.serve()` does not unless you pass `root_path`. |
 | `DEV_RELOAD`        | `true` makes `novax serve` reload on program changes (as `--reload`). |
 | `LOG_LEVEL`         | Log verbosity (e.g. `info`, `debug`).                              |
 

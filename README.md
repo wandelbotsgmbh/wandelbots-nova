@@ -181,7 +181,7 @@ You can create a new NOVAx app using the [NOVA CLI](https://github.com/wandelbot
 nova app create "your-nova-app" -g python_app
 ```
 
-For more information on using NOVAx see the [README](https://github.com/wandelbotsgmbh/wandelbots-nova/tree/main/examples/your-nova-app/README.md). Explore [this example](https://github.com/wandelbotsgmbh/wandelbots-nova/tree/main/examples/your-nova-app/app/register_programs.py) to use the NOVAx entry point.
+For more information on using NOVAx see the [README](https://github.com/wandelbotsgmbh/wandelbots-nova/tree/main/examples/your-nova-app/README.md) of the example app. An app needs no entry point of its own: `novax serve` serves every `@nova.program` in its `programs/` directory.
 
 > **Important:** A `@nova.program` function is registered once the module that defines it is imported. NOVAx handles this for you when you enable directory scanning via `programs_dir` — see [Registering programs](#registering-programs) below.
 
