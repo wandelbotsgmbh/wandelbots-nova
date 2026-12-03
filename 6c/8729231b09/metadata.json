@@ -1,0 +1,27 @@
+{
+  "cli_version": "0.9.0",
+  "checkpoint_id": "6c8729231b09",
+  "strategy": "manual-commit",
+  "branch": "feat/command-routine-execution",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".specs/command-routine/execution/spec.md",
+    "tests/nova/cell/motion_group/test_execute_routine.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/6c/8729231b09/0/metadata.json",
+      "transcript": "/6c/8729231b09/0/full.jsonl",
+      "compact_transcript": "/6c/8729231b09/0/transcript.jsonl",
+      "content_hash": "/6c/8729231b09/0/content_hash.txt",
+      "prompt": "/6c/8729231b09/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 330,
+    "cache_creation_tokens": 1644855,
+    "cache_read_tokens": 21892812,
+    "output_tokens": 59617,
+    "api_call_count": 165
+  }
+}
