@@ -1,10 +1,17 @@
+import asyncio
+import threading
+import time
+
+import nats as nats_client
 import pytest
 
 import nova
 from nova import api, run_program
+from nova.cell.simulation import SimulatedRobotCell
 from nova.program.exceptions import NotPlannableError
 from nova.program.function import Program
-from nova.program.runner import ProgramRunner
+from nova.program.runner import ProgramRunner, PythonProgramRunner
+from tests.nats_live import nats_server_url
 
 
 @nova.program()
@@ -120,3 +127,52 @@ def test_simple_program():
     runner = run_program(test_program)
     assert runner.state == api.models.ProgramRunState.COMPLETED
     assert runner.program_run.error is None
+
+
+@pytest.mark.nats
+def test_stop_while_waiting_in_checkpoint_ends_stopped():
+    with nats_server_url() as url:
+        in_checkpoint = threading.Event()
+
+        @nova.program(id="waits_at_checkpoint")
+        async def waits_at_checkpoint(ctx: nova.ProgramContext):
+            await ctx.nova.nats.connect(url)
+            in_checkpoint.set()
+            await ctx.checkpoint()
+
+        async def hold_every_checkpoint(stop: threading.Event):
+            host = await nats_client.connect(url)
+            await host.subscribe(
+                "nova.v2.cells.*.programs.app.waits_at_checkpoint.checkpoint", cb=_never_reply
+            )
+            await host.flush()
+            host_ready.set()
+            while not stop.is_set():
+                await asyncio.sleep(0.05)
+            await host.close()
+
+        host_ready = threading.Event()
+        stop_host = threading.Event()
+        host_thread = threading.Thread(
+            target=asyncio.run, args=(hold_every_checkpoint(stop_host),), daemon=True
+        )
+        host_thread.start()
+        assert host_ready.wait(5)
+
+        runner = PythonProgramRunner(
+            waits_at_checkpoint, robot_cell_override=SimulatedRobotCell(), app_name="app"
+        )
+        runner.start()
+        assert in_checkpoint.wait(5)
+        time.sleep(0.3)
+        assert runner.is_running()
+
+        runner.stop(sync=True)
+        stop_host.set()
+        host_thread.join(5)
+
+        assert runner.state == api.models.ProgramRunState.STOPPED
+
+
+async def _never_reply(msg):
+    pass
