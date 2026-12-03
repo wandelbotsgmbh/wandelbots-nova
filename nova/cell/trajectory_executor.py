@@ -331,11 +331,15 @@ class TrajectoryExecutor:
                         group_cursor.detach()
         except BaseExceptionGroup as error_group:
             # Callers expect the underlying error (e.g. SyncDriftError), not the
-            # TaskGroup wrapper — same unwrapping the cursor itself applies.
-            if len(error_group.exceptions) == 1 and isinstance(
-                error_group.exceptions[0], Exception
-            ):
-                raise error_group.exceptions[0] from error_group
+            # TaskGroup wrapper — same unwrapping the cursor itself applies. A
+            # rejected start fails the group's executeTrajectory task and the
+            # barrier alike, and every group the controller rejects for the same
+            # reason; that is still one error.
+            distinct = list(
+                {(type(error), str(error)): error for error in error_group.exceptions}.values()
+            )
+            if len(distinct) == 1 and isinstance(distinct[0], Exception):
+                raise distinct[0] from error_group
             raise
 
     def _split_for_groups(
