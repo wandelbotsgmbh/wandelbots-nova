@@ -212,7 +212,7 @@ connects the measured position to the first step, dates a bridged chunk at the s
 each chunk in and out. `JointClamp` holds joint targets inside the limits the session reads at its
 start. A live target from the joggers is one waypoint, exactly as set, due `ActionChunkConfig.max_expected_latency_ms` (100 ms)
 after the loop time all arms share (the lead *untested*); the `LiveBuffer` that replayed live
-targets as a horizon was removed on 2026-11-24. `ServoHorizon` turns a live target (one step with
+targets as a horizon was removed on 2026-11-24. `SpringServo` turns a live target (one step with
 its own start time) into a spring-damper's path braking onto it, on its own timeline from the
 target's due time rounded up to NOVA's 8 ms cycle, and moves IO to its first step; any other
 chunk passes through and resets the spring. `JointClamp` is M7, `HoldPadding` T6.

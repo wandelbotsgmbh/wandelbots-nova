@@ -1,7 +1,8 @@
 """Teleoperation with a Meta Quest controller, mocked: the TCP follows the controller's pose.
 
     NOVA_API=http://<instance> PYTHONPATH=. uv run python \\
-        novapolicy/examples/jogging/jogging_quest.py [--script within|beyond|all|seam] [--raw]
+        novapolicy/examples/jogging/jogging_quest.py [--script within|beyond|all|seam]
+        [--module cartesian|spring|raw] [--lead-ms 200]
 
 While the grip is held, the TCP moves by the controller's motion since the grip was pressed:
 its translation, turned into the robot's base frame, and its rotation, about the TCP. Releasing
@@ -14,9 +15,17 @@ jitter, along a scripted motion of fast flicks, sudden reversals and quick wrist
 vector flips sign. ``--speed 0.5`` plays a script at half speed. A real headset only has to
 provide ``latest()``: the newest controller pose and grip.
 
-Each pose goes out as a live target (``set_target``) through ``ServoHorizon``, which follows the
-pose with a critically damped spring-damper and sends NOVA a short horizon that brakes onto it.
-``--raw`` sends each pose alone instead, one waypoint the jogger's lead ahead.
+Each pose goes out as a live target (``set_target``) through ``CartesianServo``: it follows the
+pose with a critically damped spring-damper in joint space, slowed as a whole wherever a joint,
+the TCP or any point of the arm would exceed the robot's limits, and sends NOVA the joint path
+(ADR 0024). A fast flick out and back is followed as far as the arm can go and no further.
+``--module spring`` uses ``SpringServo`` instead, which limits the TCP only (ADR 0022);
+``--module raw`` sends each pose alone, one waypoint the jogger's lead ahead.
+
+``--lead-ms`` is how far ahead of now each target is due (``max_expected_latency_ms``). It must
+cover the round trip to NOVA with room to spare: a step that arrives after it was due is not
+run, and the arm jumps to the next. 200 ms worked from a client on the office network; 100 ms is
+enough on the instance itself.
 """
 
 import argparse
@@ -30,7 +39,7 @@ from scipy.spatial.transform import Rotation
 import nova
 from nova.cell import virtual_controller
 from nova.types import Pose
-from novapolicy import ServoHorizon, default_pipeline, jog_tcp
+from novapolicy import ActionChunkConfig, CartesianServo, SpringServo, default_pipeline, jog_tcp
 
 CONTROLLER = "ur10e-quest"
 START = [0.9484, -2.128, 2.2734, -1.7487, -1.5773, 2.552]
@@ -184,7 +193,7 @@ class Teleop:
         return rotvec
 
 
-def make_program(script: str, speed: float, *, raw: bool):
+def make_program(script: str, speed: float, *, module: str, lead_ms: float):
     @nova.program(
         id="jogging_quest",
         name="Quest Teleoperation (mocked)",
@@ -204,14 +213,18 @@ def make_program(script: str, speed: float, *, raw: bool):
         mg = (await ctx.nova.cell().controller(CONTROLLER))[0]
         tcp = (await mg.tcp_names())[0]
         quest, teleop = QuestMock(script, speed), Teleop()
-        pipeline = None if raw else [ServoHorizon(), *default_pipeline()]
-        async with jog_tcp(mg, tcp=tcp, start_joint_position=START, pipeline=pipeline) as jogger:
+        servo = {"cartesian": CartesianServo, "spring": SpringServo}.get(module)
+        pipeline = None if servo is None else [servo(), *default_pipeline()]
+        config = ActionChunkConfig(max_expected_latency_ms=lead_ms)
+        async with jog_tcp(
+            mg, tcp=tcp, start_joint_position=START, pipeline=pipeline, config=config
+        ) as jogger:
             async for state in jogger:
                 now = jogger.elapsed
                 if now > quest.duration + 0.5:
                     break
                 jogger.set_target(teleop.target(quest.latest(now), state.pose))
-        print(f"Played the '{script}' script ({quest.duration:.1f} s).")
+        print(f"Played the '{script}' script ({quest.duration:.1f} s) through {module}.")
 
     return main
 
@@ -222,9 +235,22 @@ def main() -> None:
         "--script", choices=sorted(SCRIPTS), default="all", help="the scripted motion to play"
     )
     parser.add_argument("--speed", type=float, default=1.0, help="play the script this fast")
-    parser.add_argument("--raw", action="store_true", help="send each pose alone, no ServoHorizon")
+    parser.add_argument(
+        "--module",
+        choices=["cartesian", "spring", "raw"],
+        default="cartesian",
+        help="CartesianServo (all limits), SpringServo (TCP limits) or each pose alone",
+    )
+    parser.add_argument(
+        "--lead-ms",
+        type=float,
+        default=200.0,
+        help="how far ahead each target is due; above the round trip to NOVA (100 on the instance)",
+    )
     args = parser.parse_args()
-    nova.run_program(make_program(args.script, args.speed, raw=args.raw))
+    nova.run_program(
+        make_program(args.script, args.speed, module=args.module, lead_ms=args.lead_ms)
+    )
 
 
 if __name__ == "__main__":

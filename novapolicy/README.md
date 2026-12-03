@@ -223,13 +223,13 @@ everywhere in NOVA. Streamed policy steps run within the controller's own limits
 
 `jog_joints` and `jog_tcp` move a robot to targets you set, without a policy. Feed
 `set_target(...)` from any input, such as a leader arm, keyboard, gamepad, spacemouse or VR
-controller. For a hand-held device, add `ServoHorizon`, which follows the targets smoothly and
+controller. For a hand-held device, add `SpringServo`, which follows the targets smoothly and
 brakes onto the newest one:
 
 ```python
-from novapolicy import ServoHorizon, default_pipeline, jog_tcp
+from novapolicy import SpringServo, default_pipeline, jog_tcp
 
-async with jog_tcp(mg, tcp="Flange", pipeline=[ServoHorizon(), *default_pipeline()]) as jogger:
+async with jog_tcp(mg, tcp="Flange", pipeline=[SpringServo(), *default_pipeline()]) as jogger:
     async for state in jogger:
         jogger.set_target(read_hand_pose())  # on every new pose from the device
 ```
@@ -279,7 +279,7 @@ remove or configure modules, or to add your own. See [docs/pipeline.md](docs/pip
 - [`jogging/`](examples/jogging/): jogging without a policy (single and dual arm, joint and TCP,
   live targets and chunks); [`jogging_keyboard.py`](examples/jogging/jogging_keyboard.py) jogs the
   TCP from the keyboard, [`jogging_quest.py`](examples/jogging/jogging_quest.py) follows a mocked
-  Meta Quest controller with `ServoHorizon`.
+  Meta Quest controller with `SpringServo`.
 - [`pick_and_place_umi_ur10e.py`](examples/pick_and_place_umi_ur10e.py): a pick-and-place written
   out by hand, to prove a cell before a policy runs on it.
 

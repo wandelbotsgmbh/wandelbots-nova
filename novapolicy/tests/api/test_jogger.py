@@ -18,7 +18,7 @@ import pytest
 
 from novapolicy.jogging import jog_joints, jog_tcp
 from novapolicy.jogging.jogger import JointJogger, TcpJogger
-from novapolicy.pipeline.modules.servo_horizon import ServoHorizon
+from novapolicy.pipeline.modules.spring_servo import SpringServo
 from novapolicy.tests.doubles import fake_session as _fake_session, mg as _mg
 from novapolicy.types import ActionChunkConfig, MotionError
 
@@ -163,11 +163,11 @@ def test_targets_and_chunks_are_due_max_expected_latency_ms_after_the_loop_time(
 
 
 def test_the_pipeline_is_handed_to_every_session():
-    """Opt-in modules (e.g. ServoHorizon, EaseIn) run in the sessions; the jogger does not shape
+    """Opt-in modules (e.g. SpringServo, EaseIn) run in the sessions; the jogger does not shape
     targets itself, and a live target goes out unchanged by default."""
     from novapolicy import EaseIn
 
-    pipeline = (ServoHorizon(), EaseIn(duration_s=1.0))
+    pipeline = (SpringServo(), EaseIn(duration_s=1.0))
     jogger, mgs, sessions = _build_joint_jogger("0@left", "0@right", pipeline=pipeline)
     assert all(sessions[mg].pipeline == pipeline for mg in mgs)
     _, tcp_mg, tcp_sessions = _build_tcp_jogger("0@ur10e", pipeline=pipeline)

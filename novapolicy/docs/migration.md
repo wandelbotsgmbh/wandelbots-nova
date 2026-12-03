@@ -234,12 +234,12 @@ to 300 ms longer; pass your own `pipeline=[...]` with `HoldPadding()` for the ol
 The live-target buffer is gone: the `LiveBuffer` module, and with it `buffer_window_ms`. It
 replayed the last targets as a horizon, but NOVA follows each waypoint without looking ahead, so
 the replayed horizon only delayed the robot by its window. Send live targets alone, or add
-`ServoHorizon()` in front of the defaults for a smooth path that brakes onto the newest target:
+`SpringServo()` in front of the defaults for a smooth path that brakes onto the newest target:
 
 | Before | Now |
 | --- | --- |
-| `pipeline=[LiveBuffer(window_ms=500), *default_pipeline()]` | `pipeline=None` (each live target alone), or `pipeline=[ServoHorizon(), *default_pipeline()]` |
-| `jog_joints(mg)` (500 ms buffer for `set_target`) | `jog_joints(mg)`, or `jog_joints(mg, pipeline=[ServoHorizon(), *default_pipeline()])` |
+| `pipeline=[LiveBuffer(window_ms=500), *default_pipeline()]` | `pipeline=None` (each live target alone), or `pipeline=[SpringServo(), *default_pipeline()]` |
+| `jog_joints(mg)` (500 ms buffer for `set_target`) | `jog_joints(mg)`, or `jog_joints(mg, pipeline=[SpringServo(), *default_pipeline()])` |
 | `jog_joints(mg, buffer_window_ms=0)` | `jog_joints(mg)` |
 | `PolicyExecutor(..., buffer_window_ms=80)` | `PolicyExecutor(...)` without it |
 | `novapolicy.jogging.live_buffer.LIVE_LEAD_MS` | `ActionChunkConfig.max_expected_latency_ms` (`jog_joints(..., config=...)`) |
@@ -247,7 +247,7 @@ the replayed horizon only delayed the robot by its window. Send live targets alo
 
 A live target now goes out as one waypoint, due `ActionChunkConfig.max_expected_latency_ms` (100 ms by
 default) after the jogger's loop time, the same lead a policy's chunks use.
-The joint and TCP jogging examples (`jogging_joints.py`, `jogging_tcp.py`) use `ServoHorizon` for
+The joint and TCP jogging examples (`jogging_joints.py`, `jogging_tcp.py`) use `SpringServo` for
 their live targets. The executor no longer refuses anything about a buffer.
 
 ### Ease-in is a pipeline module
@@ -325,7 +325,7 @@ Also changed:
 
 ### Chunk modules run in a fixed order, and a built-in module only once
 
-`split_pipeline` now refuses chunk modules out of their stages' order (`ServoHorizon`,
+`split_pipeline` now refuses chunk modules out of their stages' order (`SpringServo`,
 `Smoothing`, `TimestepTimeline`, `Bridge`, `EndpointRamp`, `HoldPadding`; `JointClamp` and your
 own modules anywhere) and a built-in module listed twice. Such a list used to run, wrongly.
 Reorder the list as the error says. The executor also warns for the joggers' default list and for
@@ -350,7 +350,7 @@ Nothing to change in code; what is sent differs slightly:
 
 - **A jogger chunk starts on the 10 ms grid.** Its anchor rounds each term instead of
   truncating their sum, which started some chunks 1 ms early. Step zero can move by 1 ms.
-- **New, opt-in: `ServoHorizon`** follows live targets with a spring-damper and sends its braking
+- **New, opt-in: `SpringServo`** follows live targets with a spring-damper and sends its braking
   path as a 400 ms horizon ([jogging.md](jogging.md#following-a-hand-servohorizon)).
   The default pipeline is unchanged.
 
@@ -523,7 +523,7 @@ up a GR00T policy on a real robot.
 | `TypeError` for `use_async_queue=` on `LeRobotPolicyClient` | wrap it in `QueuedPolicyClient` ([LeRobot](#lerobot-has-no-async-queue-of-its-own)) |
 | `TypeError` for `rtc=` on `Gr00tPolicyClient` | remove it ([RTC is removed](#gr00t-real-time-chunking-rtc-is-removed)) |
 | `TypeError` for `plant=`, `min_chunk_horizon_ms=`, `clamp_to_joint_limits=`, `endpoint_ramp=` or `smoothing_passes=` | see the tables under [Send pipeline](#send-pipeline) and [Execution](#execution) |
-| jogging live targets overshoot or are not smooth | add `ServoHorizon()` in front of the defaults |
+| jogging live targets overshoot or are not smooth | add `SpringServo()` in front of the defaults |
 | after adding one module, padding, clamping or late-step dropping stopped | an explicit pipeline is the whole list; extend `default_pipeline(...)` |
 | `ValueError` at construction about `ContinuousExecution` | see [Sequential execution refuses setups](#sequential-execution-refuses-setups-it-would-run-wrongly) |
 | `ValueError` at construction about a `TimestepTimeline` | build the pipeline from `default_pipeline(execution=..., policy=...)` |
