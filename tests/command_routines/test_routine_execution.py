@@ -247,13 +247,13 @@ class TestExecute:
         self, motion_group, routines_api, status, error
     ):
         # GIVEN
+        failure = api.models.CommandRoutineFailure(
+            code=api.models.CommandRoutineErrorCode.NOT_IMPLEMENTED,
+            message="command 0 'spline' is rejected",
+            command_index=0,
+        )
         routines_api.start_command_routine_run.side_effect = api.ApiException(
-            status=status,
-            data=api.models.CommandRoutineFailure(
-                code=api.models.CommandRoutineErrorCode.NOT_IMPLEMENTED,
-                message="command 0 'spline' is rejected",
-                command_index=0,
-            ),
+            status=status, data=failure
         )
 
         # WHEN
@@ -261,8 +261,49 @@ class TestExecute:
         with pytest.raises(error, match="command 0") as raised:
             await _routine().execute(motion_group)
         assert raised.value.status == status
+        assert raised.value.failure == failure
+
+    async def test_a_planning_failure_keeps_where_planning_stopped(
+        self, motion_group, routines_api
+    ):
+        # GIVEN NOVA could plan the routine only up to a singularity in its second motion
+        failure = api.models.CommandRoutineFailure(
+            code=api.models.CommandRoutineErrorCode.PLANNING_FAILED,
+            message="Command 1 (motion_command) cannot be planned: FeedbackSingularity",
+            command_index=1,
+            error_location_on_trajectory=1.12,
+            joint_trajectory=api.models.JointTrajectory(
+                joint_positions=[[0.0] * 6, [0.1] * 6], times=[0.0, 1.0], locations=[0.0, 1.12]
+            ),
+        )
+        routines_api.plan_command_routine.side_effect = api.ApiException(status=422, data=failure)
+
+        # WHEN
+        # THEN e.g. to draw the part that could be planned and mark where it stopped
+        with pytest.raises(CommandRoutineError, match="Command 1") as raised:
+            await _routine().plan(motion_group)
+        assert raised.value.status == 422
         assert raised.value.failure is not None
-        assert raised.value.failure.command_index == 0
+        assert raised.value.failure.code == api.models.CommandRoutineErrorCode.PLANNING_FAILED
+        assert raised.value.failure.command_index == 1
+        assert raised.value.failure.error_location_on_trajectory == 1.12
+        assert raised.value.failure.joint_trajectory == failure.joint_trajectory
+
+    async def test_an_error_without_a_routine_failure_keeps_the_status(
+        self, motion_group, routines_api
+    ):
+        # GIVEN the API gateway answers before the routines service, e.g. for an unknown controller
+        routines_api.start_command_routine_run.side_effect = api.ApiException(
+            status=404,
+            data=api.models.Error(code="NotFound", message="controller 'missing' not found"),
+        )
+
+        # WHEN
+        # THEN
+        with pytest.raises(CommandRoutineError, match="controller 'missing'") as raised:
+            await _routine().execute(motion_group)
+        assert raised.value.status == 404
+        assert raised.value.failure is None
 
 
 class TestStop:
