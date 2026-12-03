@@ -121,8 +121,7 @@ class FakeKV:
         return True
 
     async def keys(self) -> list[str]:
-        if not self._data:
-            raise Exception("no keys")
+        """What the client reads from the stream's subject state; empty is not an error."""
         return list(self._data)
 
     async def watch(self, key: str, **_) -> _FakeWatcher:
@@ -136,6 +135,7 @@ def make_client(kv: FakeKV, robot: str) -> InterlockClient:
     client = InterlockClient(None, cell="testcell", robot=robot, create_bucket=False)
     client._run_id = f"run-{robot}"
     client._kv = kv  # ty: ignore[invalid-assignment]
+    client._keys = kv.keys  # ty: ignore[invalid-assignment]
     return client
 
 

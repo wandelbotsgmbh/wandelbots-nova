@@ -191,6 +191,21 @@ class InterlockClient:
                     self._kv = await js.key_value(self._bucket_name)
             return self._kv
 
+    async def _keys(self) -> list[str]:
+        """Every key the bucket has a subject for, deleted ones included (``_read`` skips them).
+
+        Read from the stream's per-subject state, not ``KeyValue.keys()``: that one
+        builds a watcher and nats-py ends its initial replay when the consumer reports
+        no pending messages, which a message already in flight to us does not count.
+        An existing key then reads as an empty bucket, and a recovery
+        ``release_all`` released nothing (seen in CI, 2026-12-02). Errors propagate.
+        """
+        info = await self._nats.jetstream().stream_info(
+            f"KV_{self._bucket_name}", subjects_filter=f"$KV.{self._bucket_name}.>"
+        )
+        prefix = f"$KV.{self._bucket_name}."
+        return [subject.removeprefix(prefix) for subject in info.state.subjects or {}]
+
     async def _read(self, kv: KeyValue, key: str) -> tuple[LockRecord | None, int]:
         """Return the current record and revision, or ``(None, 0)`` if free.
 
@@ -560,8 +575,7 @@ class InterlockClient:
         kv = await self._bucket()
         keys = set(self._held)
         if include_previous_runs:
-            with contextlib.suppress(Exception):
-                keys.update(await kv.keys())
+            keys.update(await self._keys())
 
         released: list[str] = []
         for key in sorted(keys):
@@ -638,11 +652,7 @@ class InterlockClient:
         """Every currently-held lock in the cell.  For diagnostics and tooling."""
         kv = await self._bucket()
         out: dict[str, LockRecord] = {}
-        try:
-            keys = await kv.keys()
-        except Exception:
-            return out
-        for key in keys:
+        for key in await self._keys():
             record, _ = await self._read(kv, key)
             if record is not None:
                 out[key] = record
