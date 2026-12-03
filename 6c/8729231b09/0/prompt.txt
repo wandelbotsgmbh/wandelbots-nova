@@ -1442,3 +1442,9 @@ okay cool, then make the change and push it
 ---
 
 but also write me a test for it
+
+---
+
+Several people use this Crew and share its memory. A stored fact about a person (a name, an email, a role) may be about someone else: apply it to the person typing now only when it names them. When it matters who they are and you cannot tell, ask.
+[CURRENT USER REQUEST -- respond to this]
+okay, also commit the moved integration tests
