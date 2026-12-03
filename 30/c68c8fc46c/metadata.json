@@ -1,0 +1,28 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "30c68c8fc46c",
+  "strategy": "manual-commit",
+  "branch": "feat/NDX-1012-novax-serve",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/programs.md",
+    "examples/your-nova-app/Dockerfile",
+    "examples/your-nova-app/README.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/30/c68c8fc46c/0/metadata.json",
+      "transcript": "/30/c68c8fc46c/0/full.jsonl",
+      "compact_transcript": "/30/c68c8fc46c/0/transcript.jsonl",
+      "content_hash": "/30/c68c8fc46c/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
