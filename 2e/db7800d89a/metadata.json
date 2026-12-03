@@ -1,0 +1,31 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "2edb7800d89a",
+  "strategy": "manual-commit",
+  "branch": "feat/NDX-1012-checkpoint-progress",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/programs.md",
+    "nova/program/context.py",
+    "nova/program/function.py",
+    "nova/program/runner.py",
+    "tests/program/test_context.py",
+    "tests/program/test_runner.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/2e/db7800d89a/0/metadata.json",
+      "transcript": "/2e/db7800d89a/0/full.jsonl",
+      "compact_transcript": "/2e/db7800d89a/0/transcript.jsonl",
+      "content_hash": "/2e/db7800d89a/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
