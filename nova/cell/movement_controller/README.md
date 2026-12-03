@@ -85,8 +85,10 @@ instead of waiting for a new edge while the robot runs untracked.
 Each knob can be overridden: `NOVA_STANDSTILL_MOTION_VOTES`, `NOVA_STANDSTILL_REST_VOTES`,
 `NOVA_STANDSTILL_LOCATION_EPSILON`, `NOVA_STANDSTILL_JOINT_EPSILON`,
 `NOVA_STANDSTILL_PRISMATIC_JOINT_EPSILON` (`none` disables),
-`NOVA_RESUME_DETECT_MS`, `NOVA_RESUME_WINDOW_MS`. The unit tests run under `strict`
-(`tests/conftest.py`), which pins that the policy changes nothing for the old rules.
+`NOVA_RESUME_DETECT_MS`, `NOVA_RESUME_WINDOW_MS`. They are read once, when the first `Nova()`
+is created, so a malformed value raises `ValueError` at startup. The unit tests run under the
+shipped default `robust` (`tests/conftest.py`); test feeds repeat a rest frame the way a
+controller re-publishes it, and tests of `strict` or `diagnose` pass their policy explicitly.
 
 ## States
 

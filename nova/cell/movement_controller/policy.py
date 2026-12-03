@@ -34,6 +34,9 @@ The process-wide default comes from the environment and can be tuned per knob::
     NOVA_STANDSTILL_PRISMATIC_JOINT_EPSILON=0.1    (mm, prismatic joints; "none" disables)
     NOVA_RESUME_DETECT_MS=500                      ("none" disables)
     NOVA_RESUME_WINDOW_MS=1000
+
+It is read once, when the first ``Nova()`` is created (or at the first execution
+without one), so a malformed value raises ``ValueError`` at startup.
 """
 
 from __future__ import annotations
@@ -83,7 +86,20 @@ class ExecutionPolicy:
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> ExecutionPolicy:
+        """The policy the environment selects; ``ValueError`` names a malformed variable."""
         env = os.environ if environ is None else environ
+        try:
+            return cls._from_env(env)
+        except ValueError as error:
+            if str(error).startswith("NOVA_"):
+                raise
+            bad = sorted(k for k in env if k.startswith(_ENV_PREFIXES))
+            raise ValueError(
+                f"Invalid execution policy setting in {', '.join(bad)}: {error}"
+            ) from error
+
+    @classmethod
+    def _from_env(cls, env) -> ExecutionPolicy:
         name = env.get("NOVA_EXECUTION_POLICY", "robust").strip().lower()
         presets = {"robust": cls.robust, "strict": cls.strict_policy, "diagnose": cls.diagnose}
         if name not in presets:
@@ -123,6 +139,9 @@ class ExecutionPolicy:
         if "NOVA_RESUME_WINDOW_MS" in env:
             policy = replace(policy, resume_window_s=float(env["NOVA_RESUME_WINDOW_MS"]) / 1000.0)
         return policy
+
+
+_ENV_PREFIXES = ("NOVA_EXECUTION_POLICY", "NOVA_STANDSTILL_", "NOVA_RESUME_")
 
 
 def _optional_float(value: str) -> float | None:

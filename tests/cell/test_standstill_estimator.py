@@ -240,3 +240,16 @@ class TestPolicyFromEnvironment:
     def test_an_unknown_preset_is_rejected(self):
         with pytest.raises(ValueError, match="NOVA_EXECUTION_POLICY"):
             ExecutionPolicy.from_env({"NOVA_EXECUTION_POLICY": "lenient"})
+
+    def test_a_malformed_number_names_the_variable(self):
+        with pytest.raises(ValueError, match="NOVA_STANDSTILL_REST_VOTES"):
+            ExecutionPolicy.from_env({"NOVA_STANDSTILL_REST_VOTES": "two"})
+
+    def test_creating_a_nova_client_validates_the_environment(self, monkeypatch):
+        from nova import Nova
+        from nova.cell.movement_controller.policy import set_default_execution_policy
+
+        set_default_execution_policy(None)
+        monkeypatch.setenv("NOVA_EXECUTION_POLICY", "lenient")
+        with pytest.raises(ValueError, match="NOVA_EXECUTION_POLICY"):
+            Nova()

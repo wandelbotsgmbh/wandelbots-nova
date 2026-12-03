@@ -363,7 +363,11 @@ async def test_signal_source_loss_pauses_from_the_sdk_and_resumes_after_release(
     loss.set()  # the bus-IO service went away while the robot is moving
     await _wait_for(lambda: any(isinstance(r, api.models.PauseMovementRequest) for r in requests))
     # The controller pauses on our request and holds the level-based pause state.
-    states.feed(_state(False, _paused_by_user(0.8)), _state(True, _paused_by_user(0.8)))
+    states.feed(
+        _state(False, _paused_by_user(0.8)),
+        _state(True, _paused_by_user(0.8)),
+        _state(True, _paused_by_user(0.8)),
+    )
     await _wait_for(release_requested.is_set)
     assert not run.done(), "execute() must not end while waiting for the signal to return"
 
@@ -374,6 +378,7 @@ async def test_signal_source_loss_pauses_from_the_sdk_and_resumes_after_release(
     states.feed(
         _state(True, _paused_by_user(0.8)),  # stale re-publish
         _state(False, _execute(1.5)),
+        _state(True, _execute(2.0, api.models.TrajectoryEnded())),
         _state(True, _execute(2.0, api.models.TrajectoryEnded())),
         _state(True),
     )
@@ -431,7 +436,11 @@ async def test_a_failing_signal_guard_pauses_and_ends_the_execution_at_once():
     run = asyncio.create_task(_collect(move_forward(context), requests))
     states.feed(_state(True), _state(False, _execute(0.5)))
     await _wait_for(lambda: any(isinstance(r, api.models.PauseMovementRequest) for r in requests))
-    states.feed(_state(False, _paused_by_user(0.7)), _state(True, _paused_by_user(0.7)))
+    states.feed(
+        _state(False, _paused_by_user(0.7)),
+        _state(True, _paused_by_user(0.7)),
+        _state(True, _paused_by_user(0.7)),
+    )
 
     with pytest.raises(RuntimeError, match="subscribe failed"):
         async with asyncio.timeout(5):
@@ -515,7 +524,11 @@ async def test_a_stop_condition_whose_source_goes_away_pauses_and_raises():
     await _wait_for(lambda: any(isinstance(r, api.models.StartMovementRequest) for r in requests))
     loss.set()
     await _wait_for(lambda: any(isinstance(r, api.models.PauseMovementRequest) for r in requests))
-    states.feed(_state(False, _paused_by_user(0.7)), _state(True, _paused_by_user(0.7)))
+    states.feed(
+        _state(False, _paused_by_user(0.7)),
+        _state(True, _paused_by_user(0.7)),
+        _state(True, _paused_by_user(0.7)),
+    )
 
     with pytest.raises(IOConditionUnavailable, match="paused at location"):
         async with asyncio.timeout(5):

@@ -4,20 +4,20 @@ from nova.cell.movement_controller.policy import ExecutionPolicy, set_default_ex
 
 
 @pytest.fixture(autouse=True)
-def _strict_execution_policy(request: pytest.FixtureRequest):
-    """Pin the process-wide execution policy to ``strict`` for the unit tests.
+def _default_execution_policy(request: pytest.FixtureRequest):
+    """Pin the process-wide execution policy to the shipped default (``robust``).
 
-    ``strict`` reads the raw ``standstill`` flag and fails on contradicting frames —
-    the rules the existing unit tests were written against, so the suite passing under
-    it proves the policy switch changes nothing there. Tests of the robust behaviour
-    pass their policy explicitly (or set the default themselves).
+    The unit tests check what users get: debounced standstill (a rest frame counts once
+    the controller has repeated it), RUNNING at rest fails, one resume retry. Tests of
+    the other presets pass their policy explicitly. Pinning it also keeps a developer's
+    ``NOVA_EXECUTION_POLICY`` / ``NOVA_STANDSTILL_*`` out of the unit run.
 
-    Integration tests run the shipped default (``robust``, or ``NOVA_EXECUTION_POLICY``),
-    so the live run checks what users get against a real controller.
+    Integration tests read the environment (``robust`` unless ``NOVA_EXECUTION_POLICY``
+    is set), so the live run checks the same default against a real controller.
     """
     if request.node.get_closest_marker("integration") is not None:
         yield
         return
-    set_default_execution_policy(ExecutionPolicy.strict_policy())
+    set_default_execution_policy(ExecutionPolicy.robust())
     yield
     set_default_execution_policy(None)
