@@ -3,7 +3,7 @@
   "checkpoint_id": "2edb7800d89a",
   "strategy": "manual-commit",
   "branch": "feat/NDX-1012-checkpoint-progress",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     "docs/programs.md",
     "nova/program/context.py",
@@ -18,6 +18,13 @@
       "transcript": "/2e/db7800d89a/0/full.jsonl",
       "compact_transcript": "/2e/db7800d89a/0/transcript.jsonl",
       "content_hash": "/2e/db7800d89a/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/2e/db7800d89a/1/metadata.json",
+      "transcript": "/2e/db7800d89a/1/full.jsonl",
+      "compact_transcript": "/2e/db7800d89a/1/transcript.jsonl",
+      "content_hash": "/2e/db7800d89a/1/content_hash.txt",
       "prompt": ""
     }
   ],
