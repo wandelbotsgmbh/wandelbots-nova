@@ -1,8 +1,9 @@
 """Running CommandRoutines on a ``MotionGroup`` with ``CommandRoutine`` on a virtual KUKA controller.
 
 Every test defines the routine it runs, so what it does is visible where it is asserted.
-``CommandRoutine.execute`` returns the started run as soon as NOVA has accepted it, so the tests follow
-the run by polling the API themselves; the library does not wait (that will use NATS).
+Tests that only need the outcome use ``CommandRoutine.execute``, which returns once the run has
+ended. Tests that act while the routine runs start it with ``start_run`` and follow the run by
+polling the API themselves; the library does not poll (following a run will use NATS).
 """
 
 import asyncio
@@ -231,11 +232,10 @@ class TestRun:
         )
 
         # WHEN
-        run = await routine.execute(mg)
-        final = await _final(nova, run)
+        final = await routine.execute(mg)
 
         # THEN
-        assert final.state == _State.COMPLETED, final.error
+        assert final.state == _State.COMPLETED
 
     async def test_set_io_is_written_where_the_robot_stands_and_on_the_way(self, robot):
         # GIVEN
@@ -253,11 +253,10 @@ class TestRun:
         )
 
         # WHEN
-        run = await routine.execute(mg)
-        final = await _final(nova, run)
+        final = await routine.execute(mg)
 
         # THEN
-        assert final.state == _State.COMPLETED, final.error
+        assert final.state == _State.COMPLETED
         assert await controller.read(OUT_1) is True
         assert await controller.read(OUT_2) is True
         await controller.write(OUT_1, False)
@@ -277,7 +276,7 @@ class TestRun:
         seen: list = []
 
         # WHEN
-        run = await routine.execute(mg)
+        run = await routine.start_run(mg)
         final = await _final(nova, run, seen)
 
         # THEN
@@ -298,7 +297,7 @@ class TestRun:
         )
 
         # WHEN
-        run = await routine.execute(mg)
+        run = await routine.start_run(mg)
         await asyncio.sleep(1.5)  # the routine waits for this input
         await controller.write(IN_1, True)
         final = await _final(nova, run)
@@ -322,13 +321,12 @@ class TestRun:
 
         # WHEN
         async with _watch_runs(nova) as updates:
-            run = await routine.execute(mg)
-            final = await _final(nova, run)
+            final = await routine.execute(mg)
             await asyncio.sleep(0.5)  # the last messages are still on their way
 
         # THEN
-        assert final.state == _State.COMPLETED, final.error
-        assert _markers_passed(updates, run, routine) == ["start", "passed", "end"]
+        assert final.state == _State.COMPLETED
+        assert _markers_passed(updates, final, routine) == ["start", "passed", "end"]
 
     async def test_default_and_per_motion_speed_settings_run(self, robot):
         # GIVEN
@@ -350,11 +348,10 @@ class TestRun:
         )
 
         # WHEN
-        run = await routine.execute(mg)
-        final = await _final(nova, run)
+        final = await routine.execute(mg)
 
         # THEN
-        assert final.state == _State.COMPLETED, final.error
+        assert final.state == _State.COMPLETED
 
     async def test_a_run_can_be_stopped(self, robot):
         # GIVEN
@@ -363,7 +360,7 @@ class TestRun:
         routine = _routine(
             ctx, "stop", move_joint_ptp(ctx.moved), wait_for_time(1500), move_joint_ptp(ctx.start)
         )
-        run = await routine.execute(mg)
+        run = await routine.start_run(mg)
 
         # WHEN
         run = await _on_command(nova, run, 1)  # the robot has moved and now waits
@@ -372,6 +369,80 @@ class TestRun:
         # THEN
         assert stopped.state == _State.STOPPED
         assert (await _final(nova, run)).state == _State.STOPPED
+
+
+class TestExecute:
+    async def test_a_run_that_fails_raises_naming_the_command(self, robot):
+        # GIVEN a wait for an input that never becomes true
+        _, controller, mg = robot
+        ctx = await _context(mg)
+        await controller.write(IN_1, False)
+        routine = _routine(
+            ctx,
+            "wait-for-io-times-out",
+            move_joint_ptp(ctx.moved),
+            wait_for_io(_input_is_true(IN_1), timeout_ms=1000),  # command 1
+            move_joint_ptp(ctx.start),
+        )
+
+        # WHEN
+        # THEN execute waits for the run and raises with NOVA's cause
+        with pytest.raises(CommandRoutineError, match="Command 1") as raised:
+            await routine.execute(mg)
+        assert raised.value.failure is not None
+        assert raised.value.failure.code == api.models.CommandRoutineErrorCode.EXECUTION_FAILED
+        assert raised.value.failure.command_index == 1
+        assert await mg.joints() == pytest.approx(ctx.moved, abs=1e-2)  # stopped on the wait
+
+    async def test_a_run_longer_than_the_timeout_is_stopped(self, robot):
+        # GIVEN
+        _, _, mg = robot
+        ctx = await _context(mg)
+        routine = _routine(
+            ctx,
+            "longer-than-the-timeout",
+            move_joint_ptp(ctx.moved),
+            wait_for_time(20_000),
+            move_joint_ptp(ctx.start),
+        )
+
+        # WHEN
+        # THEN NOVA stops the run when the timeout expires
+        with pytest.raises(CommandRoutineError, match="timeout") as raised:
+            await routine.execute(mg, timeout=3)
+        assert raised.value.failure is not None
+        assert raised.value.failure.code == api.models.CommandRoutineErrorCode.EXECUTION_FAILED
+        assert await mg.joints() == pytest.approx(ctx.moved, abs=1e-2)  # never moved back
+
+    async def test_cancelling_execute_stops_the_run(self, robot):
+        # GIVEN a routine that waits 20 s after its first motion
+        nova, _, mg = robot
+        ctx = await _context(mg)
+        routine = _routine(
+            ctx,
+            "cancelled",
+            move_joint_ptp(ctx.moved),
+            wait_for_time(20_000),
+            move_joint_ptp(ctx.start),
+        )
+        task = asyncio.create_task(routine.execute(mg))
+        await asyncio.sleep(4)  # the robot has moved and waits
+
+        # WHEN
+        task.cancel()
+
+        # THEN NOVA ends the run, since its caller is gone
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(1)
+        runs = await nova.api.command_routines_api.list_command_routine_runs(
+            cell=nova.cell().cell_id
+        )
+        run = max(
+            (r for r in runs.runs if r.command_routine == "cancelled"), key=lambda r: r.created_at
+        )
+        assert run.state == _State.FAILED
+        assert run.error is not None and "disconnected" in run.error.message
 
 
 class TestPlan:
@@ -405,8 +476,7 @@ class TestAtTrigger:
 
         # WHEN
         plan = await routine.plan(mg)
-        run = await routine.execute(mg, plan)  # what was planned is what runs
-        final = await _final(nova, run)
+        final = await routine.execute(mg, plan)  # what was planned is what runs
 
         # THEN
         placed = plan.commands[1]  # the plan lists the routine's commands in order
@@ -450,8 +520,7 @@ class TestDatasetPoses:
         # WHEN
         try:
             routine = await CommandRoutine.resolve(nova, dataset, "dataset-pose", cell=cell)
-            run = await routine.execute(mg)
-            final = await _final(nova, run)
+            final = await routine.execute(mg)
         finally:
             await nova.api.datasets_api.delete_dataset(cell=cell, dataset=dataset)
 
@@ -497,8 +566,7 @@ class TestOtherMotionGroup:
         assert await mg_used.joints() == pytest.approx(ctx.start, abs=1e-2)
 
         # WHEN
-        run = await routine.execute(mg_used)
-        final = await _final(nova, run)
+        final = await routine.execute(mg_used)
 
         # THEN
         assert final.state == _State.COMPLETED, final.error

@@ -16,7 +16,6 @@ Source: <https://github.com/wandelbotsgmbh/wandelbots-nova> (`nova/` package, `e
 |---|---|---|
 | `MotionGroup.plan` / `execute` / `plan_and_execute` have no timeout parameter | MOT-001, ASY-002 | Wrap in `asyncio.timeout` (below) |
 | `MotionGroup.stop()` is not functional (no-op, or `AttributeError` on the v2 API) | SAF-003, LIFE-001 | Cancel the execute task, or `TrajectoryCursor.pause()` |
-| `CommandRoutine.execute` returns once NOVA accepted the run; the SDK cannot await its end | MOT-001, SAF-003 | Keep the returned run and stop it with `CommandRoutine.stop` (below) |
 | I/O-only command routines (`motion_group_setup=None`) raise `UnsupportedRoutineCommand` | IO-003 | Write the IOs with `controller.write(...)` or an action list |
 | `nova.utils.io.wait_for_bus_io` and controller `wait_for_bool_io` have no timeout | IO-002, ASY-002 | Wrap in `asyncio.timeout` (below) |
 | `Nova()` / `cell.controller()` have no connect timeout or retry | LIFE-003 | Wrap in `asyncio.timeout` + bounded retry (below) |
@@ -88,22 +87,27 @@ Do **not** call `MotionGroup.stop()`. With a `TrajectoryCursor` movement control
 ### MOT-001 / SAF-003 · Command routines
 
 ```python
-from nova.command_routines import CommandRoutine
+from nova.command_routines import CommandRoutine, CommandRoutineError
+
+ROUTINE_TIMEOUT_S = 120.0
 
 routine = await CommandRoutine.resolve(nova, "my-dataset", "my-routine")
 plan = await routine.plan(mg)  # nothing moves
-run = await routine.execute(mg, plan)  # returns once NOVA accepted the run
-
-
-async def on_fault() -> None:
-    await CommandRoutine.stop(mg, run)  # stops the robot and the run's outputs
+try:
+    await routine.execute(mg, plan, timeout=ROUTINE_TIMEOUT_S)  # returns once the run completed
+except CommandRoutineError as e:
+    logger.error("routine failed: %s (command %s)", e, e.failure and e.failure.command_index)
+    raise
 ```
 
-NOVA plans and runs the whole routine; it is not an action list. Cancelling the task that awaited
-`execute` does **not** stop the run, so the fault path must call `CommandRoutine.stop(mg, run)`.
-Build routines in code with `command_routine(...)` and the command helpers in
-`nova.command_routines`. Symbols: `CommandRoutine.resolve`, `.plan`, `.execute`, `.stop`
-(`nova/command_routines/command_routines.py`). Example: `examples/command_routine.py`.
+NOVA plans and runs the whole routine; it is not an action list. `execute` waits like
+`MotionGroup.execute`: cancelling the task that awaits it stops the run, and a run that fails, is
+stopped or exceeds `timeout` (seconds, at most 3540) raises `CommandRoutineError`. `start_run`
+returns as soon as NOVA accepted the run; then the fault path must call
+`CommandRoutine.stop(mg, run)`. Build routines in code with `command_routine(...)` and the command
+helpers in `nova.command_routines`. Symbols: `CommandRoutine.resolve`, `.plan`, `.execute`,
+`.start_run`, `.stop` (`nova/command_routines/command_routines.py`). Example:
+`examples/command_routine.py`.
 
 ### MOT-002 · TCP validation
 

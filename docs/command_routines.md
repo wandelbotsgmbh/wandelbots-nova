@@ -11,11 +11,17 @@ command routines of a loaded `Dataset` are `CommandRoutine`s too):
 | --- | --- |
 | `await CommandRoutine.resolve(nova, dataset, "routine-id")` | a routine stored in a Dataset, its poses resolved to world poses by NOVA |
 | `plan = await routine.plan(mg)` | the plan NOVA made for the routine: `joint_trajectory` (e.g. to draw its path) and where each command happens on it; nothing moves |
-| `run = await routine.execute(mg)` or `routine.execute(mg, plan)` | starts the routine on NOVA and returns the `CommandRoutineRun` (state, current command) once NOVA has accepted it. NOVA runs the plan and never plans again, so what was drawn is what runs; without a `plan`, the routine is planned first. A plan of another routine, or made for another motion group, raises `CommandRoutineError`: NOVA would run it without comparing it with the robot |
+| `run = await routine.execute(mg)` or `routine.execute(mg, plan)` | runs the routine and returns the `CommandRoutineRun` once it has **completed**, like `MotionGroup.execute`. NOVA runs the plan and never plans again, so what was drawn is what runs; without a `plan`, the routine is planned first. A run that fails, is stopped or takes longer than `timeout` (seconds, default and maximum 3540 = 59 minutes) raises `CommandRoutineError`. Cancelling the call stops the run |
+| `run = await routine.start_run(mg)` or `routine.start_run(mg, plan)` | starts the routine and returns the `CommandRoutineRun` once NOVA has accepted it, while the robot still moves; for code that acts during the run |
 | `await CommandRoutine.stop(mg, run)` | stops the run (a run or its id): the robot stops and no further outputs are written |
 
-`execute` does not wait for the robot. NOVA runs the routine on its own; awaiting the end
-of a run and following its state will come with NATS.
+`execute` and `start_run` refuse a plan of another routine, or one made for another motion group,
+with `CommandRoutineError`: NOVA would run it without comparing it with the robot.
+
+`execute` waits through NOVA's synchronous start: one request that NOVA answers once the run has
+ended, no polling. NOVA ends a run whose caller disconnects, so cancelling `execute` (or the task
+awaiting it) stops the robot. Following the state of a run started with `start_run` will come with
+NATS.
 
 The routine's own context is used. `plan` and `execute` run it **on the given motion group,
 whatever motion group the routine names**: a routine that names another motion group is sent
@@ -84,8 +90,8 @@ The full flow is in [`examples/command_routine.py`](../examples/command_routine.
 
 **I/O-only routines.** A routine with `motion_group_setup: None` cannot be run yet: the client
 leaves out the `None` (see [Known limits of the client](#known-limits-of-the-client)), and NOVA
-would reject the routine. `plan` and `execute` raise `UnsupportedRoutineCommand` for it before
-anything is sent:
+would reject the routine. `plan`, `execute` and `start_run` raise `UnsupportedRoutineCommand` for
+it before anything is sent:
 
 ```text
 UnsupportedRoutineCommand: Routine 'io' is I/O-only (motion_group_setup is None), which cannot be
@@ -122,8 +128,12 @@ two things, which cannot be sent today:
 
 ## Stopping and errors
 
-- **Stop:** `await CommandRoutine.stop(mg, run)` with the run from `execute`. Without a stop the
-  routine runs to completion.
+- **Stop:** cancel `execute`, or call `await CommandRoutine.stop(mg, run)` with the run from
+  `start_run`. Without a stop the routine runs to completion.
+- **A run that does not complete:** `execute` raises `CommandRoutineError` with the run's id and
+  state in the message. For a failed run (also one stopped by the `timeout`), `failure` is NOVA's
+  cause with the command it failed at, e.g. `Command 1 (wait_for_io): The IO condition was not met
+  within 1 s`.
 - **Errors**, raised before the robot moves:
   - `UnsupportedRoutineCommand` and `CommandRoutineError` (`nova.command_routines`): see above.
     `UnsupportedRoutineCommand` is a `CommandRoutineError`; the message is NOVA's and names the
