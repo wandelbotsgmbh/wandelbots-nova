@@ -241,6 +241,43 @@ The container registry the image is pushed to is configured in the scaffold's
 `skaffold.yaml` (the `build.artifacts[].image` field); point it at your own registry
 when deploying to your instance.
 
+## Pause points and progress
+
+A host that runs your program, such as NovaFlow through the program bridge, can pause it
+and show its progress. Mark where the program may pause, and report how far it is:
+
+```python
+@nova.program
+async def place_all(ctx: nova.ProgramContext, targets: list[Pose]):
+    for i, target in enumerate(targets):
+        await ctx.checkpoint()  # waits here while the host holds the run
+        await ctx.report_progress(i, f"placing {i + 1}/{len(targets)}")
+        ...
+```
+
+- `await ctx.checkpoint()` returns at once when no host listens, e.g. when the program is
+  started from NOVA or run locally. While a host holds the run, it blocks until the host
+  releases it. A program only pauses at its checkpoints; a program without checkpoints
+  runs to the end.
+- If the host disappears during a pause, the program continues after at most 30 seconds.
+- Stopping a program that waits in `ctx.checkpoint()` ends the run as STOPPED.
+- `await ctx.report_progress(index, message)` never fails the program: without NATS it does
+  nothing, and publish errors are only logged.
+
+Both messages use NATS subjects of the program, `{app}` being the app name and `{program}`
+the program id:
+
+| Message | Subject | Payload |
+| --- | --- | --- |
+| Pause point (request) | `nova.v2.cells.{cell}.programs.{app}.{program}.checkpoint` | `{"run", "program", "app", "timestamp"}` |
+| Progress (event) | `nova.v2.cells.{cell}.programs.{app}.{program}.progress` | `{"run", "program", "app", "index", "message", "timestamp"}` |
+
+A host subscribes to the checkpoint subject before it starts the run and replies (any
+payload) once the run may continue. The program waits 30 seconds for a reply and then sends
+the request again; when nobody listens, NATS answers "no responders" and the program goes
+on. Because one program runs at most once at a time, app and program identify the run;
+`run` carries the run id as well.
+
 ## Configuration reference
 
 | Variable            | Purpose                                                            |
