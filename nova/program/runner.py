@@ -1,9 +1,7 @@
 import asyncio
-import contextlib
 import contextvars
 import io
 import signal
-import sys
 import threading
 import traceback as tb
 import uuid
@@ -27,7 +25,7 @@ from nova.config import CELL_NAME
 from nova.exceptions import ControllerCreationFailed, PlanTrajectoryFailed
 from nova.program.exceptions import NotPlannableError
 from nova.program.function import Program
-from nova.program.utils import Tee, stoppable_run
+from nova.program.utils import capture_stdout, stoppable_run
 from nova.types import MotionState
 from nova.utils import timestamp
 
@@ -36,6 +34,9 @@ from .function import ProgramPreconditions
 current_execution_context_var: contextvars.ContextVar = contextvars.ContextVar(
     "current_execution_context_var"
 )
+
+# Run id of the program run in the current context; keeps the logs of parallel runs apart
+current_run_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("current_run_id_var")
 
 # Context variable to track if running via operator/novax (for viewer optimization)
 # Set to True when app_name is provided (operator execution), False for local development
@@ -346,19 +347,21 @@ class ProgramRunner(ABC):
                 from_thread.check_cancelled()
             from_thread.run_sync(async_stop_event.set)
 
+        # Created before the thread starts, so a stop() right after start() is not lost.
+        stop_event = self._stop_event = threading.Event()
+
         async def runner():
-            self._stop_event = threading.Event()
             async_stop_event = anyio.Event()
 
             # TODO potential memory leak if the the program is running for a long time
-            with contextlib.redirect_stdout(Tee(sys.stdout)) as stdout:
+            with capture_stdout() as stdout:
                 try:
                     await stoppable_run(
                         self._run_program(
                             stop_event=async_stop_event, on_state_change=_on_state_change
                         ),
                         to_thread.run_sync(
-                            stopper, self._stop_event, async_stop_event, abandon_on_cancel=True
+                            stopper, stop_event, async_stop_event, abandon_on_cancel=True
                         ),
                     )
                 except ExceptionGroup as eg:  # noqa: F821
@@ -458,7 +461,10 @@ class ProgramRunner(ABC):
         # Create a new logger sink to capture the output of the program execution
         # TODO potential memory leak if the the program is running for a long time
         log_capture = io.StringIO()
-        sink_id = logger.add(log_capture)
+        current_run_id_var.set(self._run_id)
+        sink_id = logger.add(
+            log_capture, filter=lambda _: current_run_id_var.get(None) == self._run_id
+        )
         created_controller_ids: list[str] = []
         robot_cell: RobotCell | None = None
 

@@ -1,3 +1,4 @@
+import warnings
 from typing import Any, Callable, Coroutine, Optional
 
 from nova import api
@@ -30,20 +31,45 @@ class ProgramManager:
         self._app_name = app_name or APP_NAME
         self._programs: dict[str, api.models.Program] = {}
         self._program_functions: dict[str, Program] = {}
-        self._runner: PythonProgramRunner | None = None
+        self._runners: dict[str, PythonProgramRunner] = {}
         self._nova_config: NovaConfig | None = nova_config
         self._robot_cell_override: RobotCell | None = robot_cell_override
 
     def has_program(self, program_id: str) -> bool:
         return program_id in self._programs
 
+    def _drop_finished_runners(self) -> None:
+        for program_id, runner in list(self._runners.items()):
+            if not runner.is_running():
+                del self._runners[program_id]
+
+    def is_program_running(self, program_id: str) -> bool:
+        runner = self._runners.get(program_id)
+        return runner is not None and runner.is_running()
+
+    @property
+    def running_programs(self) -> list[str]:
+        """IDs of all programs that are running, in the order they were started."""
+        self._drop_finished_runners()
+        return list(self._runners)
+
     @property
     def is_any_program_running(self) -> bool:
-        return self._runner is not None and self._runner.is_running()
+        return bool(self.running_programs)
 
     @property
     def running_program(self) -> Optional[str]:
-        return self._runner.program_id if self.is_any_program_running and self._runner else None
+        """Deprecated: different programs can run at once. Use `running_programs`.
+
+        Returns the first running program, or None.
+        """
+        warnings.warn(
+            "ProgramManager.running_program is deprecated, use running_programs",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        running = self.running_programs
+        return running[0] if running else None
 
     def register_program(self, program: Program) -> str:
         """
@@ -117,8 +143,8 @@ class ProgramManager:
         if program is None:
             raise KeyError(f"Program {program_id} not found")
 
-        if self.is_any_program_running:
-            raise RuntimeError("A program is already running")
+        if self.is_program_running(program_id):
+            raise RuntimeError(f"Program {program_id} is already running")
 
         runner = run_program(
             program,
@@ -130,18 +156,19 @@ class ProgramManager:
             app_name=self._app_name,
         )
 
-        self._runner = runner
+        self._drop_finished_runners()
+        self._runners[program_id] = runner
         return runner.program_run
 
     async def stop_program(self, program_id: str):
-        """Stop a running program"""
-        if not self.is_any_program_running or self._runner is None:
-            raise RuntimeError("No program is running")
+        """Stop a running program. Other running programs keep running."""
+        if not self.is_program_running(program_id):
+            raise RuntimeError(f"Program {program_id} is not running")
 
-        if self.running_program != program_id:
-            raise RuntimeError(
-                f"Program {program_id} is not running. Currently running: {self.running_program}"
-            )
+        self._runners.pop(program_id).stop(sync=True)
 
-        self._runner.stop(sync=True)
-        self._runner = None
+    async def stop_all_programs(self):
+        """Stop every running program, e.g. when the app shuts down."""
+        for program_id in self.running_programs:
+            if self.is_program_running(program_id):
+                await self.stop_program(program_id)
