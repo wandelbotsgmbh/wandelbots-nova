@@ -1,0 +1,5 @@
+https://github.com/wb-int/do3 this is the company docs repo. if we make changes to the user interface, or customer facing things in the nova-developer tools we need to create a pr there and also making sure we run the necessary guidelines skills etc. research the repo and update the ndx repo guidelines on this and ndx-skills repo where needed. I prefer to have /skills folder in ndx repo that we keep in sync with the other repos. (wandelbots-nova and nova-developer-tools)
+
+---
+
+https://github.com/wb-int/do3 this is the company docs repo. if we make changes to the user interface, or customer facing things in the nova-developer tools we need to create a pr there and also making sure we run the necessary guidelines skills etc. research the repo and update the ndx repo guidelines on this and ndx-skills repo where needed. I prefer to have /skills folder in ndx repo that we keep in sync with the other repos. (wandelbots-nova and nova-developer-tools)
