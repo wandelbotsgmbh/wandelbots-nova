@@ -37,8 +37,8 @@ async def start_program(
     if not await program_manager.get_program(program):
         raise HTTPException(status_code=404, detail="Program not found")
 
-    if program_manager.running_program:
-        raise HTTPException(status_code=400, detail="A program is already running")
+    if program_manager.is_program_running(program):
+        raise HTTPException(status_code=400, detail=f"Program {program} is already running")
 
     return await program_manager.start_program(program, inputs=request.arguments, sync=False)
 
@@ -52,14 +52,8 @@ async def stop_program(
     if not await program_manager.get_program(program):
         raise HTTPException(status_code=404, detail="Program not found")
 
-    if not program_manager.running_program:
-        raise HTTPException(status_code=400, detail="No program is running")
-
-    if program_manager.running_program != program:
-        raise HTTPException(
-            status_code=400,
-            detail="Program is not running. Currently running: {program_manager.running_program}",
-        )
+    if not program_manager.is_program_running(program):
+        raise HTTPException(status_code=400, detail=f"Program {program} is not running")
 
     await program_manager.stop_program(program)
     return None

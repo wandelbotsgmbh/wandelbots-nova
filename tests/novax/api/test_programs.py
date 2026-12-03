@@ -113,7 +113,7 @@ def test_stop_program_not_running(novax_app):
     response = client.post("/programs/simple_program/stop")
 
     assert response.status_code == 400
-    assert response.json()["detail"] == "No program is running"
+    assert response.json()["detail"] == "Program simple_program is not running"
 
 
 def test_stop_program_wrong_program(novax_app):

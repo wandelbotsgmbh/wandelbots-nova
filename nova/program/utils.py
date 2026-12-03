@@ -1,6 +1,10 @@
 import io
-from collections.abc import Awaitable
-from typing import TextIO
+import sys
+import threading
+from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, TextIO
 
 import anyio
 from exceptiongroup import ExceptionGroup
@@ -14,6 +18,55 @@ class Tee(io.StringIO):
     def write(self, string: str) -> int:
         self.stream.write(string)
         return super().write(string)
+
+
+_stdout_capture: ContextVar[Tee | None] = ContextVar("_stdout_capture", default=None)
+_stdout_lock = threading.Lock()
+_stdout_users = 0
+
+
+class _ContextStdout(io.TextIOBase):
+    """Process-wide stdout that writes to the capture of the current context, if any."""
+
+    def __init__(self, fallback: TextIO) -> None:
+        self.fallback = fallback
+
+    def _target(self) -> TextIO:
+        return _stdout_capture.get() or self.fallback
+
+    def write(self, string: str) -> int:
+        return self._target().write(string)
+
+    def flush(self) -> None:
+        self._target().flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.fallback, name)
+
+
+@contextmanager
+def capture_stdout() -> Iterator[Tee]:
+    """Capture what the current context prints, while still printing it.
+
+    Unlike `contextlib.redirect_stdout`, captures of runs that overlap in different threads
+    stay separate, and `sys.stdout` is restored once the last capture ends.
+    """
+    global _stdout_users
+    with _stdout_lock:
+        # Someone else (e.g. pytest) may have replaced sys.stdout since the last capture began.
+        if not isinstance(sys.stdout, _ContextStdout):
+            sys.stdout = _ContextStdout(sys.stdout)
+        _stdout_users += 1
+        tee = Tee(sys.stdout.fallback)
+    token = _stdout_capture.set(tee)
+    try:
+        yield tee
+    finally:
+        _stdout_capture.reset(token)
+        with _stdout_lock:
+            _stdout_users -= 1
+            if _stdout_users == 0 and isinstance(sys.stdout, _ContextStdout):
+                sys.stdout = sys.stdout.fallback
 
 
 async def stoppable_run(run: Awaitable[None], stop: Awaitable[None]) -> None:
