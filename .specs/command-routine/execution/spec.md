@@ -120,7 +120,7 @@ Tags: **[Deferred]** not implemented. **[NOVA]** done by NOVA; the SDK passes th
 
 - **One seam.** Every test calls `CommandRoutine.resolve`, `plan`, `execute` or `stop` and asserts only what is observable there: what NOVA was asked, the answer and the errors. Command semantics are NOVA's.
 - **Unit:** `tests/command_routines/test_routine_execution.py` with a double of the API, each test defining its routine: plan and execute for this and for another motion group, the started run returned without waiting, NOVA's rejections (501, 422), stop by run and by id, I/O-only plan, resolve (result, not found, unresolvable pose).
-- **Integration:** `tests/nova/cell/motion_group/test_execute_routine.py` on a virtual KUKA; every test defines its routine: motion types, set_io, wait_for_time, wait_for_io, markers, speed settings, stop, plan, `at` triggers, dataset poses, another motion group, errors.
+- **Integration:** `tests/command_routines/test_execute_routine.py` on a virtual KUKA; every test defines its routine: motion types, set_io, wait_for_time, wait_for_io, markers, speed settings, stop, plan, `at` triggers, dataset poses, another motion group, errors.
 - **Regression:** the existing plan/execute, action and routine builder suites stay green.
 - **Manual:** one recorded run on a real controller is still outstanding.
 
