@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "ddbbdec99296",
+  "strategy": "manual-commit",
+  "branch": "feat/NDX-1012-parallel-programs",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/programs.md",
+    "nova/program/runner.py",
+    "nova/program/utils.py",
+    "novax/api/programs.py",
+    "novax/novax.py",
+    "novax/program_manager.py",
+    "tests/novax/api/test_programs.py",
+    "tests/novax/test_program_manager.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/dd/bbdec99296/0/metadata.json",
+      "transcript": "/dd/bbdec99296/0/full.jsonl",
+      "compact_transcript": "/dd/bbdec99296/0/transcript.jsonl",
+      "content_hash": "/dd/bbdec99296/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
