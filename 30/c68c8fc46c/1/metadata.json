@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "30c68c8fc46c",
+  "session_id": "61b25de2-6fbd-45e4-a4b2-992bc7fe60a1",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-03T15:31:39.90706Z",
+  "branch": "feat/NDX-1012-novax-serve",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/programs.md",
+    "examples/your-nova-app/Dockerfile",
+    "examples/your-nova-app/README.md"
+  ],
+  "agent": "Copilot CLI",
+  "model": "",
+  "turn_id": "faeea341d229",
+  "checkpoint_transcript_start": 177,
+  "transcript_lines_at_start": 177,
+  "compact_transcript_start": 13,
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-12-03T15:31:39.854446Z",
+    "agent_lines": 61,
+    "agent_removed": 29,
+    "human_added": 0,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 61,
+    "total_lines_changed": 90,
+    "agent_percentage": 100,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    }
+  ]
+}

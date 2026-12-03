@@ -3,7 +3,7 @@
   "checkpoint_id": "30c68c8fc46c",
   "strategy": "manual-commit",
   "branch": "feat/NDX-1012-novax-serve",
-  "checkpoints_count": 2,
+  "checkpoints_count": 3,
   "files_touched": [
     "docs/programs.md",
     "examples/your-nova-app/Dockerfile",
@@ -15,6 +15,13 @@
       "transcript": "/30/c68c8fc46c/0/full.jsonl",
       "compact_transcript": "/30/c68c8fc46c/0/transcript.jsonl",
       "content_hash": "/30/c68c8fc46c/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/30/c68c8fc46c/1/metadata.json",
+      "transcript": "/30/c68c8fc46c/1/full.jsonl",
+      "compact_transcript": "/30/c68c8fc46c/1/transcript.jsonl",
+      "content_hash": "/30/c68c8fc46c/1/content_hash.txt",
       "prompt": ""
     }
   ],
