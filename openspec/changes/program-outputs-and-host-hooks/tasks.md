@@ -31,10 +31,10 @@ PR: wandelbotsgmbh/wandelbots-nova#590
 
 ## 4. `novax serve` and slim scaffold
 
-PR: wandelbotsgmbh/wandelbots-nova#591 · generator issue: wandelbotsgmbh/nova-cli#104
+PRs: wandelbotsgmbh/wandelbots-nova#591 (`novax serve`), #596 (slim scaffold, merges after the release that ships `novax serve`) · generator issue: wandelbotsgmbh/nova-cli#104
 
 - [x] 4.1 Add `novax/cli.py` with `novax serve [--programs-dir] [--host] [--port] [--static-dir]` reading `NOVA_API`, `CELL_NAME`, `BASE_PATH`, and the `[project.scripts]` entry; verify argument → `Novax.serve` kwargs in `tests/novax/test_cli.py`
-- [x] 4.2 Slim `examples/your-nova-app` to `programs/`, `pyproject.toml`, `uv.lock`, `.nova`, a Dockerfile ending in `novax serve`; remove `__main__.py` and `register_programs.py`; update its README and `docs/programs.md`; verify the image builds and lists its program locally with `novax serve`
+- [ ] 4.2 Slim `examples/your-nova-app` to `programs/`, `pyproject.toml`, `uv.lock`, `.nova`, a Dockerfile ending in `novax serve`; remove `__main__.py` and `register_programs.py`; update its README and `docs/programs.md`; verify the image builds and lists its program locally with `novax serve`
 - [x] 4.3 Open an issue in `nova-cli` for the `python_app` generator to mirror the slim scaffold; verify the issue link is in the SDK PR
 
 ## Workflow follow-up
