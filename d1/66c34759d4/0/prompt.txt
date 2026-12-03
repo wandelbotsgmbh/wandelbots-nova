@@ -1478,3 +1478,9 @@ please run the tests and have a look whether the remakrs from functionistic are 
 
 What I’m missing is a convenient way for the user to sequentially write his code with this design.
 run = await routine.execute(...) returns a run on which I cannot await. Also the name execute suggests, that awaiting on it would block until execution is done. Maybe something like routine.start_run would be more suitable. If I’m not mistaken the API calls it start .
+
+---
+
+Several people use this Crew and share its memory. A stored fact about a person (a name, an email, a role) may be about someone else: apply it to the person typing now only when it names them. When it matters who they are and you cannot tell, ask.
+[CURRENT USER REQUEST -- respond to this]
+okay, commit and push these changes. Also adjust the PR description
