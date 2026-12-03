@@ -12,17 +12,17 @@ metadata:
   annotations:
     description: "Your Nova App - serves robot programs"
 spec:
-  # Icon shown on the NOVA home screen. `novax serve` serves static/app_icon.png at
-  # {basePath}/app_icon.png, so a base-path-relative name works.
+  # Icon shown on the NOVA home screen. Served by the app at {basePath}/app_icon.png
+  # (see app/register_programs.py), so a base-path-relative name works.
   appIcon: app_icon.png
   # Skaffold substitutes the built + pushed image tag here via the resourceSelector
   # entry in skaffold.yaml (default image detection only covers built-in kinds).
   image: your-nova-app
   cellName: cell
-  # Port `novax serve` listens on (its default, --port).
+  # Port uvicorn listens on (see register_programs.main()).
   port: 3000
-  # The operator injects BASE_PATH (=/<cell>/<app>) and creates the route; `novax serve`
-  # uses it as the app's root path, so it must NOT be set here.
+  # The operator injects BASE_PATH (=/<cell>/<app>) and creates the route; the app
+  # reads it via `root_path=BASE_PATH`, so it must NOT be set here.
   environment:
     - name: CELL_NAME
       value: "cell"
@@ -35,7 +35,7 @@ spec:
       value: "http://api-gateway.wandelbots.svc.cluster.local:8080"
     - name: NATS_BROKER
       value: "ws://nats.wandelbots.svc.cluster.local:8080"
-    # `novax serve` reloads on program changes so Skaffold file syncs hot-reload the app.
+    # Run uvicorn with --reload so Skaffold file syncs hot-reload the app in-cluster.
     # Remove (or set to "false") for a production-style deploy.
     - name: DEV_RELOAD
       value: "true"

@@ -5,10 +5,10 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Serve programs",
+            "name": "Register Program",
             "type": "node-terminal",
             "request": "launch",
-            "command": "uv run novax serve",
+            "command": "python -m app",
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/.env"
         },
@@ -23,11 +23,10 @@
             "justMyCode": true
         },
         {
-            "name": "Python Debugger: novax serve",
+            "name": "Python Debugger: Run Module",
             "type": "debugpy",
             "request": "launch",
-            "module": "novax.cli",
-            "args": ["serve"],
+            "module": "your_nova_app",
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "envFile": "${workspaceFolder}/.env",

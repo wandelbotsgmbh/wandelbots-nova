@@ -7,20 +7,20 @@ description: "Starts a server you can test your programs locally"
 
 When user wants to test the robotics programs they wrote.
 Follow these steps:
-1. Make sure no server is running in the port. `novax serve` uses port 3000 unless started with `--port`
+1. Make sure no server is running in the port. Check the __main__.py file to see which port is used
 2. If the server is running, idetify the process and kill it.
 3. Start the new server in the background.
 IMPORTANT: DO NOT START THE SERVER LIKE THIS:
 ```bash
-uv run novax serve
+uv run python -m app_name
 ```
 
 but this doesn't block the terminal.
 ```bash
-uv run novax serve  > app.log 2>&1 &
+uv run python -m app_name  > app.log 2>&1 &
 ```
 
-So use `uv run novax serve` command in a way that it doesn't blocks the terminal.
+So use `uv run python -m app_name` command in a way that it doesn't blocks the terminal.
 
 4. Check the log file to see if the server started successfully.
 If not, inform the user about the failure and provide the relevant error logs.

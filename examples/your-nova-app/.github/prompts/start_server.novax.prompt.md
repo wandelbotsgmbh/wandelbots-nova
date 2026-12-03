@@ -6,7 +6,7 @@ description: "Starts a server you can test your programs locally"
 ---
 Start local server by running the followin command:
 ```bash
-uv run novax serve
+uv run python -m app_name
 ```
 
 Wait until you see successful program start logs.
