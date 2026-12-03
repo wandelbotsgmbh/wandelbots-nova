@@ -3,7 +3,7 @@
   "checkpoint_id": "b9fa8f756fc8",
   "strategy": "manual-commit",
   "branch": "feat/NDX-1012-novax-serve",
-  "checkpoints_count": 2,
+  "checkpoints_count": 3,
   "files_touched": [
     "README.md",
     "docs/programs.md",
@@ -29,6 +29,13 @@
       "transcript": "/b9/fa8f756fc8/0/full.jsonl",
       "compact_transcript": "/b9/fa8f756fc8/0/transcript.jsonl",
       "content_hash": "/b9/fa8f756fc8/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/b9/fa8f756fc8/1/metadata.json",
+      "transcript": "/b9/fa8f756fc8/1/full.jsonl",
+      "compact_transcript": "/b9/fa8f756fc8/1/transcript.jsonl",
+      "content_hash": "/b9/fa8f756fc8/1/content_hash.txt",
       "prompt": ""
     }
   ],
