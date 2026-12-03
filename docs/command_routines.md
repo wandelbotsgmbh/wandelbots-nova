@@ -78,11 +78,25 @@ The full flow is in [`examples/command_routine.py`](../examples/command_routine.
 | `marker` (with payload) | runs |
 | `at` triggers, `pause_on_io` | run |
 | routine default settings, per-motion overrides | runs |
+| I/O-only routine (`motion_group_setup: None`): IOs, waits, markers without a motion | **not supported yet**, see below |
 
 ## Not supported yet
 
-An I/O-only routine (`motion_group_setup: None`) cannot be run yet: the client does not send the
-`None` (see below), so NOVA answers with HTTP 422, `motion_group_setup: Field required`.
+**I/O-only routines.** A routine with `motion_group_setup: None` cannot be run yet: the client
+leaves out the `None` (see [Known limits of the client](#known-limits-of-the-client)), and NOVA
+would reject the routine. `plan` and `execute` raise `UnsupportedRoutineCommand` for it before
+anything is sent:
+
+```text
+UnsupportedRoutineCommand: Routine 'io' is I/O-only (motion_group_setup is None), which cannot be
+run yet: the API client leaves out `motion_group_setup: None`, so NOVA would reject the routine.
+```
+
+Giving the routine a motion group setup does not help: NOVA needs at least one motion command in a
+routine with a setup. Write such IOs with `controller.write(...)` or an action list instead. Once
+the `None` is sent, NOVA also rejects (HTTP 422) an I/O-only routine with a `motion_group`, a
+`CONTROLLER` IO, a motion, an `at` trigger or `pause_on_io`; the SDK then sends I/O-only routines
+without a motion group.
 
 NOVA answers these before the robot moves with HTTP 501, which the SDK raises as
 `UnsupportedRoutineCommand` naming the command:
@@ -94,9 +108,8 @@ NOVA answers these before the robot moves with HTTP 501, which the SDK raises as
 
 NOVA answers these with HTTP 422, raised as `CommandRoutineError`: a local pose reference or a pose
 in a Dataset frame (resolve the routine first), a motion routine without `start_joint_position`, a
-target out of the workspace (the error names the command), a routine that spans more than one motion
-group, and I/O-only routines with a `motion_group`, a `CONTROLLER` IO, a motion, an `at` trigger or
-`pause_on_io`.
+target out of the workspace (the error names the command), and a routine that spans more than one
+motion group.
 
 ## Known limits of the client
 

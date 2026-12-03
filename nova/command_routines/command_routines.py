@@ -13,7 +13,11 @@ from typing import TYPE_CHECKING
 from pydantic import ConfigDict
 
 from nova import api
-from nova.command_routines.exceptions import CommandRoutineError, error_from_api_exception
+from nova.command_routines.exceptions import (
+    CommandRoutineError,
+    UnsupportedRoutineCommand,
+    error_from_api_exception,
+)
 from nova.config import CELL_NAME
 
 if TYPE_CHECKING:
@@ -176,19 +180,29 @@ class CommandRoutine(api.models.CommandRoutine):
             update={"motion_group": api.models.MotionGroupReference(id=motion_group.id)}
         )
 
+    def _check_supported(self) -> None:
+        """Reject what cannot reach NOVA as it is, before anything is sent."""
+        if self.motion_group_setup is None:
+            raise UnsupportedRoutineCommand(
+                f"Routine '{self.command_routine}' is I/O-only (motion_group_setup is None), which "
+                "cannot be run yet: the API client leaves out `motion_group_setup: None`, so NOVA "
+                "would reject the routine."
+            )
+
     async def plan(self, motion_group: MotionGroup) -> api.models.PlanCommandRoutineResponse:
         """Let NOVA plan the routine for ``motion_group`` without moving the robot.
 
         NOVA plans it with the routine's own context; a routine that names another motion group is
         planned for ``motion_group`` with the routine's ``motion_group_setup``. The plan holds the
-        trajectory (``joint_trajectory``, absent for an I/O-only routine) and where each command
-        happens on it. What is drawn is what runs: pass the plan to :meth:`execute` and the run
-        follows it without planning again.
+        trajectory (``joint_trajectory``) and where each command happens on it. What is drawn is
+        what runs: pass the plan to :meth:`execute` and the run follows it without planning again.
 
         Raises:
             CommandRoutineError: NOVA rejects the routine; the error names the command.
-            UnsupportedRoutineCommand: The routine uses a feature NOVA does not implement yet.
+            UnsupportedRoutineCommand: The routine uses a feature NOVA does not implement yet, or is
+                I/O-only (``motion_group_setup`` is ``None``), which cannot be sent yet.
         """
+        self._check_supported()
         try:
             return await motion_group.api_client.command_routines_api.plan_command_routine(
                 cell=motion_group.cell,
@@ -214,8 +228,10 @@ class CommandRoutine(api.models.CommandRoutine):
         Raises:
             CommandRoutineError: The plan is of another routine or for another motion group (NOVA
                 does not compare them), or NOVA rejects the plan; the error names the command.
-            UnsupportedRoutineCommand: The routine uses a feature NOVA does not implement yet.
+            UnsupportedRoutineCommand: The routine uses a feature NOVA does not implement yet, or is
+                I/O-only (``motion_group_setup`` is ``None``), which cannot be sent yet.
         """
+        self._check_supported()
         if plan is None:
             plan = await self.plan(motion_group)
         if plan.command_routine != self.command_routine:
