@@ -29,6 +29,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     RootModel,
+    TypeAdapter,
     ValidationError,
     create_model,
 )
@@ -117,7 +118,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
         # mypy does not recognise that `value` is an async function returning a coroutine,
         # so we help it with a cast here.
         program._wrapped = cast(Callable[..., Coroutine[Any, Any, Return]], value)
-        program._return_type = get_type_hints(value).get("return")
+        program._return_type = get_type_hints(value, include_extras=True).get("return")
 
         return program
 
@@ -276,7 +277,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
             ProgramOutputError: If the value does not match the return type or its JSON is
                 larger than `PROGRAM_OUTPUT_MAX_SIZE`.
         """
-        if self._return_type is type(None) and value is not None:
+        if _strip_annotated(self._return_type) is type(None) and value is not None:
             raise ProgramOutputError(
                 f"Program output validation failed: '{self.program_id}' is annotated to return "
                 f"None but returned {type(value).__name__}"
@@ -285,8 +286,9 @@ class Program(BaseModel, Generic[Parameters, Return]):
         if model is None:
             return None
         try:
-            if model is self._return_type:
-                output = model.model_validate(value).model_dump(mode="json")
+            if model is _strip_annotated(self._return_type):
+                # Dump as the declared model, so fields of a returned subclass stay out.
+                output = TypeAdapter(model).dump_python(model.model_validate(value), mode="json")
             else:
                 output = model.model_validate({"result": value}).model_dump(mode="json")
         except ValidationError as e:
@@ -303,10 +305,12 @@ class Program(BaseModel, Generic[Parameters, Return]):
 
     def _output_object_model(self) -> type[BaseModel] | None:
         return_type = self._return_type
-        if return_type is None or return_type is type(None):
+        base_type = _strip_annotated(return_type)
+        if base_type is None or base_type is type(None):
             return None
-        if isinstance(return_type, type) and issubclass(return_type, BaseModel):
-            return return_type
+        if isinstance(base_type, type) and issubclass(base_type, BaseModel):
+            return base_type
+        # The full (possibly Annotated) type keeps constraints like Field(ge=0).
         description = self.output_model.model_fields["root"].description
         return create_model("Output", result=(return_type, Field(..., description=description)))
 
@@ -409,6 +413,10 @@ class Program(BaseModel, Generic[Parameters, Return]):
         )
 
         return parser
+
+
+def _strip_annotated(annotation: Any) -> Any:
+    return get_args(annotation)[0] if get_origin(annotation) is Annotated else annotation
 
 
 def input_and_output_types(

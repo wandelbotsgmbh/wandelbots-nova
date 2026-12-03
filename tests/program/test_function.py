@@ -1,3 +1,4 @@
+from typing import Annotated
 from unittest.mock import Mock
 
 import jsonschema
@@ -397,3 +398,30 @@ def test_pose_schemas_match_wire_format():
             {"position": {"x": 1, "y": 2, "z": 3}, "orientation": [0, 0, 0]},
             Pose.model_json_schema(),
         )
+
+
+def test_output_keeps_annotated_constraints():
+    @nova.program
+    async def count(ctx) -> Annotated[int, Field(ge=0, description="Number of parts")]:
+        return 1
+
+    result = count.output_json_schema["properties"]["result"]
+    assert result["minimum"] == 0
+    assert result["description"] == "Number of parts"
+    assert count.serialize_output(2) == {"result": 2}
+    with pytest.raises(ProgramOutputError, match="output validation"):
+        count.serialize_output(-1)
+
+
+def test_output_of_returned_subclass_only_has_declared_fields():
+    class Secret(PickResult):
+        secret: str = "hidden"
+
+    @nova.program
+    async def pick(ctx) -> PickResult:
+        raise NotImplementedError
+
+    output = pick.serialize_output(Secret(picked=True, grasp_pose=Pose((1, 2, 3, 0, 0, 0))))
+    assert output is not None
+    assert "secret" not in output
+    jsonschema.validate(output, pick.output_json_schema)
