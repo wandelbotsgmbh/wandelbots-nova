@@ -4,6 +4,7 @@ from typing import Any, Callable, Coroutine, Optional
 from nova import api
 from nova.cell.robot_cell import RobotCell
 from nova.config import NovaConfig
+from nova.logging import logger
 from nova.program import Program, PythonProgramRunner, run_program
 from nova.program.runner import ProgramRun
 from novax.config import APP_NAME, CELL_NAME
@@ -168,7 +169,18 @@ class ProgramManager:
         self._runners.pop(program_id).stop(sync=True)
 
     async def stop_all_programs(self):
-        """Stop every running program, e.g. when the app shuts down."""
-        for program_id in self.running_programs:
-            if self.is_program_running(program_id):
-                await self.stop_program(program_id)
+        """Stop every running program, e.g. when the app shuts down.
+
+        Signals all runs before waiting for any, and keeps going if one fails to stop.
+        """
+        runners = [self._runners.pop(program_id) for program_id in self.running_programs]
+        for runner in runners:
+            try:
+                runner.stop()
+            except RuntimeError:
+                pass  # finished in the meantime
+        for runner in runners:
+            try:
+                runner.join()
+            except Exception as e:
+                logger.error(f"Program {runner.program_id} did not stop cleanly: {e}")

@@ -6,6 +6,7 @@ import threading
 import traceback as tb
 import uuid
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
 from datetime import datetime
@@ -101,6 +102,29 @@ class ExecutionContext:
         return self._stop_event
 
 
+# Runs of different programs can share a controller. Cleanup deletes a controller only when
+# no other run in this process still uses it.
+_controllers_in_use: Counter[str] = Counter()
+_controllers_in_use_lock = threading.Lock()
+
+
+def _acquire_controllers(controller_ids: list[str]) -> None:
+    with _controllers_in_use_lock:
+        _controllers_in_use.update(controller_ids)
+
+
+def _release_controllers(controller_ids: list[str]) -> list[str]:
+    """Release the run's controllers and return those that no other run uses anymore."""
+    unused = []
+    with _controllers_in_use_lock:
+        for controller_id in controller_ids:
+            _controllers_in_use[controller_id] -= 1
+            if _controllers_in_use[controller_id] <= 0:
+                del _controllers_in_use[controller_id]
+                unused.append(controller_id)
+    return unused
+
+
 async def _ensure_preconditions(
     nova: Nova, preconditions: ProgramPreconditions | None
 ) -> list[str]:
@@ -133,6 +157,8 @@ async def _ensure_preconditions(
         controller_name = controller_config.name if controller_config else "unnamed_controller"
         raise ControllerCreationFailed(controller_name, str(e))
 
+    _acquire_controllers(created_controllers)
+
     # Setup viewers after controllers are created and available
     try:
         from nova.viewers import _setup_active_viewers_after_preconditions
@@ -147,12 +173,13 @@ async def _ensure_preconditions(
 async def _cleanup_preconditions(
     nova: Nova, preconditions: ProgramPreconditions | None, controller_ids: list[str]
 ) -> None:
-    """Clean up controllers by their IDs."""
+    """Clean up controllers by their IDs, except those that other runs still use."""
+    unused_controller_ids = _release_controllers(controller_ids)
     if not preconditions or not preconditions.cleanup_controllers:
         return
 
     cell = nova.cell()
-    for controller_id in controller_ids:
+    for controller_id in unused_controller_ids:
         try:
             await cell.delete_robot_controller(controller_id)
             logger.debug(f"Cleaned up controller with ID '{controller_id}'")

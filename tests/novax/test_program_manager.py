@@ -322,3 +322,25 @@ def test_running_program_is_deprecated():
     manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
     with pytest.deprecated_call():
         assert manager.running_program is None
+
+
+@pytest.mark.asyncio
+async def test_stop_all_programs_continues_after_a_failing_stop(monkeypatch):
+    manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
+    manager.register_program(wait_a)
+    manager.register_program(wait_b)
+    await manager.start_program("wait_a", inputs={"seconds": 30})
+    await manager.start_program("wait_b", inputs={"seconds": 30})
+    runner_a, runner_b = manager._runners["wait_a"], manager._runners["wait_b"]
+    join_a = runner_a.join
+
+    def failing_join():
+        join_a()
+        raise RuntimeError("robot did not stop")
+
+    monkeypatch.setattr(runner_a, "join", failing_join)
+
+    await manager.stop_all_programs()
+
+    assert runner_b.state == api.models.ProgramRunState.STOPPED
+    assert manager.running_programs == []
