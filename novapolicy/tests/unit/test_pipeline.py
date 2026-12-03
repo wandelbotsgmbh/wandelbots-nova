@@ -21,8 +21,8 @@ from novapolicy.pipeline.modules.ease_in import EaseIn
 from novapolicy.pipeline.modules.endpoint_ramp import EndpointRamp
 from novapolicy.pipeline.modules.hold_padding import HoldPadding
 from novapolicy.pipeline.modules.joint_clamp import JointClamp
-from novapolicy.pipeline.modules.servo_horizon import ServoHorizon
 from novapolicy.pipeline.modules.smoothing import Smoothing
+from novapolicy.pipeline.modules.spring_servo import SpringServo
 from novapolicy.pipeline.modules.timeline import TimestepTimeline
 from novapolicy.pipeline.placement import resample_on_grid
 from novapolicy.transport.clock import ServerMs
@@ -96,14 +96,14 @@ class _WaypointProbe:
 
 
 def test_the_module_kinds_are_told_apart_by_their_method():
-    assert isinstance(ServoHorizon(), ChunkModule)
-    assert not isinstance(ServoHorizon(), WaypointModule)
+    assert isinstance(SpringServo(), ChunkModule)
+    assert not isinstance(SpringServo(), WaypointModule)
     assert isinstance(EaseIn(duration_s=1.0), WaypointModule)
     assert not isinstance(EaseIn(duration_s=1.0), ChunkModule)
 
 
 def test_split_pipeline_keeps_each_kind_in_order():
-    first, second, buffer = _ChunkProbe(), _ChunkProbe(), ServoHorizon()
+    first, second, buffer = _ChunkProbe(), _ChunkProbe(), SpringServo()
     ease, probe, late = EaseIn(duration_s=1.0), _WaypointProbe(), DropLate()
     chunk_modules, filters, waypoint_modules, _timestamps = split_pipeline([
         first,
@@ -120,7 +120,7 @@ def test_split_pipeline_keeps_each_kind_in_order():
 
 
 def test_timestamps_is_optional_and_an_empty_pipeline_has_no_modules():
-    buffer, ease = ServoHorizon(), EaseIn(duration_s=1.0)
+    buffer, ease = SpringServo(), EaseIn(duration_s=1.0)
     assert split_pipeline([buffer, ease]) == ([buffer], [], [ease], Timestamps())
     assert split_pipeline([Timestamps()]) == ([], [], [], Timestamps())
     assert split_pipeline([]) == ([], [], [], Timestamps())
@@ -128,7 +128,7 @@ def test_timestamps_is_optional_and_an_empty_pipeline_has_no_modules():
 
 def test_the_split_carries_the_listed_timestamps():
     grid = Timestamps(grid_ms=32.0)
-    assert split_pipeline([ServoHorizon(), grid, DropLate()]).timestamps is grid
+    assert split_pipeline([SpringServo(), grid, DropLate()]).timestamps is grid
 
 
 @pytest.mark.parametrize("kwargs", [{"grid_ms": 0.0}, {"grid_ms": -8.0}, {"grid_ms": math.inf}])
@@ -173,18 +173,18 @@ def test_a_filter_after_a_waypoint_module_or_a_chunk_module_after_a_filter_is_re
     with pytest.raises(ValueError, match="before the waypoint modules"):
         split_pipeline([EaseIn(duration_s=1.0), DropLate()])
     with pytest.raises(ValueError, match="before Timestamps"):
-        split_pipeline([DropLate(), ServoHorizon()])
+        split_pipeline([DropLate(), SpringServo()])
 
 
 def test_a_chunk_module_after_the_timestamps_is_refused():
     with pytest.raises(ValueError, match="before Timestamps"):
-        split_pipeline([Timestamps(), ServoHorizon()])
+        split_pipeline([Timestamps(), SpringServo()])
 
 
 @pytest.mark.parametrize(
     ("pipeline", "error", "match"),
     [
-        ([EaseIn(duration_s=1.0), ServoHorizon()], ValueError, "before Timestamps"),
+        ([EaseIn(duration_s=1.0), SpringServo()], ValueError, "before Timestamps"),
         ([Timestamps(), Timestamps()], ValueError, "appears twice"),
         ([object()], TypeError, "not a pipeline module"),
         ([lambda waypoints, context: waypoints], TypeError, "not a pipeline module"),  # old form
@@ -209,7 +209,7 @@ class _OwnModule:
         ([Bridge(), TimestepTimeline()], "TimestepTimeline must come before Bridge"),
         ([TimestepTimeline(), Smoothing()], "Smoothing must come before TimestepTimeline"),
         ([HoldPadding(), EndpointRamp()], "EndpointRamp must come before HoldPadding"),
-        ([Bridge(), ServoHorizon()], "ServoHorizon must come before Bridge"),
+        ([Bridge(), SpringServo()], "SpringServo must come before Bridge"),
     ],
     ids=[
         "timeline-after-bridge",
@@ -258,6 +258,29 @@ def test_every_default_pipeline_keeps_the_stages_order():
         default_pipeline(),
         default_pipeline(execution=SequentialExecution()),
         default_pipeline(execution=ContinuousExecution(rate_hz=10), policy=queue),
-        [ServoHorizon(), *default_pipeline()],
+        [SpringServo(), *default_pipeline()],
     ):
         split_pipeline(pipeline)
+
+
+@pytest.mark.parametrize(
+    ("grid", "cycle", "effective"),
+    [
+        (32.0, None, 32.0),
+        (32.0, 8.0, 32.0),
+        (32.0, 16.0, 32.0),
+        (32.0, 24.0, 24.0),
+        (32.0, 44.0, 44.0),
+        (10.0, 8.0, 8.0),
+    ],
+)
+def test_the_grid_is_a_multiple_of_the_controllers_cycle(
+    grid: float, cycle: float | None, effective: float
+) -> None:
+    from novapolicy.pipeline.base import Timestamps
+
+    stamps = Timestamps(grid_ms=grid)
+    stamps.cycle_ms = cycle
+    assert stamps.effective_grid_ms == effective
+    out = stamps.on_grid([(1_000, [0.0]), (1_400, [1.0])], 900.0, [0.0])
+    assert out and all(t % effective == 0 for t, _ in out)

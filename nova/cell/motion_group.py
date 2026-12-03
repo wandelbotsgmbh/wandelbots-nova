@@ -32,7 +32,7 @@ from nova.utils.collision_setup import (
     validate_collision_setups,
 )
 from nova.utils.joint_position import shift_joint_position_close_to_reference
-from nova.utils.joint_trajectory import combine_trajectories
+from nova.utils.joint_trajectory import as_one_motion, combine_trajectories
 from nova.utils.motion_group_setup import (
     clamp_limit_set_to_max,
     get_joint_position_limits_from_motion_group_setup,
@@ -1051,7 +1051,7 @@ class MotionGroup(AbstractRobot):
                     raise PlanTrajectoryFailed(error=response.response, motion_group_id=self.id)
 
                 if isinstance(response.response, api.models.JointTrajectory):
-                    return response.response
+                    return as_one_motion(response.response)
             except Exception as e:
                 logger.warning(
                     f"Failed to plan collision free trajectory for joint solution {best_joint_solution}: {e}"

@@ -43,7 +43,7 @@ flowchart LR
 
 | Kind | Sees | May change | Built-ins |
 | --- | --- | --- | --- |
-| chunk module | every chunk, when queued | steps and timing | `Smoothing`, `TimestepTimeline`, `Bridge`, `EndpointRamp`, `JointClamp`, `ServoHorizon`, `HoldPadding` |
+| chunk module | every chunk, when queued | steps and timing | `Smoothing`, `TimestepTimeline`, `Bridge`, `EndpointRamp`, `JointClamp`, `SpringServo`, `HoldPadding` |
 | `Timestamps()` | the chunk | each step's time (contracts T1, T2, T4) | placement; `grid_ms` puts one-step joint targets on NOVA's cycle grid |
 | filter | the timed waypoints | which go out, never their time | `DropLate` |
 | waypoint module | the timed waypoints, at every send | values only | `EaseIn` |
@@ -68,7 +68,7 @@ flowchart TB
     end
     subgraph jog["jog_joints / jog_tcp, with the opt-in modules"]
         direction LR
-        j0["ServoHorizon (opt-in)"] --> j1[HoldPadding] --> j2[Timestamps] --> j3[DropLate] --> j4["EaseIn (opt-in)"]
+        j0["SpringServo (opt-in)"] --> j1[HoldPadding] --> j2[Timestamps] --> j3[DropLate] --> j4["EaseIn (opt-in)"]
     end
 ```
 
@@ -82,7 +82,7 @@ flowchart TB
 | `Smoothing` | blending overlapping plans leaves kinks | leaving it out |
 | `TimestepTimeline` | a queue's replacements must continue its timeline | (required for a queue) |
 | `EaseIn` | a time-based target with velocity at t=0 lunges from rest | not adding it |
-| `ServoHorizon` | a lone live target makes the follower overshoot a sudden stop; a spring-damper sends a reachable, braking horizon instead ([ADR 0022](adr/0022-servo-horizon-for-live-targets.md)) | not adding it |
+| `SpringServo` | a lone live target makes the follower overshoot a sudden stop; a spring-damper sends a reachable, braking horizon instead ([ADR 0022](adr/0022-servo-horizon-for-live-targets.md)) | not adding it |
 | `Timestamps(grid_ms=32)` | NOVA's follower pulses around a one-step policy's pace when a waypoint falls just after its 8 ms cycle ([ADR 0021](adr/0021-one-step-targets-on-the-cycle-grid.md)) | `Timestamps()` (the default) |
 
 Why each one works the way it does: `HoldPadding` gives a short chunk a horizon the controller can brake within; it skips one-step
@@ -101,7 +101,7 @@ it is queued and sent a little later, so its first waypoints can already be due;
 late, the robot keeps following the previous chunk. Leave it out only to see late waypoints on
 the wire. `TimestepTimeline` places a queue's later chunk at `origin + Δtimestep·dt`, the origin
 being when the first chunk's first step was due, so a replacement continues the plan instead of
-restarting at "now". `ServoHorizon` runs a spring-damper on the client at 2 ms steps and sends
+restarting at "now". `SpringServo` runs a spring-damper on the client at 2 ms steps and sends
 its path braking onto the newest target, `horizon_ms` (400) long, `step_ms` (32) apart, the first
 waypoint on NOVA's 8 ms cycle. `EaseIn` blends by each waypoint's own timestamp, so a waypoint
 sent again gets the same value. `Timestamps(grid_ms)` resamples the lead window of one-step joint
@@ -110,11 +110,11 @@ target; multi-step chunks and TCP targets keep their times.
 
 ### Order and combinations
 
-Chunk modules run in the order of their stage (`CHUNK_STAGES`): `ServoHorizon` (`input`) →
+Chunk modules run in the order of their stage (`CHUNK_STAGES`): `SpringServo` (`input`) →
 `Smoothing` → `TimestepTimeline` → `Bridge` → `EndpointRamp` → `HoldPadding`. `JointClamp` and
 modules of your own have no stage and may stand anywhere among them; the others only interpolate
 between or repeat steps already inside the limits, so the clamp's place does not change the
-result. `ServoHorizon` is the exception: a
+result. `SpringServo` is the exception: a
 spring arriving with speed can pass its target, so a clamp belongs after it. Refused when the
 session is built (`ValueError`):
 
@@ -221,7 +221,7 @@ mapping, decoding, placement and streaming come from the package.
 | placement (lead, hold padding), trimming, resampling onto the cycle grid | `novapolicy/pipeline/placement.py` (`placement`, `trim_chunk`, `resample_on_grid`) |
 | send pipeline: module kinds, their order (`CHUNK_STAGES`), the split (`split_pipeline`), `Timestamps(grid_ms)` | `novapolicy/pipeline/base.py` |
 | the default pipeline | `novapolicy/pipeline/defaults.py` (`default_pipeline`, `timestep_queue_modules`) |
-| the built-in modules, one per file | `novapolicy/pipeline/modules/` (`servo_horizon.py`, `smoothing.py`, `timeline.py`, `bridge.py`, `endpoint_ramp.py`, `joint_clamp.py`, `hold_padding.py`, `drop_late.py`, `ease_in.py`) |
+| the built-in modules, one per file | `novapolicy/pipeline/modules/` (`spring_servo.py`, `smoothing.py`, `timeline.py`, `bridge.py`, `endpoint_ramp.py`, `joint_clamp.py`, `hold_padding.py`, `drop_late.py`, `ease_in.py`) |
 | building one session per motion group, start move, e-stop monitor, fault and stop-condition checks, drain (executor and jogger) | `novapolicy/transport/lifecycle.py` |
 | NOVA transport: stamping and sending (`_schedule`), the playback clock (`_PlaybackClock`), what was sent (`scheduled`), the session-clock estimate (`JoggingTimeClock`) | `novapolicy/transport/session.py`, `clock.py`, `action_chunks.py` |
 | jogging state, standstill, stop conditions (`first_fired`) | `novapolicy/transport/state.py` |

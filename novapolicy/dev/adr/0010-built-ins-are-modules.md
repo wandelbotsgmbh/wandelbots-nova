@@ -1,7 +1,7 @@
 # 0010 The built-ins are pipeline modules, and the list is everything
 
 Status: accepted, 2026-11-22. Supersedes the "opt-in, none by default" part of 0009.
-2026-11-24: `LiveBuffer` was removed (ADR 0013); `ServoHorizon` alone holds the `input` stage, and
+2026-11-24: `LiveBuffer` was removed (ADR 0013); `SpringServo` alone holds the `input` stage, and
 the executor no longer refuses a buffer under sequential execution.
 
 **Context.** After 0009 the send pipeline held only the opt-in `LiveBuffer` and `EaseIn`. Six
@@ -18,7 +18,7 @@ whole chain in one place, or leave one step out without a dedicated switch.
 
   Chunk modules run in a fixed stage order, refused at construction when listed otherwise
   (`CHUNK_STAGES`; `TimestepTimeline` joined between `Smoothing` and `Bridge` with ADR 0011,
-  `ServoHorizon` shares `LiveBuffer`'s `input` stage since ADR 0022;
+  `SpringServo` shares `LiveBuffer`'s `input` stage since ADR 0022;
   [order and combinations](../architecture.md#order-and-combinations)).
 
 - A third module kind, the **filter** (`keep`), runs after `Timestamps()` and before the waypoint

@@ -91,6 +91,18 @@ def placement(chunk: ActionChunk, *, execution: ExecutionMode) -> Placement:
     return Placement(None)
 
 
+DEFAULT_CYCLE_MS = 8.0
+"""The controller cycle when the description reports none (a UR's)."""
+
+
+def on_cycle(interval_ms: float, cycle_ms: float | None) -> float:
+    """``interval_ms`` rounded to the nearest multiple, at least one, of the controller's cycle
+    (``DEFAULT_CYCLE_MS`` when unknown): waypoints due on the cycle keep a whole cycle of time left
+    for NOVA's follower (ADR 0021)."""
+    cycle = cycle_ms or DEFAULT_CYCLE_MS
+    return cycle * max(1, round(interval_ms / cycle))
+
+
 def resample_on_grid(
     path: list[tuple[float, list[float]]], start_ms: float, grid_ms: float
 ) -> list[tuple[int, list[float]]]:
