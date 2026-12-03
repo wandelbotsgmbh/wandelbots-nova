@@ -8,12 +8,11 @@ from typing import Any, AsyncIterator, Optional
 
 from fastapi import APIRouter, FastAPI
 
-from nova import api
 from nova.core.nova import Nova
 from nova.logging import logger
 from nova.program.function import Program
 from nova.program.registry import get_registered_programs
-from nova.program.store import ProgramStore
+from nova.program.store import ProgramDescriptor, ProgramStore
 from novax.config import APP_NAME, CELL_NAME
 from novax.program_manager import ProgramManager
 
@@ -177,15 +176,7 @@ class Novax:
             store_programs = {}
             for program_id, program_details in programs.items():
                 try:
-                    # TODO: schema is not present in ProgramDetails
-                    store_program = api.models.Program(
-                        program=program_details.program,
-                        name=program_details.name,
-                        description=program_details.description,
-                        app=APP_NAME,
-                        preconditions=program_details.preconditions,
-                        input_schema=program_details.input_schema,
-                    )
+                    store_program = program_details.model_copy(update={"app": APP_NAME})
 
                     store_programs[program_id] = store_program
                 except Exception as e:
@@ -227,11 +218,11 @@ class Novax:
         except Exception as e:
             logger.error(f"Novax shutdown error: {e}")
 
-    async def get_programs(self) -> dict[str, api.models.Program]:
+    async def get_programs(self) -> dict[str, ProgramDescriptor]:
         """Get all registered programs"""
         return await self._program_manager.get_programs()
 
-    async def get_program(self, program_id: str) -> Optional[api.models.Program]:
+    async def get_program(self, program_id: str) -> Optional[ProgramDescriptor]:
         """Get a specific program by ID"""
         return await self._program_manager.get_program(program_id)
 

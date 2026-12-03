@@ -1,20 +1,21 @@
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
 
 from nova import api
+from nova.program.store import ProgramDescriptor
 from novax.api.dependencies import get_program_manager
 from novax.program_manager import ProgramManager, ProgramRun
 
 router = APIRouter(prefix="/programs", tags=["programs"])
 
 
-@router.get("", operation_id="getPrograms", response_model=list[api.models.Program])
+@router.get("", operation_id="getPrograms", response_model=list[ProgramDescriptor])
 async def get_programs(program_manager: ProgramManager = Depends(get_program_manager)):
     """List all programs"""
     programs = await program_manager.get_programs()
     return [program_definition for _, program_definition in programs.items()]
 
 
-@router.get("/{program}", operation_id="getProgram", response_model=api.models.Program)
+@router.get("/{program}", operation_id="getProgram", response_model=ProgramDescriptor)
 async def get_program(
     program: str = Path(..., description="The ID of the program"),
     program_manager: ProgramManager = Depends(get_program_manager),

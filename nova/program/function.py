@@ -46,6 +46,13 @@ logger = logging.getLogger(__name__)
 Parameters = ParamSpec("Parameters")
 Return = TypeVar("Return")
 
+# Largest serialized program output; it is published on NATS with the run event.
+PROGRAM_OUTPUT_MAX_SIZE = 128 * 1024
+
+
+class ProgramOutputError(ValueError):
+    """A program's return value does not match its return type or exceeds the size limit."""
+
 
 class ProgramPreconditions(BaseModel):
     controllers: list[api.models.RobotController] | None = None
@@ -65,6 +72,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
         default_factory=lambda *args, **kwargs: None
     )
     _viewer: Any | None = PrivateAttr(default=None)
+    _return_type: Any = PrivateAttr(default=None)
     program_id: str
     name: str | None
     description: str | None
@@ -109,6 +117,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
         # mypy does not recognise that `value` is an async function returning a coroutine,
         # so we help it with a cast here.
         program._wrapped = cast(Callable[..., Coroutine[Any, Any, Return]], value)
+        program._return_type = get_type_hints(value).get("return")
 
         return program
 
@@ -249,6 +258,57 @@ class Program(BaseModel, Generic[Parameters, Return]):
     @property
     def output_schema(self) -> dict[str, Any]:
         return self.output_model.model_json_schema()
+
+    @property
+    def output_json_schema(self) -> dict[str, Any] | None:
+        """JSON object schema of the program's output, or None if it returns nothing.
+
+        A Pydantic model return type is published as is, any other type is wrapped
+        as `{"result": T}`.
+        """
+        model = self._output_object_model()
+        return model.model_json_schema() if model else None
+
+    def serialize_output(self, value: Any) -> dict[str, Any] | None:
+        """Validate a return value against the return type and dump it as a JSON object.
+
+        Raises:
+            ProgramOutputError: If the value does not match the return type or its JSON is
+                larger than `PROGRAM_OUTPUT_MAX_SIZE`.
+        """
+        if self._return_type is type(None) and value is not None:
+            raise ProgramOutputError(
+                f"Program output validation failed: '{self.program_id}' is annotated to return "
+                f"None but returned {type(value).__name__}"
+            )
+        model = self._output_object_model()
+        if model is None:
+            return None
+        try:
+            if model is self._return_type:
+                output = model.model_validate(value).model_dump(mode="json")
+            else:
+                output = model.model_validate({"result": value}).model_dump(mode="json")
+        except ValidationError as e:
+            raise ProgramOutputError(f"Program output validation failed: {e}") from e
+
+        size = len(json.dumps(output).encode())
+        if size > PROGRAM_OUTPUT_MAX_SIZE:
+            raise ProgramOutputError(
+                f"Program output is {size} bytes, larger than the limit of "
+                f"{PROGRAM_OUTPUT_MAX_SIZE // 1024} KiB. Store large data elsewhere, e.g. in an "
+                "object store, and return a reference to it."
+            )
+        return output
+
+    def _output_object_model(self) -> type[BaseModel] | None:
+        return_type = self._return_type
+        if return_type is None or return_type is type(None):
+            return None
+        if isinstance(return_type, type) and issubclass(return_type, BaseModel):
+            return return_type
+        description = self.output_model.model_fields["root"].description
+        return create_model("Output", result=(return_type, Field(..., description=description)))
 
     @property
     def json_schema(self, title: str | None = None) -> JsonSchemaValue:

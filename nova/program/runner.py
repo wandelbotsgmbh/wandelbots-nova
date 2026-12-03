@@ -47,6 +47,10 @@ is_operator_execution_var: contextvars.ContextVar[bool] = contextvars.ContextVar
 # needs to change somehow
 class ProgramRun(api.models.ProgramRun):
     output_data: dict[str, Any] = {}
+    output: dict[str, Any] | None = Field(
+        default=None,
+        description="Return value of a completed Python program, serialized per its output schema",
+    )
 
 
 # Define maximum length for error messages in ProgramStatus
@@ -74,6 +78,10 @@ class ProgramStatus(BaseModel):
         default=None, description="The RFC3339 timestamp of the end time of the program run"
     )
     timestamp: datetime = Field(description="The RFC3339 timestamp when the message was created")
+    output: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Return value of the program, only set when the state is COMPLETED",
+    )
 
 
 # TODO: should provide a number of tools to the program to control the execution of the program
@@ -258,6 +266,9 @@ class ProgramRunner(ABC):
             start_time=self._program_run.start_time,
             end_time=self._program_run.end_time,
             timestamp=timestamp.now_utc(),
+            output=self._program_run.output
+            if self._program_run.state is api.models.ProgramRunState.COMPLETED
+            else None,
         )
 
     @property
@@ -515,7 +526,7 @@ class ProgramRunner(ABC):
                         on_state_change=on_state_change,
                         nova=self._nova,
                     )
-                    await self._run(execution_context)
+                    output = self._serialize_output(await self._run(execution_context))
                 except anyio.get_cancelled_exc_class() as exc:  # noqa: F841
                     # Program was stopped
                     logger.info(f"Program {self.program_id} run {self.run_id} cancelled")
@@ -559,6 +570,7 @@ class ProgramRunner(ABC):
                         )
                     elif self._program_run.state is api.models.ProgramRunState.RUNNING:
                         # Program was completed
+                        self._program_run.output = output
                         await self._set_program_state(
                             state=api.models.ProgramRunState.COMPLETED,
                             on_state_change=on_state_change,
@@ -599,6 +611,10 @@ class ProgramRunner(ABC):
 
                     get_viewer_manager().cleanup_viewer(self._viewer)
 
+    def _serialize_output(self, result: Any) -> dict[str, Any] | None:
+        """Turn the value returned by `_run` into the run output. Runners without outputs keep None."""
+        return None
+
     @abstractmethod
     async def _run(self, execution_context: ExecutionContext):
         """
@@ -630,6 +646,9 @@ class PythonProgramRunner(ProgramRunner):
 
     async def _run(self, execution_context: ExecutionContext) -> Any:
         return await self.program(nova=execution_context.nova, **(self._inputs or {}))
+
+    def _serialize_output(self, result: Any) -> dict[str, Any] | None:
+        return self.program.serialize_output(result)
 
 
 def _log_future_result(future: Future):
