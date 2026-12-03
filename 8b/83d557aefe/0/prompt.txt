@@ -1,0 +1,93 @@
+NDX-1012 (https://wandelbots.atlassian.net/browse/NDX-1012): the SDK part of "programs become typed NovaFlow nodes".
+Context:
+- Decision: DEC-0002 in wb-int/ndx#3. A bridge app per cell, no NovaFlow dependency in the SDK.
+- The detailed spec is the OpenSpec change `openspec/changes/program-outputs-and-host-hooks/`
+  on branch `docs/programs-as-novaflow-actions-spec` (PR wandelbotsgmbh/wandelbots-nova#566):
+  proposal, 4 specs with scenarios, design D1–D4, tasks groups 1–4.
+- Consumer: the program bridge in wb-int/nova-developer-tools#211 (apps/program-bridge).
+  Today it maps program inputs to typed NovaFlow nodes. It has no node outputs yet, because the SDK publishes none.
+
+Setup: create a worktree from origin/main. Do NOT use my main checkout, it has uncommitted work on
+feat/command-routine-cursor. Read AGENTS.md and docs/programs.md first. Use one branch and PR per
+group below, each with the `pr` skill, scope NDX-1012. Keep tasks.md checked off in the OpenSpec change.
+
+1. Program output (tasks group 1, first PR):
+   - derive `output_json_schema` from the return type
+     (pydantic model → its schema, scalar → {"result": T}, None → no output);
+   - publish it as `output_schema` in the program store entry;
+   - validate the return value, and send it as `output` on the terminal run event
+     (nova.v2.cells.{cell}.programs) and in ProgramRun/status;
+   - enforce the 128 KiB limit; document it in docs/programs.md.
+   Bug found while building the bridge: the input JSON schema of `nova.types.Pose`
+   shows position/orientation as Vector3d objects {x,y,z}, but `Pose.model_validate`
+   accepts only arrays ([x,y,z]), and `model_dump` returns arrays. Make the published
+   schemas (input and output) match the wire format: arrays, like api.models.Pose.
+   Cover it with a test that validates a schema-conforming example against the model.
+2. Different programs of one app run in parallel (tasks group 2): runners per program id;
+   a second start of the same program is still refused.
+3. ctx.checkpoint() / ctx.report_progress() over NATS (tasks group 3):
+   - subjects nova.v2.cells.{cell}.programs.{app}.{program}.checkpoint and .progress;
+   - 30 s request timeout, resent on timeout, returns at once when nobody responds;
+   - publish errors are logged, never raised;
+   - stopping a program blocked in checkpoint() ends the run STOPPED.
+4. `novax serve` and a slim examples/your-nova-app scaffold (tasks group 4), plus a nova-cli issue
+   for the python_app generator. Note: an app needs FastAPI(root_path=BASE_PATH), because NOVA calls
+   it under /cell/<app>/...
+
+Verify each PR with the repo's lint/type/tests, then end to end on the NOVA 26.10 cell 172.31.10.57:
+- KUBECONFIG=~/.kube/kubeconfig-10-57; check the context first.
+- The cell already has NovaFlow 2026.11.66, a virtual UR10e `ur10e`, the program bridge and the demo
+  app from nova-developer-tools#211 (apps/program-bridge/examples/pick-cell).
+- Build that demo app against your branch, give a program a return type, and check that its terminal
+  run event carries `output`. Flows: apps/program-bridge/examples/e2e.py.
+Out of scope here, note it in the PR: service-manager must still pass `output_schema` through NOVA's Program API (DEC-0002). 
+
+create a pr for it
+
+---
+
+NDX-1012 (https://wandelbots.atlassian.net/browse/NDX-1012): the SDK part of "programs become typed NovaFlow nodes".
+Context:
+- Decision: DEC-0002 in wb-int/ndx#3. A bridge app per cell, no NovaFlow dependency in the SDK.
+- The detailed spec is the OpenSpec change `openspec/changes/program-outputs-and-host-hooks/`
+  on branch `docs/programs-as-novaflow-actions-spec` (PR wandelbotsgmbh/wandelbots-nova#566):
+  proposal, 4 specs with scenarios, design D1–D4, tasks groups 1–4.
+- Consumer: the program bridge in wb-int/nova-developer-tools#211 (apps/program-bridge).
+  Today it maps program inputs to typed NovaFlow nodes. It has no node outputs yet, because the SDK publishes none.
+
+Setup: create a worktree from origin/main. Do NOT use my main checkout, it has uncommitted work on
+feat/command-routine-cursor. Read AGENTS.md and docs/programs.md first. Use one branch and PR per
+group below, each with the `pr` skill, scope NDX-1012. Keep tasks.md checked off in the OpenSpec change.
+
+1. Program output (tasks group 1, first PR):
+   - derive `output_json_schema` from the return type
+     (pydantic model → its schema, scalar → {"result": T}, None → no output);
+   - publish it as `output_schema` in the program store entry;
+   - validate the return value, and send it as `output` on the terminal run event
+     (nova.v2.cells.{cell}.programs) and in ProgramRun/status;
+   - enforce the 128 KiB limit; document it in docs/programs.md.
+   Bug found while building the bridge: the input JSON schema of `nova.types.Pose`
+   shows position/orientation as Vector3d objects {x,y,z}, but `Pose.model_validate`
+   accepts only arrays ([x,y,z]), and `model_dump` returns arrays. Make the published
+   schemas (input and output) match the wire format: arrays, like api.models.Pose.
+   Cover it with a test that validates a schema-conforming example against the model.
+2. Different programs of one app run in parallel (tasks group 2): runners per program id;
+   a second start of the same program is still refused.
+3. ctx.checkpoint() / ctx.report_progress() over NATS (tasks group 3):
+   - subjects nova.v2.cells.{cell}.programs.{app}.{program}.checkpoint and .progress;
+   - 30 s request timeout, resent on timeout, returns at once when nobody responds;
+   - publish errors are logged, never raised;
+   - stopping a program blocked in checkpoint() ends the run STOPPED.
+4. `novax serve` and a slim examples/your-nova-app scaffold (tasks group 4), plus a nova-cli issue
+   for the python_app generator. Note: an app needs FastAPI(root_path=BASE_PATH), because NOVA calls
+   it under /cell/<app>/...
+
+Verify each PR with the repo's lint/type/tests, then end to end on the NOVA 26.10 cell 172.31.10.57:
+- KUBECONFIG=~/.kube/kubeconfig-10-57; check the context first.
+- The cell already has NovaFlow 2026.11.66, a virtual UR10e `ur10e`, the program bridge and the demo
+  app from nova-developer-tools#211 (apps/program-bridge/examples/pick-cell).
+- Build that demo app against your branch, give a program a return type, and check that its terminal
+  run event carries `output`. Flows: apps/program-bridge/examples/e2e.py.
+Out of scope here, note it in the PR: service-manager must still pass `output_schema` through NOVA's Program API (DEC-0002). 
+
+create a pr for it
