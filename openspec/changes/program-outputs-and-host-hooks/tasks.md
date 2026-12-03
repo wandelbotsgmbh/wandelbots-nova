@@ -22,10 +22,12 @@ PR: wandelbotsgmbh/wandelbots-nova#589
 
 ## 3. Pause points and progress
 
-- [ ] 3.1 Add `ctx.checkpoint()` (NATS request on `...programs.{app}.{program}.checkpoint`, 30 s timeout, resend on timeout, return on no responders) and verify in `tests/program/test_context.py` against a NATS testcontainer: no responder returns < 1 s, held reply blocks, responder gone resumes
-- [ ] 3.2 Add `ctx.report_progress(index, message)` (publish on `...progress`, never raises); verify in `tests/program/test_context.py` that a subscriber receives index and message and that a closed connection does not raise
-- [ ] 3.3 Verify stopping a program blocked in `ctx.checkpoint()` ends the run STOPPED, with a test in `tests/program/test_runner.py`
-- [ ] 3.4 Document "Pause points and progress", including both subjects, payloads and the 30 s bound, in `docs/programs.md`; verify the subjects and payloads match NOVA's AsyncAPI channels (DEC-0002, requirement 6)
+PR: wandelbotsgmbh/wandelbots-nova#590
+
+- [x] 3.1 Add `ctx.checkpoint()` (NATS request on `...programs.{app}.{program}.checkpoint`, 30 s timeout, resend on timeout, return on no responders) and verify in `tests/program/test_context.py` against a NATS testcontainer: no responder returns < 1 s, held reply blocks, responder gone resumes
+- [x] 3.2 Add `ctx.report_progress(index, message)` (publish on `...progress`, never raises); verify in `tests/program/test_context.py` that a subscriber receives index and message and that a closed connection does not raise
+- [x] 3.3 Verify stopping a program blocked in `ctx.checkpoint()` ends the run STOPPED, with a test in `tests/program/test_runner.py`
+- [x] 3.4 Document "Pause points and progress", including both subjects, payloads and the 30 s bound, in `docs/programs.md`; verify the subjects and payloads match NOVA's AsyncAPI channels (DEC-0002, requirement 6) — documented in `docs/programs.md`; the AsyncAPI channels are added by service-manager from that contract
 
 ## 4. `novax serve` and slim scaffold
 
