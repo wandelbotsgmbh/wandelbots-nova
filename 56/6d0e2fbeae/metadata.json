@@ -3,7 +3,7 @@
   "checkpoint_id": "566d0e2fbeae",
   "strategy": "manual-commit",
   "branch": "feat/NDX-1012-slim-scaffold",
-  "checkpoints_count": 2,
+  "checkpoints_count": 3,
   "files_touched": [
     "README.md",
     "docs/programs.md",
@@ -29,6 +29,13 @@
       "transcript": "/56/6d0e2fbeae/0/full.jsonl",
       "compact_transcript": "/56/6d0e2fbeae/0/transcript.jsonl",
       "content_hash": "/56/6d0e2fbeae/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/56/6d0e2fbeae/1/metadata.json",
+      "transcript": "/56/6d0e2fbeae/1/full.jsonl",
+      "compact_transcript": "/56/6d0e2fbeae/1/transcript.jsonl",
+      "content_hash": "/56/6d0e2fbeae/1/content_hash.txt",
       "prompt": ""
     }
   ],
