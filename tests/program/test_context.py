@@ -132,3 +132,7 @@ async def test_report_progress_and_checkpoint_never_raise_on_closed_connection(n
 
     await ctx.report_progress(1, "closed")
     await ctx.checkpoint()
+
+
+async def test_report_progress_with_invalid_arguments_does_not_raise(program_nc):
+    await _ctx(program_nc).report_progress(1.5, 123)

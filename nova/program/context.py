@@ -150,15 +150,15 @@ class ProgramContext:
         subject = self._host_subject("progress")
         if subject is None or self._app_name is None or self._program_id is None:
             return
-        payload = ProgramProgress(
-            run=self._run_id,
-            program=self._program_id,
-            app=self._app_name,
-            index=index,
-            message=message,
-            timestamp=timestamp.now_utc(),
-        )
         try:
+            payload = ProgramProgress(
+                run=self._run_id,
+                program=self._program_id,
+                app=self._app_name,
+                index=index,
+                message=message,
+                timestamp=timestamp.now_utc(),
+            )
             await self._nova.nats.publish(subject, payload.model_dump_json().encode())
         except Exception as e:
             logger.warning(f"Progress of program {self._program_id} not published: {e}")
