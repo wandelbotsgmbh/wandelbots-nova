@@ -16,7 +16,7 @@ from nova import datasets as ds
 from nova.cell import virtual_controller
 from nova.command_routines import CommandRoutine
 
-DATASET = "pick-and-place"
+DATASET = "default"
 ROUTINE = "pick-and-place"
 
 
@@ -40,20 +40,15 @@ async def start(ctx: nova.ProgramContext):
     assert ctx.dataset is not None, "This program requires its dataset to be loaded."
     controller = await ctx.cell.controller("kuka-kr16-r2010")
     motion_group = controller[0]
-    tcp = (await motion_group.tcp_names())[0]
 
     # The routine as stored in the dataset, extracted from the dataset of the preconditions.
-    stored = ctx.dataset.command_routines[ROUTINE]
+    routine = ctx.dataset.command_routines[ROUTINE]
 
-    # Resolve it, so that its dataset poses become world poses. The TCP and motion group setup
-    # the dataset was taught with do not match this virtual controller, so take both from it.
-    resolved = await CommandRoutine.resolve(ctx.nova, ctx.dataset.id, stored.command_routine)
-    routine = resolved.model_copy(
-        update={"tcp": tcp, "motion_group_setup": await motion_group.get_setup(tcp)}
-    )
+    # Resolve it, so that its dataset poses become world poses.
+    resolved = await CommandRoutine.resolve(ctx.nova, ctx.dataset.id, routine.command_routine)
 
     print("Starting routine...")
-    run = await routine.execute(motion_group)
+    run = await resolved.execute(motion_group)
     print(f"NOVA runs the routine now: run {run.run} is {run.state.value}.")
 
 
