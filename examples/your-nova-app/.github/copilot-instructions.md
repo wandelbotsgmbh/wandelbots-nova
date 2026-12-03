@@ -9,16 +9,16 @@
 A Nova app exposes a FastAPI service and one or more robot programs written in Python.
 
 ```
-programs/                # Where YOU write the code
-└─ start_here.py         # Example Python program
-static/app_icon.png      # Home-screen icon
-Dockerfile               # Ends in `novax serve`, which serves every program in programs/
+<app_name>/
+├─ __main__.py           # FastAPI entry point + program registry (keep this small)
+└─ programs/             # Where YOU write most code
+   └─ start_here.py      # Example Python program
 ```
 
 **Quick notes**
 
-* Work in **`programs/`**. Create simple, well‑named files (one program per file is fine).
-* There is no server entry point to maintain: `novax serve` finds and serves the programs.
+* Work mainly in **`programs/`**. Create simple, well‑named files (one program per file is fine).
+* Keep `__main__.py` minimal: register routes/programs and delegate real logic to `programs/` files.
 * The app may be mounted under a variable **BASE\_PATH** in production (e.g., `/cell/<app-name>`). Avoid hard‑coding `/` in links or requests; rely on the framework’s resolved base path.
 
 ---
