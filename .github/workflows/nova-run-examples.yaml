@@ -1,8 +1,11 @@
 ---
 name: "@wandelbots/wandelbots-nova: Run integration tests & examples"
 
+# Draft PRs skip the instance and the integration tests (integration-summary fails until the PR is
+# marked ready); they run once the PR is marked ready.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
 
@@ -20,6 +23,7 @@ concurrency:
 jobs:
   # This job creates a NOVA instance and captures the connection details
   setup-instance:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -235,7 +239,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check integration results
+        env:
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
+          # Drafts must never pass this required check: marking a draft ready re-runs the workflow
+          # on the same commit, and a green draft result would count until the new run reports.
+          # The result check below already fails (test-integration is skipped); this only
+          # explains why.
+          if [ "$IS_DRAFT" = "true" ]; then
+            echo "::error::Draft PR: integration tests run once the PR is marked ready for review."
+            echo "Re-running this draft run won't help; mark the PR ready or re-run its ready run."
+            exit 1
+          fi
           if [ "${{ needs.test-integration.result }}" != "success" ]; then
             echo "Integration tests failed"
             exit 1
@@ -244,7 +259,7 @@ jobs:
 
   # This job cleans up the NOVA instance
   cleanup-instance:
-    if: ${{ always() }}
+    if: ${{ always() && needs.setup-instance.outputs.PORTAL_PROD_INSTANCE_ID != '' }}
     needs: [setup-instance, test-integration]
     runs-on: ubuntu-latest
     steps:
