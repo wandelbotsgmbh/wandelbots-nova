@@ -3,7 +3,7 @@
   "checkpoint_id": "1c67decd1142",
   "strategy": "manual-commit",
   "branch": "ci/NDX-1054-skip-drafts",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     "nova/cell/motion_group_models.py"
   ],
@@ -13,6 +13,13 @@
       "transcript": "/1c/67decd1142/0/full.jsonl",
       "compact_transcript": "/1c/67decd1142/0/transcript.jsonl",
       "content_hash": "/1c/67decd1142/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/1c/67decd1142/1/metadata.json",
+      "transcript": "/1c/67decd1142/1/full.jsonl",
+      "compact_transcript": "/1c/67decd1142/1/transcript.jsonl",
+      "content_hash": "/1c/67decd1142/1/content_hash.txt",
       "prompt": ""
     }
   ],
