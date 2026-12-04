@@ -1,0 +1,54 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "f35905982939",
+  "session_id": "f38bdd56-248e-41f0-be5d-4a32dead7d4b",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-04T12:47:07.496591Z",
+  "branch": "chore/NDX-1053-ndx-skills",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".agents/skills/ci/SKILL.md",
+    ".agents/skills/ci/evals/evals.json",
+    ".agents/skills/ci/references/gh-commands.md",
+    ".agents/skills/ci/references/nova-ci.md",
+    ".agents/skills/nova-ci/SKILL.md",
+    ".agents/skills/nova-ci/evals/evals.json",
+    ".agents/skills/pr/SKILL.md",
+    ".agents/skills/pr/references/description.md",
+    ".env.template",
+    ".gitignore",
+    "AGENTS.md"
+  ],
+  "agent": "Copilot CLI",
+  "model": "",
+  "turn_id": "9022fd28ccff",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-12-04T12:47:07.451804Z",
+    "agent_lines": 178,
+    "agent_removed": 622,
+    "human_added": 2,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 180,
+    "total_lines_changed": 804,
+    "agent_percentage": 99.50248756218906,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    }
+  ]
+}

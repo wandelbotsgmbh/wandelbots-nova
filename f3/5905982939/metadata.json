@@ -3,7 +3,7 @@
   "checkpoint_id": "f35905982939",
   "strategy": "manual-commit",
   "branch": "chore/NDX-1053-ndx-skills",
-  "checkpoints_count": 6,
+  "checkpoints_count": 7,
   "files_touched": [
     ".agents/skills/ci/SKILL.md",
     ".agents/skills/ci/evals/evals.json",
@@ -23,6 +23,13 @@
       "transcript": "/f3/5905982939/0/full.jsonl",
       "compact_transcript": "/f3/5905982939/0/transcript.jsonl",
       "content_hash": "/f3/5905982939/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/f3/5905982939/1/metadata.json",
+      "transcript": "/f3/5905982939/1/full.jsonl",
+      "compact_transcript": "/f3/5905982939/1/transcript.jsonl",
+      "content_hash": "/f3/5905982939/1/content_hash.txt",
       "prompt": ""
     }
   ],
