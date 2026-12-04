@@ -232,7 +232,7 @@ class TestRun:
         )
 
         # WHEN
-        final = await routine.execute(mg)
+        final = await routine.execute(nova, mg)
 
         # THEN
         assert final.state == _State.COMPLETED
@@ -253,7 +253,7 @@ class TestRun:
         )
 
         # WHEN
-        final = await routine.execute(mg)
+        final = await routine.execute(nova, mg)
 
         # THEN
         assert final.state == _State.COMPLETED
@@ -276,7 +276,7 @@ class TestRun:
         seen: list = []
 
         # WHEN
-        run = await routine.start_run(mg)
+        run = await routine.start_run(nova, mg)
         final = await _final(nova, run, seen)
 
         # THEN
@@ -297,7 +297,7 @@ class TestRun:
         )
 
         # WHEN
-        run = await routine.start_run(mg)
+        run = await routine.start_run(nova, mg)
         await asyncio.sleep(1.5)  # the routine waits for this input
         await controller.write(IN_1, True)
         final = await _final(nova, run)
@@ -321,7 +321,7 @@ class TestRun:
 
         # WHEN
         async with _watch_runs(nova) as updates:
-            final = await routine.execute(mg)
+            final = await routine.execute(nova, mg)
             await asyncio.sleep(0.5)  # the last messages are still on their way
 
         # THEN
@@ -348,7 +348,7 @@ class TestRun:
         )
 
         # WHEN
-        final = await routine.execute(mg)
+        final = await routine.execute(nova, mg)
 
         # THEN
         assert final.state == _State.COMPLETED
@@ -360,11 +360,11 @@ class TestRun:
         routine = _routine(
             ctx, "stop", move_joint_ptp(ctx.moved), wait_for_time(1500), move_joint_ptp(ctx.start)
         )
-        run = await routine.start_run(mg)
+        run = await routine.start_run(nova, mg)
 
         # WHEN
         run = await _on_command(nova, run, 1)  # the robot has moved and now waits
-        stopped = await CommandRoutine.stop(mg, run)
+        stopped = await CommandRoutine.stop(nova, mg, run)
 
         # THEN
         assert stopped.state == _State.STOPPED
@@ -374,7 +374,7 @@ class TestRun:
 class TestExecute:
     async def test_a_run_that_fails_raises_naming_the_command(self, robot):
         # GIVEN a wait for an input that never becomes true
-        _, controller, mg = robot
+        nova, controller, mg = robot
         ctx = await _context(mg)
         await controller.write(IN_1, False)
         routine = _routine(
@@ -388,7 +388,7 @@ class TestExecute:
         # WHEN
         # THEN execute waits for the run and raises with NOVA's cause
         with pytest.raises(CommandRoutineError, match="Command 1") as raised:
-            await routine.execute(mg)
+            await routine.execute(nova, mg)
         assert raised.value.failure is not None
         assert raised.value.failure.code == api.models.CommandRoutineErrorCode.EXECUTION_FAILED
         assert raised.value.failure.command_index == 1
@@ -396,7 +396,7 @@ class TestExecute:
 
     async def test_a_run_longer_than_the_timeout_is_stopped(self, robot):
         # GIVEN
-        _, _, mg = robot
+        nova, _, mg = robot
         ctx = await _context(mg)
         routine = _routine(
             ctx,
@@ -409,7 +409,7 @@ class TestExecute:
         # WHEN
         # THEN NOVA stops the run when the timeout expires
         with pytest.raises(CommandRoutineError, match="timeout") as raised:
-            await routine.execute(mg, timeout=3)
+            await routine.execute(nova, mg, timeout=3)
         assert raised.value.failure is not None
         assert raised.value.failure.code == api.models.CommandRoutineErrorCode.EXECUTION_FAILED
         assert await mg.joints() == pytest.approx(ctx.moved, abs=1e-2)  # never moved back
@@ -425,7 +425,7 @@ class TestExecute:
             wait_for_time(20_000),
             move_joint_ptp(ctx.start),
         )
-        task = asyncio.create_task(routine.execute(mg))
+        task = asyncio.create_task(routine.execute(nova, mg))
         await asyncio.sleep(4)  # the robot has moved and waits
 
         # WHEN
@@ -448,12 +448,12 @@ class TestExecute:
 class TestPlan:
     async def test_returns_the_trajectory_without_moving_the_robot(self, robot):
         # GIVEN
-        _, _, mg = robot
+        nova, _, mg = robot
         ctx = await _context(mg)
         routine = _routine(ctx, "plan", move_joint_ptp(ctx.moved), move_joint_ptp(ctx.start))
 
         # WHEN
-        plan = await routine.plan(mg)
+        plan = await routine.plan(nova, mg)
 
         # THEN
         assert len(plan.joint_trajectory.joint_positions) > 1
@@ -475,8 +475,8 @@ class TestAtTrigger:
         )
 
         # WHEN
-        plan = await routine.plan(mg)
-        final = await routine.execute(mg, plan)  # what was planned is what runs
+        plan = await routine.plan(nova, mg)
+        final = await routine.execute(nova, mg, plan)  # what was planned is what runs
 
         # THEN
         placed = plan.commands[1]  # the plan lists the routine's commands in order
@@ -520,7 +520,7 @@ class TestDatasetPoses:
         # WHEN
         try:
             routine = await CommandRoutine.resolve(nova, dataset, "dataset-pose", cell=cell)
-            final = await routine.execute(mg)
+            final = await routine.execute(nova, mg)
         finally:
             await nova.api.datasets_api.delete_dataset(cell=cell, dataset=dataset)
 
@@ -566,7 +566,7 @@ class TestOtherMotionGroup:
         assert await mg_used.joints() == pytest.approx(ctx.start, abs=1e-2)
 
         # WHEN
-        final = await routine.execute(mg_used)
+        final = await routine.execute(nova, mg_used)
 
         # THEN
         assert final.state == _State.COMPLETED, final.error
@@ -575,29 +575,29 @@ class TestOtherMotionGroup:
 
     async def test_a_plan_for_another_motion_group_is_not_run(self, two_robots):
         # GIVEN a plan made for the first robot
-        _, mg_named, mg_used = two_robots
+        nova, mg_named, mg_used = two_robots
         ctx = await _context(mg_named)
         routine = _routine(ctx, "plan-of-another-robot", move_joint_ptp(ctx.moved))
-        plan = await routine.plan(mg_named)
+        plan = await routine.plan(nova, mg_named)
 
         # WHEN
         # THEN NOVA would run it on the second robot without comparing the two
         with pytest.raises(CommandRoutineError, match="plan"):
-            await routine.execute(mg_used, plan)
+            await routine.execute(nova, mg_used, plan)
         assert await mg_used.joints() == pytest.approx(ctx.start, abs=1e-3)  # nothing moved
 
 
 class TestErrors:
     async def test_an_unresolved_pose_is_a_command_routine_error(self, robot):
         # GIVEN
-        _, _, mg = robot
+        nova, _, mg = robot
         ctx = await _context(mg)
         routine = _routine(ctx, "unresolved", move_linear("slot"))  # a local pose id
 
         # WHEN
         # THEN
         with pytest.raises(CommandRoutineError) as raised:
-            await routine.execute(mg)
+            await routine.execute(nova, mg)
         assert type(raised.value) is CommandRoutineError
         assert raised.value.status == 422
         assert raised.value.failure is not None
@@ -608,14 +608,14 @@ class TestErrors:
 
     async def test_a_pose_of_another_tcp_is_unsupported(self, robot):
         # GIVEN
-        _, _, mg = robot
+        nova, _, mg = robot
         ctx = await _context(mg)
         routine = _routine(ctx, "other-tcp", move_linear(_pose(ctx, 20, tcp="OtherTcp")))
 
         # WHEN
         # THEN
         with pytest.raises(UnsupportedRoutineCommand) as raised:
-            await routine.execute(mg)
+            await routine.execute(nova, mg)
         assert raised.value.status == 501
         assert raised.value.failure is not None
         assert raised.value.failure.code == api.models.CommandRoutineErrorCode.NOT_IMPLEMENTED
@@ -625,7 +625,7 @@ class TestErrors:
 
     async def test_a_target_that_cannot_be_reached_names_where_planning_stopped(self, robot):
         # GIVEN a second motion to a pose 5 m away
-        _, _, mg = robot
+        nova, _, mg = robot
         ctx = await _context(mg)
         routine = _routine(
             ctx,
@@ -637,7 +637,7 @@ class TestErrors:
         # WHEN
         # THEN the failure names the motion and where on it planning stopped
         with pytest.raises(CommandRoutineError) as raised:
-            await routine.plan(mg)
+            await routine.plan(nova, mg)
         assert raised.value.status == 422
         failure = raised.value.failure
         assert failure is not None
