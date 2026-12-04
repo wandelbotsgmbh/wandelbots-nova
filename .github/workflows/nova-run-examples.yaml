@@ -253,7 +253,7 @@ jobs:
 
   # This job cleans up the NOVA instance
   cleanup-instance:
-    if: ${{ always() && needs.setup-instance.result != 'skipped' }}
+    if: ${{ always() && needs.setup-instance.outputs.PORTAL_PROD_INSTANCE_ID != '' }}
     needs: [setup-instance, test-integration]
     runs-on: ubuntu-latest
     steps:
