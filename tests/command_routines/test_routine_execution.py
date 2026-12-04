@@ -1,3 +1,4 @@
+import warnings
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -105,9 +106,11 @@ class TestPlan:
         routine = _routine(motion_group="0@other")
 
         # WHEN
-        plan = await routine.plan(nova, motion_group)
+        with pytest.warns(UserWarning, match="'0@other'.*'0@test-controller'.*motion_group_setup"):
+            plan = await routine.plan(nova, motion_group)
 
-        # THEN NOVA plans it for this controller and motion group, the routine itself stays as authored
+        # THEN NOVA plans it for this controller and motion group, the routine itself stays as
+        # authored, and the caller is warned that the routine's own setup is used
         request = routines_api.plan_command_routine.await_args.kwargs[
             "plan_command_routine_request"
         ]
@@ -119,6 +122,21 @@ class TestPlan:
         assert routine.motion_group == api.models.MotionGroupReference(id="0@other")
         assert plan.joint_trajectory.times == [0.0, 1.0]
         routines_api.start_command_routine_run.assert_not_awaited()
+
+    @pytest.mark.parametrize("named", ["0@test-controller", None])
+    async def test_routine_of_this_or_no_motion_group_is_planned_without_a_warning(
+        self, nova, motion_group, routines_api, named
+    ):
+        # GIVEN a routine that names this motion group, or none
+        routine = _routine(motion_group=named)
+
+        # WHEN
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            await routine.plan(nova, motion_group)
+
+        # THEN
+        routines_api.plan_command_routine.assert_awaited_once()
 
     async def test_io_only_routine_is_not_supported_yet(self, nova, motion_group, routines_api):
         # GIVEN a routine without a motion group setup
@@ -172,7 +190,8 @@ class TestStartRun:
         routine = _routine(motion_group="0@other")
 
         # WHEN
-        await routine.start_run(nova, motion_group)
+        with pytest.warns(UserWarning, match="'0@other'"):
+            await routine.start_run(nova, motion_group)
 
         # THEN
         plan_request = routines_api.plan_command_routine.await_args.kwargs[

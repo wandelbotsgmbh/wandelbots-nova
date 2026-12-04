@@ -566,7 +566,8 @@ class TestOtherMotionGroup:
         assert await mg_used.joints() == pytest.approx(ctx.start, abs=1e-2)
 
         # WHEN
-        final = await routine.execute(nova, mg_used)
+        with pytest.warns(UserWarning, match="names motion group"):
+            final = await routine.execute(nova, mg_used)
 
         # THEN
         assert final.state == _State.COMPLETED, final.error
