@@ -1,0 +1,65 @@
+erstelle ein ticket: für eine dev loop: update dafür den pr skill
+
+idee: ein agent arbeitet standardmäßig nur auf einem plan in not ready. dann laufen die heavy jobs wie integration tests nicht. 
+
+wenn der agent mit der arbeit fertig ist bzw. auf nachfrage macht er den pr ready. davor sollte einmal der code-review skill laufen und die issues gefixt. nachdem der pr ready gemacht wurde: sollte der agent weiterhin schauen ob issues aus der CI gefixt werden müssen (stichwort watch). 
+
+vorher noch ein anderes ticket: wir sollten alle skills und hooks etc. im ndx-skills repo haben und in wandelbots-nova und nova-developer-tools teilen. in der agents.md sollte ein hinweis darauf sein das wenn man contributed sich dieses repo erstmal lokal installiert (im repo). zusätzlich können die skills in wandelbots-nova gitignored werden. gibt es fragen?
+
+---
+
+erstelle ein ticket: für eine dev loop: update dafür den pr skill
+
+idee: ein agent arbeitet standardmäßig nur auf einem plan in not ready. dann laufen die heavy jobs wie integration tests nicht. 
+
+wenn der agent mit der arbeit fertig ist bzw. auf nachfrage macht er den pr ready. davor sollte einmal der code-review skill laufen und die issues gefixt. nachdem der pr ready gemacht wurde: sollte der agent weiterhin schauen ob issues aus der CI gefixt werden müssen (stichwort watch). 
+
+vorher noch ein anderes ticket: wir sollten alle skills und hooks etc. im ndx-skills repo haben und in wandelbots-nova und nova-developer-tools teilen. in der agents.md sollte ein hinweis darauf sein das wenn man contributed sich dieses repo erstmal lokal installiert (im repo). zusätzlich können die skills in wandelbots-nova gitignored werden. gibt es fragen?
+
+---
+
+https://wandelbots.atlassian.net/jira/browse/NDX-1053 -> start working on this one. do you have access to ndx-skills? checkout latest main
+
+---
+
+https://wandelbots.atlassian.net/jira/browse/NDX-1053 -> start working on this one. do you have access to ndx-skills? checkout latest main
+
+---
+
+ja bitte pr erstellen
+
+---
+
+ja bitte pr erstellen
+
+---
+
+integrate the best parts of the themo-nuclear skill into the code-review skill
+
+---
+
+integrate the best parts of the themo-nuclear skill into the code-review skill
+
+---
+
+Remove entire von dem PR, das entire Zeug.
+
+---
+
+Remove entire von dem PR, das entire Zeug.
+
+---
+
+Haben wir hier auch schon den Skill für das Erstellen von Tickets drin? Da ist dies die letzte Version davon. Liegt im Nova Developer Tools. Das ist auch die, die gut funktioniert, die im wandelbots Nova noch nicht. Check das bitte mal. Wenn nicht, würde ich es noch hinzufügen zum PR.
+
+---
+
+Haben wir hier auch schon den Skill für das Erstellen von Tickets drin? Da ist dies die letzte Version davon. Liegt im Nova Developer Tools. Das ist auch die, die gut funktioniert, die im wandelbots Nova noch nicht. Check das bitte mal. Wenn nicht, würde ich es noch hinzufügen zum PR.
+
+---
+
+Okay, super, der PR ist gemerged. Der nächste Schritt wäre jetzt, dass wir das einmal synken mit Wandelbots Nova und alle nötigen Änderungen machen und hier auch ein bisschen aufräumen und so weiter, so wie wir es in dem anderen Ticket besprochen haben. Parallel gerne auch noch mal checken, ob Nova Developer Tools ein Sync braucht und irgendwelche Änderungen
+
+---
+
+Okay, super, der PR ist gemerged. Der nächste Schritt wäre jetzt, dass wir das einmal synken mit Wandelbots Nova und alle nötigen Änderungen machen und hier auch ein bisschen aufräumen und so weiter, so wie wir es in dem anderen Ticket besprochen haben. Parallel gerne auch noch mal checken, ob Nova Developer Tools ein Sync braucht und irgendwelche Änderungen
