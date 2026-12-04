@@ -1,7 +1,8 @@
 ---
 name: "@wandelbots/wandelbots-nova: Run integration tests & examples"
 
-# Draft PRs skip the instance and the integration tests; they run once the PR is marked ready.
+# Draft PRs skip the instance and the integration tests (integration-summary fails until the PR is
+# marked ready); they run once the PR is marked ready.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -241,9 +242,11 @@ jobs:
         env:
           IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
+          # Fail on drafts: marking a draft ready re-runs this workflow on the same commit, and a
+          # green draft result would satisfy this required check until the new run reports.
           if [ "$IS_DRAFT" = "true" ]; then
-            echo "Draft PR: integration tests run once the PR is marked ready for review"
-            exit 0
+            echo "::error::Draft PR: integration tests run once the PR is marked ready for review"
+            exit 1
           fi
           if [ "${{ needs.test-integration.result }}" != "success" ]; then
             echo "Integration tests failed"
