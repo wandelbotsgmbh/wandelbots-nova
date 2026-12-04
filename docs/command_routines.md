@@ -10,10 +10,10 @@ command routines of a loaded `Dataset` are `CommandRoutine`s too):
 | Call | Result |
 | --- | --- |
 | `await CommandRoutine.resolve(nova, dataset, "routine-id")` | a routine stored in a Dataset, its poses resolved to world poses by NOVA |
-| `plan = await routine.plan(mg)` | the plan NOVA made for the routine: `joint_trajectory` (e.g. to draw its path) and where each command happens on it; nothing moves |
-| `run = await routine.execute(mg)` or `routine.execute(mg, plan)` | runs the routine and returns the `CommandRoutineRun` once it has **completed**, like `MotionGroup.execute`. NOVA runs the plan and never plans again, so what was drawn is what runs; without a `plan`, the routine is planned first. A run that fails, is stopped or takes longer than `timeout` (seconds, default and maximum 3540 = 59 minutes) raises `CommandRoutineError`. Cancelling the call stops the run |
-| `run = await routine.start_run(mg)` or `routine.start_run(mg, plan)` | starts the routine and returns the `CommandRoutineRun` once NOVA has accepted it, while the robot still moves; for code that acts during the run |
-| `await CommandRoutine.stop(mg, run)` | stops the run (a run or its id): the robot stops and no further outputs are written |
+| `plan = await routine.plan(nova, mg)` | the plan NOVA made for the routine: `joint_trajectory` (e.g. to draw its path) and where each command happens on it; nothing moves |
+| `run = await routine.execute(nova, mg)` or `routine.execute(nova, mg, plan)` | runs the routine and returns the `CommandRoutineRun` once it has **completed**, like `MotionGroup.execute`. NOVA runs the plan and never plans again, so what was drawn is what runs; without a `plan`, the routine is planned first. A run that fails, is stopped or takes longer than `timeout` (seconds, default and maximum 3540 = 59 minutes) raises `CommandRoutineError`. Cancelling the call stops the run |
+| `run = await routine.start_run(nova, mg)` or `routine.start_run(nova, mg, plan)` | starts the routine and returns the `CommandRoutineRun` once NOVA has accepted it, while the robot still moves; for code that acts during the run |
+| `await CommandRoutine.stop(nova, mg, run)` | stops the run (a run or its id): the robot stops and no further outputs are written |
 
 `execute` and `start_run` refuse a plan of another routine, or one made for another motion group,
 with `CommandRoutineError`: NOVA would run it without comparing it with the robot.
@@ -51,7 +51,7 @@ routine = command_routine(
     start_joint_position=list(await mg.joints()),
     commands=[move_joint_ptp(target_joints), set_io("OUT#1", True), move_linear(inline_pose)],
 )
-await routine.execute(mg)
+await routine.execute(nova, mg)
 ```
 
 Poses in a routine you run must be inline poses in the `world` frame (`api.models.InlinePose`).
@@ -66,7 +66,7 @@ poses, so the routine runs without the Dataset.
 from nova.command_routines import CommandRoutine
 
 routine = await CommandRoutine.resolve(nova, "my-dataset", "my-routine")
-await routine.execute(mg)
+await routine.execute(nova, mg)
 ```
 
 If the routine's TCP or motion group setup do not match your controller, replace them with
@@ -128,7 +128,7 @@ two things, which cannot be sent today:
 
 ## Stopping and errors
 
-- **Stop:** cancel `execute`, or call `await CommandRoutine.stop(mg, run)` with the run from
+- **Stop:** cancel `execute`, or call `await CommandRoutine.stop(nova, mg, run)` with the run from
   `start_run`. Without a stop the routine runs to completion.
 - **A run that does not complete:** `execute` raises `CommandRoutineError` with the run's id and
   state in the message. For a failed run (also one stopped by the `timeout`), `failure` is NOVA's
