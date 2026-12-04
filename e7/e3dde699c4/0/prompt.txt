@@ -1,0 +1,137 @@
+erstelle ein ticket: für eine dev loop: update dafür den pr skill
+
+idee: ein agent arbeitet standardmäßig nur auf einem plan in not ready. dann laufen die heavy jobs wie integration tests nicht. 
+
+wenn der agent mit der arbeit fertig ist bzw. auf nachfrage macht er den pr ready. davor sollte einmal der code-review skill laufen und die issues gefixt. nachdem der pr ready gemacht wurde: sollte der agent weiterhin schauen ob issues aus der CI gefixt werden müssen (stichwort watch). 
+
+vorher noch ein anderes ticket: wir sollten alle skills und hooks etc. im ndx-skills repo haben und in wandelbots-nova und nova-developer-tools teilen. in der agents.md sollte ein hinweis darauf sein das wenn man contributed sich dieses repo erstmal lokal installiert (im repo). zusätzlich können die skills in wandelbots-nova gitignored werden. gibt es fragen?
+
+---
+
+erstelle ein ticket: für eine dev loop: update dafür den pr skill
+
+idee: ein agent arbeitet standardmäßig nur auf einem plan in not ready. dann laufen die heavy jobs wie integration tests nicht. 
+
+wenn der agent mit der arbeit fertig ist bzw. auf nachfrage macht er den pr ready. davor sollte einmal der code-review skill laufen und die issues gefixt. nachdem der pr ready gemacht wurde: sollte der agent weiterhin schauen ob issues aus der CI gefixt werden müssen (stichwort watch). 
+
+vorher noch ein anderes ticket: wir sollten alle skills und hooks etc. im ndx-skills repo haben und in wandelbots-nova und nova-developer-tools teilen. in der agents.md sollte ein hinweis darauf sein das wenn man contributed sich dieses repo erstmal lokal installiert (im repo). zusätzlich können die skills in wandelbots-nova gitignored werden. gibt es fragen?
+
+---
+
+https://wandelbots.atlassian.net/jira/browse/NDX-1053 -> start working on this one. do you have access to ndx-skills? checkout latest main
+
+---
+
+https://wandelbots.atlassian.net/jira/browse/NDX-1053 -> start working on this one. do you have access to ndx-skills? checkout latest main
+
+---
+
+ja bitte pr erstellen
+
+---
+
+ja bitte pr erstellen
+
+---
+
+integrate the best parts of the themo-nuclear skill into the code-review skill
+
+---
+
+integrate the best parts of the themo-nuclear skill into the code-review skill
+
+---
+
+Remove entire von dem PR, das entire Zeug.
+
+---
+
+Remove entire von dem PR, das entire Zeug.
+
+---
+
+Haben wir hier auch schon den Skill für das Erstellen von Tickets drin? Da ist dies die letzte Version davon. Liegt im Nova Developer Tools. Das ist auch die, die gut funktioniert, die im wandelbots Nova noch nicht. Check das bitte mal. Wenn nicht, würde ich es noch hinzufügen zum PR.
+
+---
+
+Haben wir hier auch schon den Skill für das Erstellen von Tickets drin? Da ist dies die letzte Version davon. Liegt im Nova Developer Tools. Das ist auch die, die gut funktioniert, die im wandelbots Nova noch nicht. Check das bitte mal. Wenn nicht, würde ich es noch hinzufügen zum PR.
+
+---
+
+Okay, super, der PR ist gemerged. Der nächste Schritt wäre jetzt, dass wir das einmal synken mit Wandelbots Nova und alle nötigen Änderungen machen und hier auch ein bisschen aufräumen und so weiter, so wie wir es in dem anderen Ticket besprochen haben. Parallel gerne auch noch mal checken, ob Nova Developer Tools ein Sync braucht und irgendwelche Änderungen
+
+---
+
+Okay, super, der PR ist gemerged. Der nächste Schritt wäre jetzt, dass wir das einmal synken mit Wandelbots Nova und alle nötigen Änderungen machen und hier auch ein bisschen aufräumen und so weiter, so wie wir es in dem anderen Ticket besprochen haben. Parallel gerne auch noch mal checken, ob Nova Developer Tools ein Sync braucht und irgendwelche Änderungen
+
+---
+
+<system_notification>
+Agent "review-nova599" (general-purpose) has finished processing and is now idle.
+</system_notification>
+
+---
+
+<system_notification>
+Agent "review-nova599" (general-purpose) has finished processing and is now idle.
+</system_notification>
+
+---
+
+<system_notification>
+Shell command "Watch wandelbots-nova PR 599 checks" (shellId: watch599) has completed successfully.
+</system_notification>
+
+---
+
+<system_notification>
+Shell command "Watch wandelbots-nova PR 599 checks" (shellId: watch599) has completed successfully.
+</system_notification>
+
+---
+
+<system_notification>
+Shell command "Poll ready run until completed" (shellId: poll599) has completed successfully.
+</system_notification>
+
+---
+
+<system_notification>
+Shell command "Poll ready run until completed" (shellId: poll599) has completed successfully.
+</system_notification>
+
+---
+
+[Pasted Image](file:///Users/cbiering/Library/Application%20Support/Code/User/workspaceStorage/vscode-chat-images/image-1796393331372.png) isnt there a better way to do this: make some research on this. What are best practices for this?
+
+---
+
+[Pasted Image](file:///Users/cbiering/Library/Application%20Support/Code/User/workspaceStorage/vscode-chat-images/image-1796393331372.png) isnt there a better way to do this: make some research on this. What are best practices for this?
+
+---
+
+Ja, machen bitte.
+
+---
+
+Ja, machen bitte.
+
+---
+
+Before I give the PR to the review, please check if there are better ways to ensure certain gates and so on via scripts and co and hooks to make the whole dev loop more solid. Really, make some research on best practices here and so on.
+
+---
+
+Before I give the PR to the review, please check if there are better ways to ensure certain gates and so on via scripts and co and hooks to make the whole dev loop more solid. Really, make some research on best practices here and so on.
+
+---
+
+<system_notification>
+Agent "gates-research" (research) has finished processing and is now idle.
+</system_notification>
+
+---
+
+<system_notification>
+Agent "gates-research" (research) has finished processing and is now idle.
+</system_notification>
