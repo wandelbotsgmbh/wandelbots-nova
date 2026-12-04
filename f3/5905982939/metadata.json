@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "f35905982939",
+  "strategy": "manual-commit",
+  "branch": "chore/NDX-1053-ndx-skills",
+  "checkpoints_count": 6,
+  "files_touched": [
+    ".agents/skills/ci/SKILL.md",
+    ".agents/skills/ci/evals/evals.json",
+    ".agents/skills/ci/references/gh-commands.md",
+    ".agents/skills/ci/references/nova-ci.md",
+    ".agents/skills/nova-ci/SKILL.md",
+    ".agents/skills/nova-ci/evals/evals.json",
+    ".agents/skills/pr/SKILL.md",
+    ".agents/skills/pr/references/description.md",
+    ".env.template",
+    ".gitignore",
+    "AGENTS.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f3/5905982939/0/metadata.json",
+      "transcript": "/f3/5905982939/0/full.jsonl",
+      "compact_transcript": "/f3/5905982939/0/transcript.jsonl",
+      "content_hash": "/f3/5905982939/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
