@@ -89,10 +89,12 @@ repo's CI map, used together with `ci`). A new repo-specific skill goes in
 `.agents/skills/<skill>/`, gets a relative symlink `.claude/skills/<skill>` and an exception in
 `.gitignore`.
 
-**Changing the shared process.** Never edit an installed shared skill: the next install overwrites
-it. When the PR, CI, review, or ticket workflow should change, propose the change as a pull request
-to `wb-int/ndx-skills`; if you can't, tell the user exactly what to change there. Only
-repo-specific additions belong here (this file or a repo-owned skill).
+**Changing a shared skill.** Skills whose frontmatter has `metadata.github-repo` are installed
+copies from that repository (`github-path` inside it). Never edit them: the next install or
+`gh skill update` overwrites them. When the user wants the process to work differently, or you find
+a skill wrong or outdated, propose the change as a pull request to that repository, or tell the
+user exactly what to change there. Project-specific additions belong in this file or a repo-owned
+skill.
 
 Repo specifics the shared skills read:
 
