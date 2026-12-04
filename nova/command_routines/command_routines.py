@@ -8,6 +8,7 @@ settings onto a group of motion commands that do not define their own.
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 from pydantic import ConfigDict
@@ -173,11 +174,21 @@ class CommandRoutine(api.models.CommandRoutine):
         """The routine naming ``motion_group``; NOVA runs a routine on the motion group it names.
 
         An I/O-only routine (no ``motion_group_setup``) names none: NOVA rejects one that does.
+        A routine that names another motion group is planned with its own setup, so the caller is
+        warned.
         """
         if self.motion_group_setup is None or (
             self.motion_group is not None and self.motion_group.id == motion_group.id
         ):
             return self
+        if self.motion_group is not None:
+            warnings.warn(
+                f"Routine '{self.command_routine}' names motion group '{self.motion_group.id}' "
+                f"but runs on '{motion_group.id}', with its own motion_group_setup, tcp and "
+                "start_joint_position. Replace them if they do not fit this robot.",
+                UserWarning,
+                stacklevel=3,
+            )
         return self.model_copy(
             update={"motion_group": api.models.MotionGroupReference(id=motion_group.id)}
         )

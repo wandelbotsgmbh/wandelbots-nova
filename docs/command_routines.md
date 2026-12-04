@@ -26,7 +26,10 @@ NATS.
 The routine's own context is used. `plan` and `execute` run it **on the given motion group,
 whatever motion group the routine names**: a routine that names another motion group is sent
 with the given one as its `motion_group`, and planned with the routine's own `motion_group_setup`
-(replace it as shown below if it does not fit the robot). The routine you hold is not changed.
+(replace it as shown below if it does not fit the robot). Planning such a routine raises a
+`UserWarning` naming both motion groups; turn it into an error with
+`warnings.filterwarnings("error", message="Routine .* names motion group")` if a routine must
+never run on another robot. The routine you hold is not changed.
 The methods take no arguments that override the routine's context.
 `MotionGroup.plan`, `plan_and_execute` and the other action-list functions do not take a routine.
 
