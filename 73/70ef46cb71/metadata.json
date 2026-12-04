@@ -3,7 +3,7 @@
   "checkpoint_id": "7370ef46cb71",
   "strategy": "manual-commit",
   "branch": "ci/NDX-1054-skip-drafts",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     ".agents/skills/code-review/NOTICE.md",
     ".agents/skills/code-review/SKILL.md",
@@ -17,6 +17,13 @@
       "transcript": "/73/70ef46cb71/0/full.jsonl",
       "compact_transcript": "/73/70ef46cb71/0/transcript.jsonl",
       "content_hash": "/73/70ef46cb71/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/73/70ef46cb71/1/metadata.json",
+      "transcript": "/73/70ef46cb71/1/full.jsonl",
+      "compact_transcript": "/73/70ef46cb71/1/transcript.jsonl",
+      "content_hash": "/73/70ef46cb71/1/content_hash.txt",
       "prompt": ""
     }
   ],
