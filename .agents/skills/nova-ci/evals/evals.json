@@ -1,5 +1,5 @@
 {
-  "skill_name": "ci",
+  "skill_name": "nova-ci",
   "evals": [
     {
       "id": 1,
