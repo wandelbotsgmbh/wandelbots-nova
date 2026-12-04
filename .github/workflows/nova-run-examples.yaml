@@ -242,10 +242,13 @@ jobs:
         env:
           IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          # Fail on drafts: marking a draft ready re-runs this workflow on the same commit, and a
-          # green draft result would satisfy this required check until the new run reports.
+          # Drafts must never pass this required check: marking a draft ready re-runs the workflow
+          # on the same commit, and a green draft result would count until the new run reports.
+          # The result check below already fails (test-integration is skipped); this only
+          # explains why.
           if [ "$IS_DRAFT" = "true" ]; then
-            echo "::error::Draft PR: integration tests run once the PR is marked ready for review"
+            echo "::error::Draft PR: integration tests run once the PR is marked ready for review."
+            echo "Re-running this draft run won't help; mark the PR ready or re-run its ready run."
             exit 1
           fi
           if [ "${{ needs.test-integration.result }}" != "success" ]; then
