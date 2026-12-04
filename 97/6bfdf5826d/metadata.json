@@ -3,7 +3,7 @@
   "checkpoint_id": "976bfdf5826d",
   "strategy": "manual-commit",
   "branch": "ci/NDX-1054-skip-drafts",
-  "checkpoints_count": 1,
+  "checkpoints_count": 2,
   "files_touched": [
     ".github/workflows/nova-run-examples.yaml"
   ],
@@ -13,6 +13,13 @@
       "transcript": "/97/6bfdf5826d/0/full.jsonl",
       "compact_transcript": "/97/6bfdf5826d/0/transcript.jsonl",
       "content_hash": "/97/6bfdf5826d/0/content_hash.txt",
+      "prompt": ""
+    },
+    {
+      "metadata": "/97/6bfdf5826d/1/metadata.json",
+      "transcript": "/97/6bfdf5826d/1/full.jsonl",
+      "compact_transcript": "/97/6bfdf5826d/1/transcript.jsonl",
+      "content_hash": "/97/6bfdf5826d/1/content_hash.txt",
       "prompt": ""
     }
   ],
