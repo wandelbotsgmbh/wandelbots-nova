@@ -50,13 +50,13 @@ async def start(ctx: nova.ProgramContext):
     # `MotionGroup.execute`. A run that fails, is stopped or exceeds `timeout` raises
     # `CommandRoutineError`; cancelling the call stops the robot.
     print("Running routine...")
-    run = await routine.execute(motion_group)
+    run = await routine.execute(ctx.nova, motion_group)
     print(f"Run {run.run} is {run.state.value}.")
 
     # `start_run` returns as soon as NOVA has accepted the run, while the robot still moves, so
     # the program can do something else meanwhile. `CommandRoutine.stop` stops the run.
     print("Starting routine...")
-    run = await routine.start_run(motion_group)
+    run = await routine.start_run(ctx.nova, motion_group)
     print(f"Run {run.run} is {run.state.value}.")
     await asyncio.sleep(1)  # e.g. watch a sensor while the routine runs
 

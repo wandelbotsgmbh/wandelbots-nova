@@ -92,9 +92,10 @@ from nova.command_routines import CommandRoutine, CommandRoutineError
 ROUTINE_TIMEOUT_S = 120.0
 
 routine = await CommandRoutine.resolve(nova, "my-dataset", "my-routine")
-plan = await routine.plan(mg)  # nothing moves
+plan = await routine.plan(nova, mg)  # nothing moves
 try:
-    await routine.execute(mg, plan, timeout=ROUTINE_TIMEOUT_S)  # returns once the run completed
+    # returns once the run completed
+    await routine.execute(nova, mg, plan, timeout=ROUTINE_TIMEOUT_S)
 except CommandRoutineError as e:
     logger.error("routine failed: %s (command %s)", e, e.failure and e.failure.command_index)
     raise
@@ -104,7 +105,7 @@ NOVA plans and runs the whole routine; it is not an action list. `execute` waits
 `MotionGroup.execute`: cancelling the task that awaits it stops the run, and a run that fails, is
 stopped or exceeds `timeout` (seconds, at most 3540) raises `CommandRoutineError`. `start_run`
 returns as soon as NOVA accepted the run; then the fault path must call
-`CommandRoutine.stop(mg, run)`. Build routines in code with `command_routine(...)` and the command
+`CommandRoutine.stop(nova, mg, run)`. Build routines in code with `command_routine(...)` and the command
 helpers in `nova.command_routines`. Symbols: `CommandRoutine.resolve`, `.plan`, `.execute`,
 `.start_run`, `.stop` (`nova/command_routines/command_routines.py`). Example:
 `examples/command_routine.py`.

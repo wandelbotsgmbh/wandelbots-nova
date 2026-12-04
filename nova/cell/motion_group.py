@@ -180,11 +180,6 @@ class MotionGroup(AbstractRobot):
         return self._motion_group_id
 
     @property
-    def api_client(self) -> ApiGateway:
-        """The API gateway this motion group talks to NOVA through."""
-        return self._api_client
-
-    @property
     def cell(self) -> str:
         """The id of the cell this motion group belongs to."""
         return self._cell

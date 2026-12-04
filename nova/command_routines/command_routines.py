@@ -191,13 +191,19 @@ class CommandRoutine(api.models.CommandRoutine):
                 "would reject the routine."
             )
 
-    async def plan(self, motion_group: MotionGroup) -> api.models.PlanCommandRoutineResponse:
+    async def plan(
+        self, nova: Nova, motion_group: MotionGroup
+    ) -> api.models.PlanCommandRoutineResponse:
         """Let NOVA plan the routine for ``motion_group`` without moving the robot.
 
         NOVA plans it with the routine's own context; a routine that names another motion group is
         planned for ``motion_group`` with the routine's ``motion_group_setup``. The plan holds the
         trajectory (``joint_trajectory``) and where each command happens on it. What is drawn is
         what runs: pass the plan to :meth:`execute` and the run follows it without planning again.
+
+        Args:
+            nova: The NOVA instance to plan on.
+            motion_group: The motion group to plan for.
 
         Raises:
             CommandRoutineError: NOVA rejects the routine; the error names the command.
@@ -206,7 +212,7 @@ class CommandRoutine(api.models.CommandRoutine):
         """
         self._check_supported()
         try:
-            return await motion_group.api_client.command_routines_api.plan_command_routine(
+            return await nova.api.command_routines_api.plan_command_routine(
                 cell=motion_group.cell,
                 plan_command_routine_request=api.models.PlanCommandRoutineRequest(
                     command_routine=self._on(motion_group), controller=motion_group.controller_id
@@ -217,6 +223,7 @@ class CommandRoutine(api.models.CommandRoutine):
 
     async def execute(
         self,
+        nova: Nova,
         motion_group: MotionGroup,
         plan: api.models.PlanCommandRoutineResponse | None = None,
         *,
@@ -229,6 +236,7 @@ class CommandRoutine(api.models.CommandRoutine):
         disconnects. Use :meth:`start_run` to go on while the routine runs.
 
         Args:
+            nova: The NOVA instance to run on.
             motion_group: The motion group to run on. It must be at the start of the plan's trajectory.
             plan: The plan to run, as returned by :meth:`plan` for this routine and ``motion_group``.
                 When omitted, the routine is planned for ``motion_group`` first.
@@ -241,6 +249,7 @@ class CommandRoutine(api.models.CommandRoutine):
             UnsupportedRoutineCommand: See :meth:`start_run`.
         """
         run = await self._start(
+            nova,
             motion_group,
             plan,
             timeout_ms=round(timeout * 1000),
@@ -256,13 +265,17 @@ class CommandRoutine(api.models.CommandRoutine):
         return run
 
     async def start_run(
-        self, motion_group: MotionGroup, plan: api.models.PlanCommandRoutineResponse | None = None
+        self,
+        nova: Nova,
+        motion_group: MotionGroup,
+        plan: api.models.PlanCommandRoutineResponse | None = None,
     ) -> api.models.CommandRoutineRun:
         """Start the routine on ``motion_group``; NOVA runs the plan and never plans again.
 
         Returns the run once NOVA has accepted it, not when the robot is done. :meth:`stop` stops it.
 
         Args:
+            nova: The NOVA instance to run on.
             motion_group: The motion group to run on. It must be at the start of the plan's trajectory.
             plan: The plan to run, as returned by :meth:`plan` for this routine and ``motion_group``.
                 When omitted, the routine is planned for ``motion_group`` first.
@@ -273,10 +286,11 @@ class CommandRoutine(api.models.CommandRoutine):
             UnsupportedRoutineCommand: The routine uses a feature NOVA does not implement yet, or is
                 I/O-only (``motion_group_setup`` is ``None``), which cannot be sent yet.
         """
-        return await self._start(motion_group, plan)
+        return await self._start(nova, motion_group, plan)
 
     async def _start(
         self,
+        nova: Nova,
         motion_group: MotionGroup,
         plan: api.models.PlanCommandRoutineResponse | None,
         *,
@@ -286,7 +300,7 @@ class CommandRoutine(api.models.CommandRoutine):
         """Start the plan; with ``timeout_ms``, NOVA answers once the run has ended."""
         self._check_supported()
         if plan is None:
-            plan = await self.plan(motion_group)
+            plan = await self.plan(nova, motion_group)
         if plan.command_routine != self.command_routine:
             raise CommandRoutineError(
                 f"The plan is of routine '{plan.command_routine}', not of '{self.command_routine}'"
@@ -297,7 +311,7 @@ class CommandRoutine(api.models.CommandRoutine):
                 f"'{motion_group.id}'; plan the routine for '{motion_group.id}'"
             )
         try:
-            return await motion_group.api_client.command_routines_api.start_command_routine_run(
+            return await nova.api.command_routines_api.start_command_routine_run(
                 cell=motion_group.cell,
                 controller=motion_group.controller_id,
                 start_command_routine_run_request=api.models.StartCommandRoutineRunRequest.model_validate(
@@ -311,19 +325,20 @@ class CommandRoutine(api.models.CommandRoutine):
 
     @staticmethod
     async def stop(
-        motion_group: MotionGroup, run: api.models.CommandRoutineRun | str
+        nova: Nova, motion_group: MotionGroup, run: api.models.CommandRoutineRun | str
     ) -> api.models.CommandRoutineRun:
         """Stop a run: the robot stops and no further outputs of the run are written.
 
         Stopping a run that already ended succeeds and leaves its state unchanged.
 
         Args:
+            nova: The NOVA instance the run belongs to.
             motion_group: A motion group of the controller the run belongs to.
             run: The run, or its id, as returned by :meth:`start_run`.
         """
         run_id = run if isinstance(run, str) else run.run
         try:
-            return await motion_group.api_client.command_routines_api.stop_command_routine_run(
+            return await nova.api.command_routines_api.stop_command_routine_run(
                 cell=motion_group.cell, controller=motion_group.controller_id, run=run_id
             )
         except api.ApiException as exc:
