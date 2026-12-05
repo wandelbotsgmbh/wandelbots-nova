@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Annotated, AsyncIterator, Awaitable, Callable
+from typing import Annotated, Any, AsyncIterator, Awaitable, Callable
 
 import pydantic
 
@@ -198,6 +198,12 @@ class MovementControllerContext(pydantic.BaseModel):
     # robot itself instead and resumes through ``wait_for_pause_on_io_release`` —
     # or, without a release waiter, ends the execution with an error.
     wait_for_pause_signal_loss: Callable[[], Awaitable[None]] | None = None
+    # How strictly the state stream is read (nova.cell.movement_controller.policy).
+    # ``None`` uses the process-wide default.
+    execution_policy: Any = None
+    # Per joint, whether it is prismatic (from the motion group's DH parameters);
+    # lets the standstill estimator compare measured joints in their own unit.
+    prismatic_joints: tuple[bool, ...] | None = None
     motion_group_state_stream_gen: Callable[[], AsyncIterator[api.models.MotionGroupState]]
     # The planned trajectory being executed. Optional: only location-bounded
     # cursor operations need it, one-shot execution does not.

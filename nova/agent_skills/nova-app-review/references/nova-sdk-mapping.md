@@ -221,6 +221,16 @@ if not (await get_bus_io_value([cfg.SIG_CONTACT])).get(cfg.SIG_CONTACT):
 A lost bus under a stop condition pauses the robot and raises `IOConditionUnavailable` rather
 than returning as if the condition fired.
 
+If the controller does not take up a resume (it keeps reporting the old IO pause for
+`resume_detect_s`, 0.5 s, although the signal allows motion), the SDK sends the start once more
+within `resume_window_s` (1 s) of the release. After that it pauses the robot and waits for a new
+edge: the operator sets the signal to pause and releases it again, and only then does the robot
+move. The SDK never starts a robot long after the operator released the signal. With
+`NOVA_EXECUTION_POLICY=strict` or `diagnose` it raises `nova.exceptions.ResumeNotTakenUp` instead. If the
+controller still moves after that pause, `execute()` raises `UnexpectedTrajectoryState`. Flag cell
+logic that assumes the robot always continues after a release; an HMI should tell the operator
+to toggle the signal when the log says "set the signal to pause and release it again".
+
 Several motion groups that move together pause on **one** signal:
 `MultiMotionGroup.execute(trajectory, pause_on_io=enable, resume_on_io_release=True)` attaches it
 to every group and resumes them together through the start barrier; a controller-IO condition is rejected when the groups
@@ -284,7 +294,25 @@ async with Nova() as nova:  # always async with
 
 `nova.exceptions`: planning → `PlanTrajectoryFailed` (`.error`, `.to_pretty_string()`),
 `NoInverseKinematicsSolutionFound` (`.pose`), `InconsistentCollisionScenes`; execution →
-`InitMovementFailed`, `ErrorDuringMovement`, `LoadPlanFailed`.
+`InitMovementFailed`, `ErrorDuringMovement`, `LoadPlanFailed`. `UnexpectedTrajectoryState`
+(an `ErrorDuringMovement`) means the controller reported a state the SDK cannot reconcile with
+the execution; its subclass `ResumeNotTakenUp` is an ignored resume under the `strict` or
+`diagnose` policy (IO-008). `nova.cell.io_condition.IOConditionUnavailable`: a `pause_on_io` signal cannot be
+watched, or the SDK's own pause failed.
+
+How strictly execution reads the controller's state is a process-wide policy, set by environment
+variable (see `nova/cell/movement_controller/policy.py`):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NOVA_EXECUTION_POLICY` | `robust` | `robust` debounces standstill, follows an IO pause the start did not arm, and retries an ignored resume; `strict` reads the raw flag and fails on both; `diagnose` debounces like `robust` but fails on every jitter, unexpected IO pause and ignored resume, to measure how often they happen. Under every preset, `RUNNING` while paused by the user or ended, with no start from the SDK, raises `UnexpectedTrajectoryState` |
+| `NOVA_STANDSTILL_MOTION_VOTES` / `_REST_VOTES` | `3` / `2` | frames needed to accept motion / rest |
+| `NOVA_STANDSTILL_LOCATION_EPSILON` | `1e-6` | location change that counts as motion (`none` disables) |
+| `NOVA_STANDSTILL_JOINT_EPSILON` / `_PRISMATIC_JOINT_EPSILON` | `1e-3` rad / `0.1` mm | joint change that counts as motion (`none` disables) |
+| `NOVA_RESUME_DETECT_MS` / `NOVA_RESUME_WINDOW_MS` | `500` / `1000` | ignored-resume detection and retry window (IO-008) |
+
+Flag an app that sets `strict` or `diagnose` in production without handling
+`UnexpectedTrajectoryState`.
 
 ### ERR-005 · Private SDK access
 
