@@ -84,8 +84,18 @@ class ExecutionContext:
     output_data: dict[str, Any]
     nova: Nova | None
 
-    def __init__(self, robot_cell: RobotCell, stop_event: anyio.Event, nova: Nova | None = None):
+    def __init__(
+        self,
+        robot_cell: RobotCell,
+        stop_event: anyio.Event,
+        nova: Nova | None = None,
+        *,
+        run_id: str | None = None,
+        app_name: str | None = None,
+    ):
         self._robot_cell = robot_cell
+        self.run_id = run_id
+        self.app_name = app_name
         self._stop_event = stop_event
         self.motion_group_recordings = []
         self.output_data = {}
@@ -496,7 +506,11 @@ class ProgramRunner(ABC):
             is_operator_execution_var.set(self._app_name is not None)
 
             self.execution_context = execution_context = ExecutionContext(
-                robot_cell=robot_cell, stop_event=stop_event, nova=self._nova
+                robot_cell=robot_cell,
+                stop_event=stop_event,
+                nova=self._nova,
+                run_id=self._run_id,
+                app_name=self._app_name,
             )
             current_execution_context_var.set(execution_context)
             await self._set_program_state(

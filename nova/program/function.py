@@ -147,8 +147,17 @@ class Program(BaseModel, Generic[Parameters, Return]):
             )
 
         if ctx is None:
+            from nova.program.runner import current_execution_context_var
+
+            execution_context = current_execution_context_var.get(None)
             dataset = await self._load_dataset(nova)
-            ctx = ProgramContext(nova=nova, program_id=self.program_id, dataset=dataset)
+            ctx = ProgramContext(
+                nova=nova,
+                program_id=self.program_id,
+                dataset=dataset,
+                app_name=getattr(execution_context, "app_name", None),
+                run_id=getattr(execution_context, "run_id", None),
+            )
 
         current_program_context_var.set(ctx)
 
