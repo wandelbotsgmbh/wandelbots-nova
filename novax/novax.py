@@ -157,14 +157,12 @@ class Novax:
 
     async def _stop_program(self):
         """
-        Stop the currently running program, if any.
+        Stop all running programs.
         """
         try:
-            program_id = self._program_manager.running_program
-            if program_id:
-                await self._program_manager.stop_program(program_id)
+            await self._program_manager.stop_all_programs()
         except Exception as e:
-            logger.error(f"Failed to stop program: {e}")
+            logger.error(f"Failed to stop programs: {e}")
 
     async def _register_programs(self, program_store: ProgramStore):
         """

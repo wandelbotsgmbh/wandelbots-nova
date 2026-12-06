@@ -120,3 +120,26 @@ def test_simple_program():
     runner = run_program(test_program)
     assert runner.state == api.models.ProgramRunState.COMPLETED
     assert runner.program_run.error is None
+
+
+async def test_cleanup_keeps_controllers_that_other_runs_use():
+    from types import SimpleNamespace
+
+    from nova.program.runner import _acquire_controllers, _cleanup_preconditions
+
+    deleted = []
+
+    async def delete_robot_controller(controller_id):
+        deleted.append(controller_id)
+
+    nova_ = SimpleNamespace(
+        cell=lambda: SimpleNamespace(delete_robot_controller=delete_robot_controller)
+    )
+    preconditions = nova.ProgramPreconditions(controllers=[], cleanup_controllers=True)
+    _acquire_controllers(["shared-ctrl"])  # run A
+    _acquire_controllers(["shared-ctrl"])  # run B
+
+    await _cleanup_preconditions(nova_, preconditions, ["shared-ctrl"])  # A ends
+    assert deleted == []
+    await _cleanup_preconditions(nova_, preconditions, ["shared-ctrl"])  # B ends
+    assert deleted == ["shared-ctrl"]

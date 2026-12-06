@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 import nova
+from nova import api
 from nova.cell.simulation import SimulatedRobotCell
 from novax.program_manager import ProgramManager
 
@@ -95,14 +96,14 @@ async def test_start_program_success():
 
     # Verify no program is running initially
     assert not manager.is_any_program_running
-    assert manager.running_program is None
+    assert manager.running_programs == []
 
     # Start the program
     program_run = await manager.start_program(program_id, inputs={"number_of_steps": 5})
 
     # Verify program is running
     assert manager.is_any_program_running
-    assert manager.running_program == program_id
+    assert manager.running_programs == [program_id]
     assert program_run is not None
 
     # Wait for program to complete
@@ -110,7 +111,7 @@ async def test_start_program_success():
 
     # Verify program completed successfully
     assert not manager.is_any_program_running
-    assert manager.running_program is None
+    assert manager.running_programs == []
 
 
 @pytest.mark.asyncio
@@ -123,9 +124,11 @@ async def test_start_program_when_another_is_running():
     # Start the first program
     await manager.start_program("simple_program_test", inputs={"number_of_steps": 5})
 
-    # Try to start another program while one is running
-    with pytest.raises(RuntimeError):
+    # Try to start the same program again while it is running
+    with pytest.raises(RuntimeError, match="already running"):
         await manager.start_program("simple_program_test")
+    assert manager.running_programs == ["simple_program_test"]
+    await manager.stop_all_programs()
 
 
 @pytest.mark.asyncio
@@ -140,14 +143,14 @@ async def test_stop_running_program():
 
     # Verify program is running
     assert manager.is_any_program_running
-    assert manager.running_program == program_id
+    assert manager.running_programs == [program_id]
 
     # Stop the program
     await manager.stop_program(program_id)
 
     # Verify program is no longer running
     assert not manager.is_any_program_running
-    assert manager.running_program is None
+    assert manager.running_programs == []
 
 
 @pytest.mark.asyncio
@@ -171,12 +174,8 @@ async def test_stop_wrong_program():
     await manager.start_program(program_id_1)
 
     # Try to stop a different program
-    try:
+    with pytest.raises(RuntimeError, match=f"Program {program_id_2} is not running"):
         await manager.stop_program(program_id_2)
-        assert False, "Expected RuntimeError to be raised"
-    except RuntimeError as e:
-        assert f"Program {program_id_2} is not running" in str(e)
-        assert f"Currently running: {program_id_1}" in str(e)
 
 
 @pytest.mark.asyncio
@@ -227,3 +226,121 @@ async def test_get_program():
     # Test getting non-existent program
     non_existent = await manager.get_program("nonexistent")
     assert non_existent is None
+
+
+@nova.program(id="wait_a")
+async def wait_a(ctx: nova.ProgramContext, seconds: float = 0.5) -> str:
+    print("output of a")
+    await asyncio.sleep(seconds)
+    return "a"
+
+
+@nova.program(id="wait_b")
+async def wait_b(ctx: nova.ProgramContext, seconds: float = 0.5) -> str:
+    print("output of b")
+    await asyncio.sleep(seconds)
+    return "b"
+
+
+async def _wait_until_finished(manager: ProgramManager, timeout: float = 10) -> None:
+    for _ in range(int(timeout / 0.05)):
+        if not manager.is_any_program_running:
+            return
+        await asyncio.sleep(0.05)
+    raise TimeoutError("programs did not finish")
+
+
+@pytest.mark.asyncio
+async def test_different_programs_run_in_parallel():
+    manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
+    manager.register_program(wait_a)
+    manager.register_program(wait_b)
+
+    run_a = await manager.start_program("wait_a", inputs={"seconds": 0.5})
+    run_b = await manager.start_program("wait_b", inputs={"seconds": 0.5})
+
+    assert manager.running_programs == ["wait_a", "wait_b"]
+    assert run_a.run != run_b.run
+    await _wait_until_finished(manager)
+    assert manager.running_programs == []
+
+
+def test_parallel_runs_capture_their_own_stdout():
+    from nova.program.runner import PythonProgramRunner
+
+    runner_a = PythonProgramRunner(
+        wait_a, inputs={"seconds": 0.3}, robot_cell_override=SimulatedRobotCell()
+    )
+    runner_b = PythonProgramRunner(
+        wait_b, inputs={"seconds": 0.1}, robot_cell_override=SimulatedRobotCell()
+    )
+    runner_a.start()
+    runner_b.start()
+    runner_a.join()
+    runner_b.join()
+
+    assert runner_a.state == api.models.ProgramRunState.COMPLETED, runner_a.program_run.error
+    assert "output of a" in (runner_a.program_run.stdout or "")
+    assert "output of b" not in (runner_a.program_run.stdout or "")
+    assert "output of b" in (runner_b.program_run.stdout or "")
+    assert "output of a" not in (runner_b.program_run.stdout or "")
+
+
+@pytest.mark.asyncio
+async def test_stop_one_program_leaves_the_other_running():
+    manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
+    manager.register_program(wait_a)
+    manager.register_program(wait_b)
+    await manager.start_program("wait_a", inputs={"seconds": 30})
+    await manager.start_program("wait_b", inputs={"seconds": 1})
+    runner_a, runner_b = manager._runners["wait_a"], manager._runners["wait_b"]
+
+    await manager.stop_program("wait_a")
+
+    assert runner_a.state == api.models.ProgramRunState.STOPPED
+    assert manager.running_programs == ["wait_b"]
+    await _wait_until_finished(manager)
+    assert runner_b.state == api.models.ProgramRunState.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_stop_all_programs_stops_every_run():
+    manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
+    manager.register_program(wait_a)
+    manager.register_program(wait_b)
+    await manager.start_program("wait_a", inputs={"seconds": 30})
+    await manager.start_program("wait_b", inputs={"seconds": 30})
+    runners = dict(manager._runners)
+
+    await manager.stop_all_programs()
+
+    assert manager.running_programs == []
+    assert {r.state for r in runners.values()} == {api.models.ProgramRunState.STOPPED}
+
+
+def test_running_program_is_deprecated():
+    manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
+    with pytest.deprecated_call():
+        assert manager.running_program is None
+
+
+@pytest.mark.asyncio
+async def test_stop_all_programs_continues_after_a_failing_stop(monkeypatch):
+    manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
+    manager.register_program(wait_a)
+    manager.register_program(wait_b)
+    await manager.start_program("wait_a", inputs={"seconds": 30})
+    await manager.start_program("wait_b", inputs={"seconds": 30})
+    runner_a, runner_b = manager._runners["wait_a"], manager._runners["wait_b"]
+    join_a = runner_a.join
+
+    def failing_join():
+        join_a()
+        raise RuntimeError("robot did not stop")
+
+    monkeypatch.setattr(runner_a, "join", failing_join)
+
+    await manager.stop_all_programs()
+
+    assert runner_b.state == api.models.ProgramRunState.STOPPED
+    assert manager.running_programs == []
