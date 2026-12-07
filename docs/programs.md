@@ -107,6 +107,48 @@ Key points:
   running. Use `virtual_controller(...)` for a simulated robot, or real controllers on
   your instance.
 
+### Program outputs
+
+A program can return a result. Its return type becomes the program's output schema, and
+the returned value is validated and delivered to whoever started the run:
+
+```python
+from pydantic import BaseModel
+
+import nova
+from nova.types import Pose
+
+
+class PickResult(BaseModel):
+    picked: bool
+    grasp_pose: Pose
+
+
+@nova.program
+async def pick(ctx: nova.ProgramContext) -> PickResult:
+    ...
+    return PickResult(picked=True, grasp_pose=Pose((400, 0, 200, 0, 3.14, 0)))
+```
+
+- **Pydantic model** (`-> PickResult`): the output schema is the model's JSON schema, and
+  the output is the model's JSON dump.
+- **Any other type** (`-> float`, `-> list[Pose]`, ...): it is wrapped in an object with one
+  field `result`, e.g. `-> float` returning `3.5` gives the output `{"result": 3.5}`.
+- **No annotation or `-> None`**: the program has no output schema and no output.
+- `nova.types.Pose` appears in schemas in its wire format, like the NOVA API `Pose`:
+  `{"position": [x, y, z], "orientation": [rx, ry, rz]}`. Input and output schemas use the
+  same format.
+
+The output schema is published as `output_schema` in the cell's program store and by the
+NOVAx endpoints `GET /programs` and `GET /programs/{program}`. When a run completes, its
+output is sent as `output` on the COMPLETED run event on the NATS subject
+`nova.v2.cells.{cell}.programs`; events in other states have no `output`. Locally,
+`run_program(...)` returns a runner whose `program_run.output` holds it.
+
+The run fails (state FAILED) if the returned value does not match the return type, or if
+its JSON is larger than **128 KiB**. For larger data, store it elsewhere, e.g. in an object
+store, and return a reference to it.
+
 ## 2. Run it locally (no app needed)
 
 To iterate quickly without scaffolding an app, serve your programs straight from a short
