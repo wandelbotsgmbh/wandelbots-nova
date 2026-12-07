@@ -167,7 +167,9 @@ class TestRequestAssembly:
             multi_collision_free({"a": (1.0,) * 6}, algorithm=algorithm), tcp={"a": "flange"}
         )
 
-        group.get_setup.assert_awaited_once_with(tcp_name="flange")
+        group.get_setup.assert_awaited_once_with(
+            tcp_name="flange", external_tool_coordinate_system_name=None
+        )
         assert _request_of(api_client).algorithm_settings.max_iterations == 42
 
     async def test_pose_target_resolves_ik_nearest_to_start(self):
@@ -263,3 +265,12 @@ class TestResponse:
         planner = MultiMotionGroupPlanner({"a": _motion_group(api_client, "a")})
         with pytest.raises(ValueError, match="no trajectory"):
             await planner.plan(multi_collision_free({"a": (1.0,) * 6}))
+
+    async def test_multi_waypoint_path__spans_one_location_unit(self):
+        # RRT reports one location unit per waypoint (0..2 here); one action is one unit.
+        api_client = _gateway(_ok("a"))
+        planner = MultiMotionGroupPlanner({"a": _motion_group(api_client, "a")})
+
+        result = await planner.plan(multi_collision_free({"a": (1.0,) * 6}))
+
+        assert result.locations == [0.0, 0.5, 1.0]

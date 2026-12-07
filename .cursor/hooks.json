@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "g=\"$(git rev-parse --show-toplevel 2>/dev/null)/.agents/hooks/dev-loop-gate.sh\"; if [ -f \"$g\" ]; then exec bash \"$g\" --cursor; fi; echo \"{\\\"permission\\\":\\\"allow\\\"}\"",
+        "timeout": 10
+      }
+    ]
+  }
+}

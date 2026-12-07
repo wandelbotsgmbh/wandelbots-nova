@@ -19,6 +19,7 @@ Source: <https://github.com/wandelbotsgmbh/wandelbots-nova> (`nova/` package, `e
 | `nova.utils.io.wait_for_bus_io` and controller `wait_for_bool_io` have no timeout | IO-002, ASY-002 | Wrap in `asyncio.timeout` (below) |
 | `Nova()` / `cell.controller()` have no connect timeout or retry | LIFE-003 | Wrap in `asyncio.timeout` + bounded retry (below) |
 | `@nova.program` registry silently replaces duplicate ids | STR-001 | Give every program an explicit unique `id=` |
+| Before `resume_on_io_release` exists, `execute(..., pause_on_io=...)` returns at an IO pause and nothing resumes it | IO-008 | Stop conditions: fine as is. Motion enable: upgrade the SDK and pass `resume_on_io_release=True` |
 
 Report the workaround as the fix and mention the gap in one line. Do not invent SDK parameters.
 
@@ -51,6 +52,11 @@ async def execute(mg, trajectory, tcp, actions):
 
 Cancelling (or timing out) the task that awaits `execute` / `plan_and_execute` stops the robot.
 Treat a `TimeoutError` from `execute` as a fault: the robot stopped mid-path.
+
+An execute with a resuming `pause_on_io` (IO-008) blocks for as long as the signal withholds
+motion, so this timeout also bounds the pause. Size it for the longest pause the cell accepts
+without operator action (it ends the motion as a fault), or keep the timeout per motion and
+bound the pause separately in the cell logic.
 
 Symbols: `nova.MotionGroup.plan`, `.execute`, `.plan_and_execute` (`nova/cell/motion_group.py`,
 `nova/cell/robot_cell.py`).
@@ -161,6 +167,80 @@ async def wait_for_signal(io: str, expected: bool, timeout_s: float) -> None:
 already holds. It needs a connected NATS client (`nova.nats`). Controller IO equivalent:
 `wait_for_bool_io(io, value)`, same wrapping.
 
+### IO-008 · IO pause vs. stop condition
+
+Check the installed SDK first; the meaning of `pause_on_io` depends on it:
+
+```bash
+uv run python -c "import inspect, nova; print('resume_on_io_release' in str(inspect.signature(nova.cell.MotionGroup.execute)))"
+```
+
+- `True`: `pause_on_io` is still a stop condition by default — `execute()` returns where the
+  robot stopped. A motion-enable signal must pass `resume_on_io_release=True`; then `execute()`
+  waits while the condition holds and continues to the target once it clears. The SDK resumes
+  with a new start, not with the controller's `PauseOnIO.auto_resume`.
+- `False`: `execute()` returns at the IO pause and nothing resumes it — a stop condition. A
+  motion-enable signal does not work as intended there; the robot stays at the pause location.
+
+Flag `resume_on_io_release=True` on a sensor condition (contact, part present, force): it drives
+on into the part once the reading drops. Some pre-release builds resumed by default; code written
+against them that omits the argument now stops instead of resuming.
+
+Motion enable (the robot moves only while the PLC signal is `True`; a lost bus reads `False`):
+
+```python
+from nova.cell import motion_enable_signal
+
+enable = motion_enable_signal(cfg.SIG_MOTION_ENABLE)  # bus IO by default
+await mg.plan_and_execute(actions, tcp, pause_on_io=enable, resume_on_io_release=True)
+```
+
+For a bus-IO condition the SDK also pauses the robot itself if the bus-IO service goes away (the
+controller then stops evaluating the condition), and raises `IOConditionUnavailable` if the
+signal cannot be observed at all (no NATS connection) — before the robot moves.
+
+Stop condition (move until contact, then decide):
+
+```python
+from nova import api
+from nova.actions import linear
+from nova.utils.io import get_bus_io_value
+
+contact = api.models.PauseOnIO(
+    io=api.models.IOBooleanValue(io=cfg.SIG_CONTACT, value=True),
+    comparator=api.models.Comparator.COMPARATOR_EQUALS,
+    io_origin=api.models.IOOrigin.BUS_IO,
+)
+# resume_on_io_release defaults to False: the call returns at the stop.
+await mg.plan_and_execute([linear(probe_end, settings=SLOW)], tcp, pause_on_io=contact)
+# Returned where the robot stopped: contact, or the end of the probe path. Check which.
+if not (await get_bus_io_value([cfg.SIG_CONTACT])).get(cfg.SIG_CONTACT):
+    raise RuntimeError("No contact within the probe distance")
+```
+
+A lost bus under a stop condition pauses the robot and raises `IOConditionUnavailable` rather
+than returning as if the condition fired.
+
+If the controller does not take up a resume (it keeps reporting the old IO pause for
+`resume_detect_s`, 0.5 s, although the signal allows motion), the SDK sends the start once more
+within `resume_window_s` (1 s) of the release. After that it pauses the robot and waits for a new
+edge: the operator sets the signal to pause and releases it again, and only then does the robot
+move. The SDK never starts a robot long after the operator released the signal. With
+`NOVA_EXECUTION_POLICY=strict` or `diagnose` it raises `nova.exceptions.ResumeNotTakenUp` instead. If the
+controller still moves after that pause, `execute()` raises `UnexpectedTrajectoryState`. Flag cell
+logic that assumes the robot always continues after a release; an HMI should tell the operator
+to toggle the signal when the log says "set the signal to pause and release it again".
+
+Several motion groups that move together pause on **one** signal:
+`MultiMotionGroup.execute(trajectory, pause_on_io=enable, resume_on_io_release=True)` attaches it
+to every group and resumes them together through the start barrier; a controller-IO condition is rejected when the groups
+span controllers. Per-group signals are for groups that move independently.
+
+Symbols: `nova.cell.motion_enable_signal`, `nova.cell.IOConditionWatcher` (gate non-motion steps
+on the same signal), `nova.cell.io_condition.IOConditionUnavailable`, `resume_on_io_release` on
+`MotionGroup.execute` / `plan_and_execute` / `MultiMotionGroup.execute`. Example:
+`examples/pause_on_signal.py`.
+
 ### IO-003 / SAF-009 · Bulk IO
 
 `nova.utils.io.get_bus_io_value([...])` reads several bus IOs in one request;
@@ -214,7 +294,25 @@ async with Nova() as nova:  # always async with
 
 `nova.exceptions`: planning → `PlanTrajectoryFailed` (`.error`, `.to_pretty_string()`),
 `NoInverseKinematicsSolutionFound` (`.pose`), `InconsistentCollisionScenes`; execution →
-`InitMovementFailed`, `ErrorDuringMovement`, `LoadPlanFailed`.
+`InitMovementFailed`, `ErrorDuringMovement`, `LoadPlanFailed`. `UnexpectedTrajectoryState`
+(an `ErrorDuringMovement`) means the controller reported a state the SDK cannot reconcile with
+the execution; its subclass `ResumeNotTakenUp` is an ignored resume under the `strict` or
+`diagnose` policy (IO-008). `nova.cell.io_condition.IOConditionUnavailable`: a `pause_on_io` signal cannot be
+watched, or the SDK's own pause failed.
+
+How strictly execution reads the controller's state is a process-wide policy, set by environment
+variable (see `nova/cell/movement_controller/policy.py`):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NOVA_EXECUTION_POLICY` | `robust` | `robust` debounces standstill, follows an IO pause the start did not arm, and retries an ignored resume; `strict` reads the raw flag and fails on both; `diagnose` debounces like `robust` but fails on every jitter, unexpected IO pause and ignored resume, to measure how often they happen. Under every preset, `RUNNING` while paused by the user or ended, with no start from the SDK, raises `UnexpectedTrajectoryState` |
+| `NOVA_STANDSTILL_MOTION_VOTES` / `_REST_VOTES` | `3` / `2` | frames needed to accept motion / rest |
+| `NOVA_STANDSTILL_LOCATION_EPSILON` | `1e-6` | location change that counts as motion (`none` disables) |
+| `NOVA_STANDSTILL_JOINT_EPSILON` / `_PRISMATIC_JOINT_EPSILON` | `1e-3` rad / `0.1` mm | joint change that counts as motion (`none` disables) |
+| `NOVA_RESUME_DETECT_MS` / `NOVA_RESUME_WINDOW_MS` | `500` / `1000` | ignored-resume detection and retry window (IO-008) |
+
+Flag an app that sets `strict` or `diagnose` in production without handling
+`UnexpectedTrajectoryState`.
 
 ### ERR-005 · Private SDK access
 

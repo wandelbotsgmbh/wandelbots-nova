@@ -47,6 +47,10 @@ is_operator_execution_var: contextvars.ContextVar[bool] = contextvars.ContextVar
 # needs to change somehow
 class ProgramRun(api.models.ProgramRun):
     output_data: dict[str, Any] = {}
+    output: dict[str, Any] | None = Field(
+        default=None,
+        description="Return value of a completed Python program, serialized per its output schema",
+    )
 
 
 # Define maximum length for error messages in ProgramStatus
@@ -74,6 +78,10 @@ class ProgramStatus(BaseModel):
         default=None, description="The RFC3339 timestamp of the end time of the program run"
     )
     timestamp: datetime = Field(description="The RFC3339 timestamp when the message was created")
+    output: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Return value of the program, only set when the state is COMPLETED",
+    )
 
 
 # TODO: should provide a number of tools to the program to control the execution of the program
@@ -190,6 +198,7 @@ class ProgramRunner(ABC):
         """
         program_id = program.program_id
 
+        self._viewer = program._viewer
         self._run_id = str(uuid.uuid4())
         self._program_id = program_id
         self._preconditions = program.preconditions
@@ -257,6 +266,9 @@ class ProgramRunner(ABC):
             start_time=self._program_run.start_time,
             end_time=self._program_run.end_time,
             timestamp=timestamp.now_utc(),
+            output=self._program_run.output
+            if self._program_run.state is api.models.ProgramRunState.COMPLETED
+            else None,
         )
 
     @property
@@ -462,6 +474,12 @@ class ProgramRunner(ABC):
         robot_cell: RobotCell | None = None
 
         try:
+            if self._viewer is not None:
+                from nova.viewers import get_viewer_manager
+
+                # Active for this run only, so other programs' viewers stay out of it.
+                get_viewer_manager().activate_viewer(self._viewer)
+
             if self._robot_cell_override:
                 robot_cell = self._robot_cell_override
                 # Even in tests/simulation we provide a Nova instance so program wrappers
@@ -508,7 +526,7 @@ class ProgramRunner(ABC):
                         on_state_change=on_state_change,
                         nova=self._nova,
                     )
-                    await self._run(execution_context)
+                    output = self._serialize_output(await self._run(execution_context))
                 except anyio.get_cancelled_exc_class() as exc:  # noqa: F841
                     # Program was stopped
                     logger.info(f"Program {self.program_id} run {self.run_id} cancelled")
@@ -552,6 +570,7 @@ class ProgramRunner(ABC):
                         )
                     elif self._program_run.state is api.models.ProgramRunState.RUNNING:
                         # Program was completed
+                        self._program_run.output = output
                         await self._set_program_state(
                             state=api.models.ProgramRunState.COMPLETED,
                             on_state_change=on_state_change,
@@ -578,13 +597,23 @@ class ProgramRunner(ABC):
                 api.models.ProgramRunState.FAILED, on_state_change, self._nova
             )
         finally:
-            if self._nova is not None:
-                await _cleanup_preconditions(
-                    nova=self._nova,
-                    preconditions=self._preconditions,
-                    controller_ids=created_controller_ids,
-                )
-                await self._nova.close()
+            try:
+                if self._nova is not None:
+                    await _cleanup_preconditions(
+                        nova=self._nova,
+                        preconditions=self._preconditions,
+                        controller_ids=created_controller_ids,
+                    )
+                    await self._nova.close()
+            finally:
+                if self._viewer is not None:
+                    from nova.viewers import get_viewer_manager
+
+                    get_viewer_manager().cleanup_viewer(self._viewer)
+
+    def _serialize_output(self, result: Any) -> dict[str, Any] | None:
+        """Turn the value returned by `_run` into the run output. Runners without outputs keep None."""
+        return None
 
     @abstractmethod
     async def _run(self, execution_context: ExecutionContext):
@@ -617,6 +646,9 @@ class PythonProgramRunner(ProgramRunner):
 
     async def _run(self, execution_context: ExecutionContext) -> Any:
         return await self.program(nova=execution_context.nova, **(self._inputs or {}))
+
+    def _serialize_output(self, result: Any) -> dict[str, Any] | None:
+        return self.program.serialize_output(result)
 
 
 def _log_future_result(future: Future):

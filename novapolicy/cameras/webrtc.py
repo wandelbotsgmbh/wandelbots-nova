@@ -1,11 +1,7 @@
-"""WebRTC camera implementation.
+"""WebRTC cameras: the ``WebRTCCameras`` factory and its ``WebRTCDevice`` camera sources.
 
-Provides ``WebRTCCameras`` factory and ``WebRTCDevice`` — a ``CameraSource``
-implementation that connects to cameras via WebRTC signaling.
-
-The policy never starts or stops hardware streams — it only creates WebRTC
-sessions to receive frames.  If the stream is not running, an exception is
-raised after the connect timeout.
+Only receives frames; the camera server starts and stops the streams. A stream that is not
+running raises after the connect timeout.
 """
 
 from __future__ import annotations
@@ -13,36 +9,39 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+import importlib
 import logging
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import requests
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
+    from aiortc import MediaStreamTrack
     from numpy.typing import NDArray
 
 logger = logging.getLogger(__name__)
 
-# Optional imports — aiortc is heavy and not always needed
-_aiortc_available = False
+ResizeMode = Literal["stretch", "crop"]
+
+# aiortc is optional
+_aiortc: ModuleType | None
 try:
-    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
-    from aiortc.mediastreams import MediaStreamError
+    _aiortc = importlib.import_module("aiortc")
     import av.logging
 
     av.logging.set_level(av.logging.ERROR)
-    _aiortc_available = True
 except ImportError:
-    # aiortc is an optional dependency; WebRTC camera support stays disabled.
-    pass
+    _aiortc = None
 
 
 def _require_aiortc() -> None:
     """Raise if aiortc is not installed."""
-    if not _aiortc_available:
+    if _aiortc is None:
         msg = "aiortc is required for WebRTC cameras. Install with: pip install aiortc"
         raise ModuleNotFoundError(msg)
 
@@ -74,12 +73,7 @@ class WebRTCCameraConfig:
 
 
 class WebRTCConnection:
-    """Manages a single WebRTC peer connection with background frame reception.
-
-    Only performs WebRTC signaling (offer/answer).  Never calls
-    ``stream/start`` or ``stream/stop`` — the hardware stream is managed
-    externally by the camera server.
-    """
+    """One WebRTC peer connection (signaling only), receiving frames in the background."""
 
     def __init__(self, name: str, config: WebRTCCameraConfig) -> None:
         self._name = name
@@ -140,13 +134,20 @@ class WebRTCConnection:
 
     async def _setup_webrtc(self, api_url: str, cfg: WebRTCCameraConfig) -> None:
         """WebRTC offer/answer exchange."""
+        _require_aiortc()
+        from aiortc import (  # ruff: ignore[import-outside-top-level]
+            RTCConfiguration,
+            RTCPeerConnection,
+            RTCSessionDescription,
+        )
+
         self._pc = RTCPeerConnection(
             configuration=RTCConfiguration(iceServers=[]),
         )
 
         @self._pc.on("track")
-        def on_track(track: object) -> None:
-            if hasattr(track, "kind") and track.kind == "video":
+        def on_track(track: MediaStreamTrack) -> None:
+            if track.kind == "video":
                 self._receive_task = asyncio.ensure_future(self._receive_frames(track))
 
         resp = await asyncio.to_thread(
@@ -180,11 +181,16 @@ class WebRTCConnection:
     # Frame reception
     # ------------------------------------------------------------------
 
-    async def _receive_frames(self, track: object) -> None:
+    async def _receive_frames(self, track: MediaStreamTrack) -> None:
         """Receive frames and store the latest (thread-safe)."""
-        try:
+        from aiortc.mediastreams import MediaStreamError  # ruff: ignore[import-outside-top-level]
+        from av import VideoFrame  # ruff: ignore[import-outside-top-level]
+
+        try:  # ruff: ignore[too-many-statements-in-try-clause]
             while True:
-                frame = await track.recv()  # type: ignore[union-attr]
+                frame = await track.recv()
+                if not isinstance(frame, VideoFrame):
+                    continue
                 img = frame.to_ndarray(format="rgb24")
 
                 with self._frame_lock:
@@ -204,20 +210,27 @@ class WebRTCConnection:
 # ---------------------------------------------------------------------------
 
 
-def _resize_frame(frame: NDArray[Any], width: int, height: int) -> NDArray[Any]:
-    """Resize a single (H, W, 3) frame using Pillow (no system lib dependencies)."""
-    from PIL import Image  # noqa: PLC0415
+def _resize_frame(
+    frame: NDArray[Any], width: int, height: int, *, crop: bool = False
+) -> NDArray[Any]:
+    """Resize a single (H, W, 3) frame using Pillow (no system lib dependencies).
 
+    ``crop``: first centre-crop to the target aspect ratio, so nothing is stretched.
+    """
+    from PIL import Image  # ruff: ignore[import-outside-top-level]
+
+    if crop:
+        h, w = frame.shape[:2]
+        crop_w, crop_h = min(w, round(h * width / height)), min(h, round(w * height / width))
+        x0, y0 = (w - crop_w) // 2, (h - crop_h) // 2
+        frame = frame[y0 : y0 + crop_h, x0 : x0 + crop_w]
     img = Image.fromarray(frame)
-    img = img.resize((width, height), Image.LANCZOS)
+    img = img.resize((width, height), Image.Resampling.LANCZOS)
     return np.asarray(img)
 
 
 class WebRTCDevice:
-    """A single WebRTC camera device implementing the CameraSource protocol.
-
-    Created by ``WebRTCCameras.device()``.  Do not instantiate directly.
-    """
+    """One WebRTC camera, a ``CameraSource``; created by ``WebRTCCameras.device()``."""
 
     def __init__(
         self,
@@ -225,10 +238,12 @@ class WebRTCDevice:
         *,
         frame_history: int = 1,
         resize: tuple[int, int] | None = None,
+        resize_mode: ResizeMode = "stretch",
     ) -> None:
         self._config = config
         self._frame_history = frame_history
         self._resize = resize  # (width, height) or None
+        self._crop = resize_mode == "crop"
         self._connection: WebRTCConnection | None = None
         self._buffer: list[NDArray[Any]] = []
 
@@ -248,6 +263,22 @@ class WebRTCDevice:
         Raises:
             RuntimeError: If not connected, no frame available, or frame is stale.
         """
+        frame = self._read_latest_frame(max_age_s)
+        if self._frame_history <= 1:
+            return frame
+
+        self._buffer.append(frame)
+        if len(self._buffer) > self._frame_history:
+            self._buffer.pop(0)
+        while len(self._buffer) < self._frame_history:
+            self._buffer.insert(0, self._buffer[0])
+        return np.stack(self._buffer, axis=0)
+
+    def get_latest_frame(self, max_age_s: float = 30.0) -> NDArray[Any]:
+        """Return the latest cached frame without advancing policy frame history."""
+        return self._read_latest_frame(max_age_s)
+
+    def _read_latest_frame(self, max_age_s: float) -> NDArray[Any]:
         if self._connection is None:
             msg = f"Camera '{self._config.device_id}' not connected"
             raise RuntimeError(msg)
@@ -263,17 +294,8 @@ class WebRTCDevice:
             raise RuntimeError(msg)
 
         if self._resize is not None:
-            frame = _resize_frame(frame, self._resize[0], self._resize[1])
-
-        if self._frame_history <= 1:
-            return frame
-
-        self._buffer.append(frame)
-        if len(self._buffer) > self._frame_history:
-            self._buffer.pop(0)
-        while len(self._buffer) < self._frame_history:
-            self._buffer.insert(0, self._buffer[0])
-        return np.stack(self._buffer, axis=0)
+            frame = _resize_frame(frame, self._resize[0], self._resize[1], crop=self._crop)
+        return frame
 
     async def disconnect(self) -> None:
         """Disconnect from the camera stream."""
@@ -289,27 +311,10 @@ class WebRTCDevice:
 
 
 class WebRTCCameras:
-    """Factory for WebRTC camera sources.
+    """Factory for WebRTC camera sources; the camera server sets resolution and fps.
 
-    The camera server controls resolution, fps, and stream lifecycle.
-    This factory only creates WebRTC sessions to receive frames.
-
-    If ``resize`` is set, frames are resized on read using ``cv2.INTER_AREA``
-    (best quality for downscaling).  This adds ~0.3ms per frame.
-
-    Usage::
-
-        cameras = WebRTCCameras(
-            api_url="http://192.168.1.22:9100",
-            resize=(256, 256),
-        )
-
-        schema = PolicySchema(
-            observations=[
-                Observation.image("cam_left", source=cameras.device("315122271048")),
-                Observation.image("cam_right", source=cameras.device("319522063360")),
-            ],
-        )
+    ``resize=(w, h)`` resizes frames on read (Lanczos); ``resize_mode="crop"`` centre-crops to
+    the target aspect ratio first, ``"stretch"`` (default) does not.
     """
 
     def __init__(
@@ -317,10 +322,12 @@ class WebRTCCameras:
         api_url: str,
         *,
         resize: tuple[int, int] | None = None,
+        resize_mode: ResizeMode = "stretch",
         frame_history: int = 1,
     ) -> None:
         self._api_url = api_url
         self._resize = resize
+        self._resize_mode: ResizeMode = resize_mode
         self._frame_history = frame_history
 
     def device(self, device_id: str, *, frame_history: int | None = None) -> WebRTCDevice:
@@ -338,4 +345,5 @@ class WebRTCCameras:
             cfg,
             frame_history=frame_history or self._frame_history,
             resize=self._resize,
+            resize_mode=self._resize_mode,
         )

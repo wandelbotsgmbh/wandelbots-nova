@@ -1,24 +1,7 @@
-"""Rerun visualization for policy execution.
+"""Live Rerun visualization of policy execution and jogging (``docs/rerun.md``).
 
-Visualizes in real-time:
-- 3D robot meshes moving with actual joint positions (via RobotVisualizer)
-- Action chunk targets as orange TCP line strips (via DH FK)
-- Actual TCP trail as green path (tracking accuracy)
-- Camera images in dedicated 2D panels
-- Joint position timeseries
-- Inspectable action chunk text logs
-
-Usage: Pass ``viewer=nova.viewers.Rerun()`` to the ``@nova.program`` decorator.
-Fully decoupled — zero overhead when no viewer is active.
-
-Module structure:
-- constants.py  — shared colors, widths, helpers
-- blueprint.py  — Rerun blueprint layout
-- observation.py — per-step state logging (robot mesh, trail, joints)
-- action_chunk.py — action chunk visualization (line strips + text)
-- streaming.py  — continuous state streaming between policy steps
-- images.py     — camera image logging
-- logger.py     — main PolicyRerunLogger orchestrator
+Active only when ``viewer=nova.viewers.Rerun()`` is passed to ``@nova.program``; otherwise
+nothing here runs.
 """
 
 from novapolicy.rerun.logger import PolicyRerunLogger
@@ -27,9 +10,10 @@ from novapolicy.rerun.logger import PolicyRerunLogger
 def _is_rerun_active() -> bool:
     """Check if a Rerun viewer is active."""
     try:
-        from nova.viewers import get_viewer_manager  # noqa: PLC0415
+        from nova.viewers import Rerun, get_viewer_manager  # ruff: ignore[import-outside-top-level]
 
-        return get_viewer_manager().has_active_viewers
+        viewer = get_viewer_manager().get_viewer(Rerun)
+        return viewer is not None and viewer.is_configured
     except (ImportError, AttributeError):
         return False
 

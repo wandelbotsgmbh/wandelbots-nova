@@ -10,13 +10,13 @@ from nova.cell import virtual_controller
 from nova.core.nova import Nova
 from nova.program.function import Program as DecoratedProgram
 from nova.program.function import ProgramPreconditions
+from nova.program.store import ProgramDescriptor, ProgramStore
+from nova.types import Pose
 from novax import Novax
 
 
-async def get_from_nats(program_id: str, cell_id: str = "cell") -> api.models.Program:
+async def get_from_nats(program_id: str, cell_id: str = "cell") -> ProgramDescriptor:
     """Get a single program from NATS using ProgramStore."""
-    from nova.program.store import ProgramStore
-
     async with Nova() as nova:
         cell = nova.cell(cell_id)
         store = ProgramStore(cell=cell)
@@ -26,10 +26,8 @@ async def get_from_nats(program_id: str, cell_id: str = "cell") -> api.models.Pr
         return program
 
 
-async def get_all_from_nats(cell_id: str = "cell") -> list[api.models.Program]:
+async def get_all_from_nats(cell_id: str = "cell") -> list[ProgramDescriptor]:
     """Get all programs from NATS using ProgramStore."""
-    from nova.program.store import ProgramStore
-
     async with Nova() as nova:
         cell = nova.cell(cell_id)
         store = ProgramStore(cell=cell)
@@ -37,21 +35,21 @@ async def get_all_from_nats(cell_id: str = "cell") -> list[api.models.Program]:
         return programs
 
 
-async def get_from_novax(client: TestClient, program_id: str) -> api.models.Program | None:
+async def get_from_novax(client: TestClient, program_id: str) -> ProgramDescriptor | None:
     """Get a single program from Novax REST API using FastAPI TestClient."""
     loop = asyncio.get_running_loop()
     response = await loop.run_in_executor(None, lambda: client.get(f"/programs/{program_id}"))
     if response.status_code != 200:
         return None
-    return api.models.Program(**response.json())
+    return ProgramDescriptor(**response.json())
 
 
-async def get_all_from_novax(client: TestClient) -> list[api.models.Program]:
+async def get_all_from_novax(client: TestClient) -> list[ProgramDescriptor]:
     """Get all programs from Novax REST API using FastAPI TestClient."""
     loop = asyncio.get_running_loop()
     response = await loop.run_in_executor(None, lambda: client.get("/programs"))
     if response.status_code == 200:
-        return [api.models.Program(**program) for program in response.json()]
+        return [ProgramDescriptor(**program) for program in response.json()]
     return []
 
 
@@ -87,8 +85,8 @@ async def get_all_from_discovery_service(cell: str = "cell") -> list[api.models.
 
 
 def filter_programs_by_name(
-    programs: list[api.models.Program], id: str, app: str
-) -> api.models.Program | None:
+    programs: list[ProgramDescriptor], id: str, app: str
+) -> ProgramDescriptor | None:
     """Filter a list of programs by name and app."""
     for program in programs:
         if program.program == id and program.app == app:
@@ -97,7 +95,7 @@ def filter_programs_by_name(
 
 
 def assert_program_definition_matches(
-    expected_program: DecoratedProgram | None, found_program: api.models.Program | None
+    expected_program: DecoratedProgram | None, found_program: ProgramDescriptor | None
 ) -> None:
     """Helper function to assert that a program definition matches the expected program."""
     if expected_program is None:
@@ -112,6 +110,7 @@ def assert_program_definition_matches(
     assert expected_program.name == found_program.name
     assert expected_program.description == found_program.description
     assert expected_program.input_json_schema == found_program.input_schema
+    assert expected_program.output_json_schema == found_program.output_schema
     assert (
         expected_program.preconditions.model_dump(mode="json")
         if expected_program.preconditions
@@ -296,3 +295,38 @@ async def test_empty_program_registry():
         programs = await get_all_from_novax(client)
         assert isinstance(programs, list)
         assert len(programs) == 0
+
+
+class PickResult(BaseModel):
+    picked: bool
+    grasp_pose: Pose
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_program_definition_with_output_schema():
+    """The output schema is served by NOVAx and stored in the program store."""
+    novax = Novax()
+    app = novax.create_app()
+
+    @nova.program(id="program_with_output_schema", name="Pick")
+    async def pick(ctx: nova.ProgramContext) -> PickResult:
+        return PickResult(picked=True, grasp_pose=Pose((1, 2, 3, 0, 0, 0)))
+
+    novax.register_program(pick)
+    novax.include_programs_router(app)
+
+    with TestClient(app) as client:
+        await verify_program_definition_all_sources(client, pick)
+
+        stored = await get_from_nats(pick.program_id)
+        assert stored.output_schema == pick.output_json_schema
+        assert stored.output_schema is not None
+        assert stored.output_schema["$defs"]["Pose"]["required"] == ["position", "orientation"]
+
+        async with Nova() as nova_client:
+            kv = await nova_client.nats.jetstream().key_value("nova_cells_cell_programs")
+            entry = await kv.get(f"novax.{pick.program_id}")
+            assert entry.value is not None
+            legacy = api.models.Program.model_validate_json(entry.value)
+        assert legacy.program == pick.program_id

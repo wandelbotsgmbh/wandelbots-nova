@@ -1,46 +1,59 @@
-"""PolicyExecutor — runs one policy episode via waypoint jogging."""
+"""PolicyExecutor — runs one policy episode via action chunk streaming."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
 import contextlib
 from dataclasses import dataclass
 from enum import StrEnum
+import gc
 import logging
 import time
 from typing import TYPE_CHECKING, Any
 
 from novapolicy.cameras.manager import CameraManager
-from novapolicy.chunking import (
-    apply_relative_mode,
-    chunk_duration_s,
-    placement,
-    trim_chunk,
-)
-from novapolicy.estop import EstopMonitor, check_estop, check_sessions, triggered_stop_condition
-from novapolicy.io import IOStreamManager
-from novapolicy.jogging.waypoint_session import WaypointJoggingSession
+from novapolicy.mapping.relative import apply_relative_mode
+from novapolicy.pipeline.base import split_pipeline
+from novapolicy.pipeline.defaults import default_pipeline
+from novapolicy.pipeline.modules.endpoint_ramp import EndpointRamp
+from novapolicy.pipeline.modules.timeline import TimestepTimeline
+from novapolicy.pipeline.placement import is_single_step, placement, trim_chunk
+from novapolicy.providers.base import PolicyClient
+from novapolicy.transport.io import IOStreamManager
+from novapolicy.transport.lifecycle import SessionLifecycle, move_to_start_joint_position
+from novapolicy.transport.state import first_fired
 from novapolicy.types import (
     ActionChunk,
+    ActionChunkConfig,
+    ContinuousExecution,
     EmergencyStopError,
+    ExecutionMode,
     MotionError,
+    SequentialExecution,
     StopContext,
-    WaypointConfig,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine, Sequence
+
     from nova.cell.motion_group import MotionGroup
     from nova.types import RobotState
-    from novapolicy.policy_client import PolicyClient
+    from novapolicy.mapping.schema import PolicySchema
     from novapolicy.rerun import PolicyRerunLogger
-    from novapolicy.schema import PolicySchema
+    from novapolicy.transport.clock import ServerMs
+    from novapolicy.transport.session import ActionChunkSession
     from novapolicy.types import StopCondition
 
-# Type for bare async policy functions
-_PolicyFn = Callable[[dict[str, Any]], Coroutine[Any, Any, dict[str, float] | ActionChunk]]
-
 logger = logging.getLogger(__name__)
+
+_ASYNC_REPLACEMENT_LEAD_STEPS = 1
+_DEFAULT_ACTION_CHUNK_CONFIG = ActionChunkConfig()
+_DEFAULT_EXECUTION = SequentialExecution()
+
+# Default freshness bound for the policy's camera frames, and the deadline for one inference
+# (ADR 0018).
+_DEFAULT_CAMERA_MAX_AGE_S = 1.0
+_DEFAULT_INFERENCE_TIMEOUT_S = 30.0
 
 
 class Phase(StrEnum):
@@ -75,88 +88,141 @@ class ExecutionResult:
     """Last observed robot state (per motion group). Useful to know where the robot stopped."""
 
 
-class PolicyExecutor:
-    """Runs one policy episode: observe → query policy → send actions → repeat.
+def _check_execution_mode(
+    execution: ExecutionMode, policy: PolicyClient, pipeline: Sequence[object]
+) -> None:
+    """Raise ``ValueError`` for a setup the executor would run wrongly (contracts T12); warn
+    for one it runs as asked but rarely as meant."""
+    if [type(m) for m in pipeline] == [type(m) for m in default_pipeline()]:
+        logger.warning(
+            "The pipeline is the joggers' default (default_pipeline() without arguments): no "
+            "Bridge or JointClamp. For the executor use default_pipeline(execution=..., policy=...)"
+        )
+    queue = any(isinstance(m, TimestepTimeline) for m in policy.default_modules)
+    if not isinstance(execution, SequentialExecution):
+        if any(isinstance(m, EndpointRamp) for m in pipeline):
+            logger.warning(
+                "EndpointRamp brings every chunk to rest, so in ContinuousExecution the arm stops "
+                "at each replacement; leave it out unless that is meant"
+            )
+        if queue and not any(isinstance(m, TimestepTimeline) for m in pipeline):
+            raise ValueError(
+                f"{type(policy).__name__} numbers its steps: put its default_modules (a "
+                "TimestepTimeline) in the pipeline, or use default_pipeline(execution=..., "
+                "policy=...)"
+            )
+        return
+    if queue:
+        raise ValueError(
+            f"{type(policy).__name__} replaces its plan step by step and requires "
+            "ContinuousExecution. For SequentialExecution drop the queue: the policy without "
+            "QueuedPolicyClient"
+        )
 
-    The policy is a pure function: obs → actions. It never signals "done".
-    Execution runs until timeout_s expires or stop() is called externally.
-    """
+
+def resolve_actions(
+    schema: PolicySchema, chunk: ActionChunk, states: dict[str, RobotState]
+) -> ActionChunk:
+    """A policy's raw chunk as the executor sends it (contracts M4): inverse operators, relative
+    targets composed with ``states``, TCP targets in the world. For dry runs, after
+    ``await schema.load_coordinate_systems()``."""
+    chunk = schema.apply_inverse_ops(chunk)  # NOVA units, rotation vectors, policy frames
+    chunk = apply_relative_mode(
+        chunk,
+        schema.policy_frame_states(states),
+        schema.relative_motion_groups(),
+        schema.relative_tcp_deltas(),
+    )
+    return schema.tcp_targets_to_world(chunk)
+
+
+class PolicyExecutor:
+    """Runs one policy episode: observe → query policy → send actions → repeat, until the
+    timeout, a stop condition or :meth:`stop`; the policy never signals "done"."""
 
     def __init__(
         self,
         schema: PolicySchema,
-        policy: _PolicyFn | PolicyClient,
+        policy: PolicyClient,
         *,
         stop_conditions: list[StopCondition] | None = None,
         timeout_s: float = 0,
-        camera_max_age_s: float = 30.0,
-        motion: WaypointConfig | None = None,
-        policy_rate_hz: float = -1,
-        n_action_steps: int = 0,
+        camera_max_age_s: float = _DEFAULT_CAMERA_MAX_AGE_S,
+        inference_timeout_s: float = _DEFAULT_INFERENCE_TIMEOUT_S,
+        motion: ActionChunkConfig = _DEFAULT_ACTION_CHUNK_CONFIG,
+        execution: ExecutionMode = _DEFAULT_EXECUTION,
+        n_action_steps: int | None = None,
+        start_joint_position: dict[MotionGroup, list[float]] | None = None,
+        pipeline: Sequence[object] | None = None,
     ) -> None:
         """Create a policy executor.
 
         Args:
             schema: Observation/action schema defining robot topology.
-            policy: Async callable or PolicyClient that maps observations to actions.
+            policy: PolicyClient that maps observations to actions.
             stop_conditions: Optional checks run each tick; one returning ``True``
                 stops the run normally (its name appears in ``result.reason``).
-            timeout_s: Maximum execution duration in seconds. 0 = no timeout.
-            camera_max_age_s: Maximum allowed age of a camera frame before raising.
-            motion: Waypoint jogging configuration. Defaults to WaypointConfig().
-            policy_rate_hz: Controls timing between policy calls.
-                -1 (default): Wait for each chunk to finish executing before
-                    calling the policy again. Use for sequential policies that
-                    do not support RTC.
-                0: Call the policy as fast as possible (no sleep between calls).
-                    Each new chunk immediately replaces the previous one.
-                >0: Call the policy at this fixed rate (Hz). Each new chunk
-                    replaces the previous one mid-execution. Use for RTC
-                    policies (e.g. 20 Hz with GR00T RTC enabled).
-            n_action_steps: Number of steps from each action chunk to execute.
-                0 (default): Execute all steps returned by the policy.
-                >0: Trim to first N steps (receding horizon). Later steps
-                have higher prediction uncertainty and are discarded.
-                The policy still predicts the full action_horizon (e.g. 16)
-                which is used internally for RTC warm-starting.
+            timeout_s: Maximum execution duration [s]; 0 = no timeout.
+            camera_max_age_s: Default freshness bound for the policy's camera frames [s]; a
+                channel overrides it with ``Observation.image(..., max_age_s=...)``. An older
+                frame ends the run with ``RuntimeError``.
+            inference_timeout_s: Deadline for one ``get_actions`` call [s]; 0 = none. A
+                liveness guard, not a real-time bound.
+            motion: Action chunk streaming configuration.
+            execution: ``SequentialExecution`` settles each chunk before the next inference;
+                ``ContinuousExecution`` replaces the lookahead as fast as possible or at its rate.
+            n_action_steps: Steps executed from each chunk: ``None`` the policy's own horizon if
+                it declares one, else all; ``0`` all; ``N > 0`` the first N (contracts M6).
+            start_joint_position: Joint positions per motion group to PTP-move to first.
+            pipeline: The modules between the policy's chunk and NOVA, in order, exactly as
+                given; ``None`` runs :func:`~novapolicy.pipeline.defaults.default_pipeline`. To
+                add one, extend that list with the same execution and policy, e.g.
+                ``[*default_pipeline(execution=execution, policy=policy), EaseIn(duration_s=1.0)]``.
+                Each motion group runs its own copy.
         """
+        if pipeline is None:
+            pipeline = default_pipeline(execution=execution, policy=policy)
+        split_pipeline(pipeline)  # refuse a misordered pipeline before anything moves
+        self._pipeline = tuple(pipeline)
         self._schema = schema
         self._motion_groups = schema.get_motion_groups()
 
-        # Accept bare async function as policy (no wrapper needed)
-        if callable(policy) and not hasattr(policy, "get_actions"):
-            from novapolicy.policy_client import CallbackPolicyClient  # noqa: PLC0415
+        if not isinstance(policy, PolicyClient):
+            msg = "policy must be a PolicyClient; wrap callbacks with CallbackPolicyClient"
+            raise TypeError(msg)
+        self._policy = policy
 
-            self._policy: PolicyClient = CallbackPolicyClient(policy)
-        else:
-            self._policy = policy
-
-        self._motion: WaypointConfig = motion or WaypointConfig()
+        self._start_joint_position = start_joint_position
         self._stop_conditions = stop_conditions or []
         self._timeout_s = timeout_s
-        self._policy_rate_hz = policy_rate_hz
+        if inference_timeout_s < 0:
+            raise ValueError("inference_timeout_s must not be negative")
+        self._inference_timeout_s = inference_timeout_s
+        if not isinstance(execution, ExecutionMode):
+            raise TypeError("execution must be SequentialExecution or ContinuousExecution")
+        self._execution = execution
         self._n_action_steps_cfg = n_action_steps
 
-        # RTC produces overlapping chunks whose seam backdate is only honored in
-        # overlapping placement (policy_rate_hz >= 0). In wait-for-chunk mode
-        # (-1) the backdate would be silently dropped and seams would not
-        # connect — reject the contradictory combination up front.
-        if self._policy_rate_hz < 0 and getattr(self._policy, "rtc", None) is not None:
-            msg = (
-                f"RTC is enabled on the policy but policy_rate_hz={self._policy_rate_hz} "
-                "(wait-for-chunk). RTC requires overlapping placement: set "
-                "policy_rate_hz to 0 (ASAP) or a fixed rate (>0 Hz)."
-            )
-            raise ValueError(msg)
+        _check_execution_mode(execution, self._policy, self._pipeline)
 
-        self._sessions: dict[str, WaypointJoggingSession] = {}
+        self._lifecycle = SessionLifecycle(
+            config=motion, stop_conditions=self._stop_conditions, pipeline=self._pipeline
+        )
+        self._sessions: dict[str, ActionChunkSession] = self._lifecycle.sessions
         self._cameras = CameraManager(camera_max_age_s)
         self._stop_event = asyncio.Event()
         self._last_obs: dict[str, Any] | None = None
-        self._estop_monitor: EstopMonitor | None = None
         self._io_streams = IOStreamManager(self._motion_groups, schema.io_keys_by_controller())
         self._io_tasks: set[asyncio.Task[None]] = set()
+        self._effect_error: BaseException | None = None
+        """The first error of an IO write or computed action run without motion; ends the run."""
+        self._observed_at_ms: dict[str, ServerMs | None] = {}
+        self._observed_clock_ms: dict[str, ServerMs] = {}
+        self._gc_frozen = False
+        self._start_time: float | None = None
+        """When the first inference ended, after the policy's preparation; ``None`` before."""
         self._rerun: PolicyRerunLogger | None = None
+        self._logged_first_images = False
 
         self.status = ExecutorStatus()
         self.result: ExecutionResult | None = None
@@ -179,12 +245,7 @@ class PolicyExecutor:
         return self._last_obs
 
     async def run(self) -> ExecutionResult:
-        """Run execution, blocking until timeout or stop.
-
-        Public lifecycle shell: resets state, drives the :class:`Phase` state
-        machine (mapping errors to ``Phase.ERROR``), and guarantees
-        :meth:`_cleanup` runs. The actual orchestration lives in
-        :meth:`_run_episode`.
+        """Run one episode, blocking until it ends; an error sets ``Phase.ERROR`` and re-raises.
 
         Returns:
             ExecutionResult on normal termination (timeout, stopped, or a
@@ -197,22 +258,14 @@ class PolicyExecutor:
         """
         self._stop_event.clear()
         self.result = None
+        self._effect_error = None
         self.status = ExecutorStatus(phase=Phase.CONNECTING, message="Connecting...")
         try:
             await self._run_episode()
-        except (MotionError, EmergencyStopError) as exc:
-            self.status = ExecutorStatus(
-                phase=Phase.ERROR,
-                step=self.status.step,
-                message=str(exc),
-            )
-            raise
         except Exception as exc:
-            self.status = ExecutorStatus(
-                phase=Phase.ERROR,
-                step=self.status.step,
-                message=f"{type(exc).__name__}: {exc}",
-            )
+            typed = isinstance(exc, (MotionError, EmergencyStopError))
+            message = str(exc) if typed else f"{type(exc).__name__}: {exc}"
+            self.status = ExecutorStatus(phase=Phase.ERROR, step=self.status.step, message=message)
             raise
         finally:
             await self._cleanup()
@@ -226,17 +279,8 @@ class PolicyExecutor:
         self._stop_event.set()
 
     async def _cleanup(self) -> None:
-        """Outer teardown — always runs, even if ``_run_episode`` setup throws.
-
-        Owns the resources allocated *before* and *around* ``_run_episode``:
-        the jogging sessions, pending IO write tasks, and the policy
-        connection. Also performs the final status reset and result logging.
-        """
-        for session in self._sessions.values():
-            with contextlib.suppress(MotionError, EmergencyStopError, OSError, RuntimeError):
-                await session.stop()
-
-        # Wait for pending IO tasks
+        """Outer teardown, always run: pending IO write tasks, the policy connection, the
+        final status and result logging."""
         if self._io_tasks:
             await asyncio.gather(*self._io_tasks, return_exceptions=True)
             self._io_tasks.clear()
@@ -246,7 +290,7 @@ class PolicyExecutor:
         with contextlib.suppress(OSError, RuntimeError):
             await self._policy.close()
 
-        if self.status.phase not in (Phase.ERROR, Phase.COMPLETED):
+        if self.status.phase not in {Phase.ERROR, Phase.COMPLETED}:
             self.status = ExecutorStatus(phase=Phase.IDLE)
 
         if self.result is not None:
@@ -262,56 +306,75 @@ class PolicyExecutor:
     # -------------------------------------------------------------------------
 
     async def _run_episode(self) -> None:
-        """Orchestrate one episode: create sessions, loop observe→act, tear down.
+        """Create the sessions, run the observe-act loop and tear down: after a normal end the
+        sessions drain, after an error they stop at once (contracts T10)."""
+        for group_id, session in self._build_sessions().items():
+            session.add_state_observer(
+                lambda state, ts_ms, _generated, group_id=group_id: self._schema.observe_state(
+                    group_id, state.joints, ts_ms / 1000.0
+                )
+            )
 
-        The ``finally`` here owns only the resources started *inside* this
-        method (rerun logger, e-stop monitor, cameras, IO streams). Sessions
-        and the policy connection are released by :meth:`_cleanup`, which
-        ``run`` guarantees runs even if this method throws during setup.
+        failed = settled = False
+        try:
+            await self._start()
+            result = await self._settle(await self._execute())
+            settled = True
+            self._complete(result)
+        except Exception:
+            failed = True
+            raise
+        finally:
+            if self._gc_frozen:
+                gc.unfreeze()
+                self._gc_frozen = False
+            await self._lifecycle.close(drain=not (failed or settled))  # settled: drained
+            if self._cameras.active:
+                await self._cameras.disconnect()
+            await self._schema.stop_sources()
+            await self._io_streams.stop()
 
-        Exceptions (MotionError, EmergencyStopError) propagate
-        to :meth:`run`.
-        """
-        # Create and start sessions
-        for mg in self._motion_groups:
-            self._sessions[mg.id] = self._create_session(mg)
+    async def _settle(self, result: ExecutionResult) -> ExecutionResult:
+        """After a normal end, let the effects already started finish, then the sessions drain:
+        the last chunks' IO and computed actions run meanwhile, and one that raises ends the
+        run with its error after all (contracts T7)."""
+        await self._finish_effects()
+        await self._lifecycle.drain()
+        _ = self._lifecycle.check()
+        return result
 
+    def _complete(self, result: ExecutionResult) -> None:
+        """End a run that ended normally, its effects finished and its sessions drained: keep
+        the result and report completion."""
+        self.result = result
+        if self._rerun is not None:
+            self._rerun.log_completion(result.reason, result.steps, result.duration_s)
+        self.status.phase = Phase.COMPLETED
+
+    async def _start(self) -> None:
+        """Connect the policy and let it check the schema, move to the start position, connect
+        cameras, IO and sources, and start the sessions with their monitoring; returns once the
+        server acknowledged them. A schema the policy refuses fails before anything moves
+        (ADR 0014)."""
+        await self._policy.connect(self.mg_ids)
+        await self._policy.validate_schema(self._schema)
+        await move_to_start_joint_position(self._start_joint_position)
         image_sources = self._schema.image_sources
         if image_sources:
             logger.info("Connecting cameras...")
-            await self._cameras.connect(image_sources)
+            await self._cameras.connect(image_sources, self._schema.image_max_age_s)
             logger.info("All cameras ready")
-
-        for session in self._sessions.values():
-            await session.start()
-
-        try:
-            await self._io_streams.start()
-            self._io_streams.wire_to_sessions(self._sessions)
-            await self._policy.connect(self.mg_ids)
-            await self._policy.validate_schema(self._schema)
-            self._estop_monitor = EstopMonitor(self._motion_groups)
-            await self._estop_monitor.start()
-            await self._init_rerun()
-            if self._rerun is not None:
-                self._rerun.start_streaming(self._sessions)
-            # Wait for sessions to be ready (server acknowledged init)
-            for session in self._sessions.values():
-                await session.wait_ready()
-            self.result = await self._execute()
-            self._log_completion()
-            self.status.phase = Phase.COMPLETED
-        finally:
-            # Release only what this method started; sessions + policy are
-            # handled by _cleanup() in run()'s finally.
-            if self._rerun is not None:
-                await self._rerun.stop_streaming()
-            if self._estop_monitor is not None:
-                await self._estop_monitor.stop()
-                self._estop_monitor = None
-            if self._cameras.active:
-                await self._cameras.disconnect()
-            await self._io_streams.stop()
+        await self._lifecycle.start_sessions()
+        await self._io_streams.start()
+        self._io_streams.wire_to_sessions(self._sessions)
+        await self._schema.load_coordinate_systems()
+        await self._schema.start_sources()
+        self._rerun = await self._lifecycle.start_monitoring(
+            camera_names=self._cameras.names,
+            tcp=self._schema.tcp,
+            image_reader=self._cameras.read_latest_frames if self._cameras.active else None,
+        )
+        await self._lifecycle.wait_ready()
 
     # -------------------------------------------------------------------------
     # Observe → act loop
@@ -322,115 +385,224 @@ class PolicyExecutor:
 
         Raises MotionError, EmergencyStopError directly.
         """
-        step = 0
-        start_time = time.monotonic()
-        last_obs: dict[str, Any] | None = None
+        self._start_time = None
+        self._last_obs = None
+        self.status.message = "Preparing policy..."
 
-        self.status.phase = Phase.EXECUTING
-        self.status.message = "Running policy..."
-
-        # Determine timing mode
-        # -1 = wait for chunk, 0 = as fast as possible, >0 = fixed rate
-        fixed_rate_period = 1.0 / self._policy_rate_hz if self._policy_rate_hz > 0 else 0.0
+        fixed_rate_period = (
+            1.0 / self._execution.rate_hz
+            if isinstance(self._execution, ContinuousExecution)
+            and self._execution.rate_hz is not None
+            else 0.0
+        )
+        tick_due: float | None = None  # when the current tick was due on the fixed-rate grid
 
         while not self._stop_event.is_set():
-            # Always yield once per iteration so stop()/other tasks make progress
-            # even when the policy and sleeps below complete synchronously
-            # (e.g. dt_ms=0 with policy_rate_hz<=0, or a local in-process policy).
+            # Yield every iteration, so stop() runs even when the policy answers synchronously.
             await asyncio.sleep(0)
 
-            if self._timeout_s > 0 and (time.monotonic() - start_time) >= self._timeout_s:
-                return _result("timeout", step, start_time, last_obs)
+            self._check_effects()
+            termination = self._termination_result()
+            if termination is not None:
+                return termination
 
             tick_start = time.monotonic()
 
-            # Observe
             robot_states = self._observe()
             if not robot_states:
-                await asyncio.sleep(0.01)  # retry shortly
+                await asyncio.sleep(0.01)
                 continue
-            images = self._cameras.read() if self._cameras.active else None
-            self._last_obs = robot_states
-            last_obs = robot_states
+            action = await self._observe_and_infer(robot_states)
+            if self.status.step == 0 and self._start_time is not None:
+                tick_start = self._start_time  # the first tick starts after the preparation
+            termination = await self._send_policy_action(action, robot_states)
+            if termination is not None:
+                return termination
+            self.status.step += 1
 
-            # Rerun: log observation
-            if self._rerun is not None:
-                self._rerun.log_observation(robot_states, step)
-                if images:
-                    self._rerun.log_images(images)
+            # Raises on a fault; a stop condition firing on a session tick ends the run normally.
+            self._check_effects()
+            stopped_by = self._lifecycle.check()
+            if stopped_by is not None:
+                return self._result(f"stop condition: {stopped_by}")
 
-            # Query policy → send to robot
-            action = await self._policy.get_actions(
-                robot_states,
-                self._schema,
-                images,
-                self._all_io_values or None,
+            tick_due = tick_start if tick_due is None else tick_due
+            tick_due = await self._wait_after_send(tick_due, fixed_rate_period)
+
+        return self._result("stopped")
+
+    def _result(self, reason: str) -> ExecutionResult:
+        """The run's result, ending now: its steps, the time since :attr:`_start_time` and the
+        last observation."""
+        now = time.monotonic()
+        start = self._start_time if self._start_time is not None else now
+        return ExecutionResult(
+            reason=reason, steps=self.status.step, duration_s=now - start, last_state=self._last_obs
+        )
+
+    def _synchronize_policy_action_timestep(self) -> None:
+        """Tell a timestep queue which of its steps it may still replace: the one after the step
+        the sessions are executing now (read from the controller's clock)."""
+        executing = max((s.executing_action_timestep for s in self._sessions.values()), default=-1)
+        if executing >= 0:
+            self._policy.synchronize_action_timestep(executing + _ASYNC_REPLACEMENT_LEAD_STEPS)
+
+    def _bridges_in_queue(self) -> dict[str, list[list[float]]]:
+        """Each session's bridge in the chunk just queued: its steps up to the policy's first."""
+        bridges: dict[str, list[list[float]]] = {}
+        for group_id, session in self._sessions.items():
+            queued = session.queued_chunk
+            if queued is not None and queued.start_step > 0:
+                bridges[group_id] = queued.steps[: queued.start_step + 1]
+        return bridges
+
+    async def _send_policy_action(
+        self, action: ActionChunk, robot_states: dict[str, RobotState]
+    ) -> ExecutionResult | None:
+        """Trim, place and send one chunk. Returns a result when the run ends here."""
+        trimmed = trim_chunk(action, self._n_action_steps)
+        stopped_by = self._check_stop_conditions_pre_send(trimmed, robot_states)
+        if stopped_by is not None:
+            return self._result(f"stop condition: {stopped_by}")
+
+        step = self.status.step
+        if self._rerun is not None:
+            self._rerun.log_action_chunk(action, step, n_action_steps=self._n_action_steps)
+        self._send(trimmed, action)
+        # The sessions' Bridge module, if any, put a bridge in front of the policy's steps.
+        bridges = self._bridges_in_queue()
+        if bridges and self._rerun is not None:
+            self._rerun.log_bridge_chunk(
+                ActionChunk(
+                    joints={g: b for g, b in bridges.items() if g in trimmed.joints},
+                    tcp={g: b for g, b in bridges.items() if g in trimmed.tcp},
+                    dt_ms=trimmed.dt_ms,
+                ),
+                step,
             )
-            await self._schema.run_computed_actions(action)
-            action = self._apply_relative_mode(action, robot_states)
-            stopped_by = self._check_stop_conditions_pre_send(action, robot_states)
-            if stopped_by is not None:
-                return _result(f"stop condition: {stopped_by}", step, start_time, last_obs)
+        return None
 
-            # Rerun: log full action chunk (includes discarded tail for visualization)
-            if self._rerun is not None:
-                self._rerun.log_action_chunk(action, step, n_action_steps=self._n_action_steps)
+    async def _observe_and_infer(self, robot_states: dict[str, RobotState]) -> ActionChunk:
+        """Read the cameras, prepare on the first tick, and query the policy.
 
-            trimmed = trim_chunk(action, self._n_action_steps)
-            self._send(trimmed)
-            step += 1
-            self.status.step = step
+        Sets :attr:`_start_time` on the first tick, after policy preparation, so model loading
+        is excluded from the execution timeout.
 
-            # Check failures — raises directly on error
-            check_sessions(self._sessions)
-            check_estop(self._estop_monitor)
+        Raises:
+            RuntimeError: A camera frame or the inference missed its deadline.
+        """
+        images = None
+        if self._cameras.active:
+            try:
+                images = self._cameras.read()
+            except RuntimeError as exc:
+                msg = f"Stale policy input (camera: {exc})"
+                raise RuntimeError(msg) from exc
+        if images and not self._logged_first_images:
+            shapes = {key: getattr(image, "shape", None) for key, image in images.items()}
+            logger.info("First policy camera frames: %s", shapes)
+            self._logged_first_images = True
+        self._last_obs = robot_states
+        if self._rerun is not None:
+            self._rerun.log_observation(robot_states, self.status.step)
+            if images:
+                self._rerun.log_images(images)
 
-            # A stop condition firing on a session tick ends the run normally.
-            stopped_by = triggered_stop_condition(self._sessions)
-            if stopped_by is not None:
-                return _result(f"stop condition: {stopped_by}", step, start_time, last_obs)
+        if self._start_time is None:
+            await self._policy.prepare(
+                robot_states, self._schema, images, self._io_streams.all_values or None
+            )
+            self._freeze_setup_objects()
+            self._start_time = time.monotonic()
+            self.status.phase = Phase.EXECUTING
+            self.status.message = "Running policy..."
 
-            await self._wait_after_send(trimmed, tick_start, start_time, fixed_rate_period)
+        return await self._infer(robot_states, images)
 
-        return _result("stopped", step, start_time, last_obs)
+    def _freeze_setup_objects(self) -> None:
+        """Collect, then freeze everything allocated so far out of garbage collection until
+        :meth:`_run_episode` unfreezes it (ADR 0007)."""
+        gc.collect()
+        gc.freeze()
+        self._gc_frozen = True
 
-    async def _wait_after_send(
+    async def _infer(
         self,
-        trimmed: ActionChunk,
-        tick_start: float,
-        start_time: float,
-        fixed_rate_period: float,
-    ) -> None:
-        """Pace the loop after a chunk is sent, per the configured timing mode."""
-        if self._policy_rate_hz < 0:
-            # Wait for the full chunk duration before next inference.
-            chunk_s = chunk_duration_s(trimmed)
-            if chunk_s > 0:
-                await self._sleep_interruptible(chunk_s, start_time)
-        elif self._policy_rate_hz > 0:
-            # Fixed-rate: sleep for the remainder of the period.
-            # Each new chunk replaces the previous one mid-execution.
-            elapsed = time.monotonic() - tick_start
-            sleep_time = fixed_rate_period - elapsed
-            if sleep_time > 0:
-                await asyncio.sleep(sleep_time)
-        # else: policy_rate_hz == 0 → no sleep, call as fast as possible
+        robot_states: dict[str, RobotState],
+        images: dict[str, Any] | None,
+    ) -> ActionChunk:
+        """Synchronize a queue, request its action under the executor's inference deadline, and
+        apply relative targets."""
+        try:
+            self._synchronize_policy_action_timestep()
+            async with asyncio.timeout(self._inference_timeout_s or None):
+                action = await self._policy.get_actions(
+                    robot_states, self._schema, images, self._io_streams.all_values or None
+                )
+            if action.resolved:
+                return action
+            return resolve_actions(self._schema, action, robot_states)
+        except TimeoutError as exc:
+            msg = f"Stale policy input (inference exceeded {self._inference_timeout_s:.0f}s)"
+            raise RuntimeError(msg) from exc
 
-    async def _sleep_interruptible(self, duration_s: float, exec_start: float) -> None:
-        """Sleep for duration_s but wake early on stop or timeout."""
-        end = time.monotonic() + duration_s
-        while time.monotonic() < end:
+    def _termination_result(self) -> ExecutionResult | None:
+        if self._timed_out():
+            return self._result("timeout")
+        stopped_by = self._lifecycle.stop_condition
+        if stopped_by is not None:
+            return self._result(f"stop condition: {stopped_by}")
+        return None
+
+    def _timed_out(self) -> bool:
+        """Whether the run has used up ``timeout_s`` since :attr:`_start_time`."""
+        start = self._start_time
+        return start is not None and 0 < self._timeout_s <= time.monotonic() - start
+
+    async def _wait_after_send(self, tick_due: float, fixed_rate_period: float) -> float:
+        """Pace the loop after a send; returns when the next tick is due.
+
+        Sequential execution waits for the sessions to settle. A fixed rate sleeps until the next
+        tick on an absolute grid, which restarts when more than a period behind (ADR 0006).
+        """
+        if isinstance(self._execution, SequentialExecution):
+            await self._wait_until_sessions_settled()
+            return time.monotonic()
+        if fixed_rate_period <= 0:
+            return time.monotonic()
+        next_due = tick_due + fixed_rate_period
+        delay = next_due - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        elif delay < -fixed_rate_period:
+            return time.monotonic()
+        return next_due
+
+    async def _wait_until_sessions_settled(self) -> None:
+        """Wait until every queued chunk was sent, its last step is past and the robot stands
+        still (or reports ``PAUSED_BY_USER``); see executor.md, "Detecting standstill"."""
+        target_chunks = {
+            group_id: session.queued_chunk_count for group_id, session in self._sessions.items()
+        }
+        while True:
             if self._stop_event.is_set():
                 return
-            if self._timeout_s > 0 and (time.monotonic() - exec_start) >= self._timeout_s:
+            if self._timed_out():
                 return
-            check_sessions(self._sessions)
-            check_estop(self._estop_monitor)
-            remaining = end - time.monotonic()
-            await asyncio.sleep(min(0.05, max(0, remaining)))
+            if self._effect_error is not None or self._lifecycle.check() is not None:
+                return
+
+            if all(
+                session.scheduled.chunk_count >= target_chunks[group_id]
+                and session.last_server_timestamp_ms >= session.scheduled.until_server_ms
+                and (session.is_at_standstill or session.jogging_state == "PAUSED_BY_USER")
+                for group_id, session in self._sessions.items()
+            ):
+                return
+            await asyncio.sleep(0.01)
 
     # -------------------------------------------------------------------------
-    # Session operations (inlined from former PolicyRunner)
+    # Session operations
     # -------------------------------------------------------------------------
 
     def _observe(self) -> dict[str, Any]:
@@ -440,21 +612,30 @@ class PolicyExecutor:
             state = session.current_state
             if state is not None:
                 result[group_id] = state
+                # When the observation was taken on the session clock: the clock estimate for
+                # multi-step chunks, the state's own timestamp for one-step ones (ADR 0003).
+                self._observed_clock_ms[group_id] = session.estimated_server_timestamp_ms
+                measured_ms = session.current_state_server_ms
+                self._observed_at_ms[group_id] = (
+                    measured_ms
+                    if measured_ms is not None
+                    else session.estimated_server_timestamp_ms
+                )
         return result
 
     def _check_stop_conditions_pre_send(
         self, chunk: ActionChunk, robot_states: dict[str, RobotState]
     ) -> str | None:
-        """Evaluate stop conditions against the intended action before sending.
-
-        Gives conditions visibility into what the policy intends to do (target
-        positions + IO writes) so they can stop before execution. Returns the
-        name of the first condition that fired (``True``), or ``None``.
-        """
+        """Evaluate stop conditions against the chunk's targets and IO before it is sent; returns
+        the name of the first condition that fired, or ``None``."""
         if not self._stop_conditions:
             return None
 
-        for group_id in {*chunk.joints, *chunk.tcp}:
+        group_ids = {*chunk.joints, *chunk.tcp}
+        if chunk.ios:
+            group_ids.update(chunk.ios)
+
+        for group_id in group_ids:
             state = robot_states.get(group_id)
             if state is None:
                 continue
@@ -467,124 +648,125 @@ class PolicyExecutor:
                 prev_state=None,
                 dt=0.0,
                 motion_group_id=group_id,
-                io_values=self._all_io_values,
+                io_values=self._io_streams.all_values,
                 target_joints=target_joints,
                 target_ios=target_ios,
             )
-            for condition in self._stop_conditions:
-                if condition(ctx):
-                    return getattr(condition, "__name__", repr(condition))
+            fired = first_fired(self._stop_conditions, ctx)
+            if fired is not None:
+                return fired
         return None
 
-    def _send(self, chunk: ActionChunk) -> None:
-        """Send an action chunk to the motion groups.
+    def _send(self, chunk: ActionChunk, effects: ActionChunk) -> None:
+        """Hand an action chunk to each motion group's session, placed by
+        :func:`novapolicy.pipeline.placement.placement` (the session's modules may still move it).
 
-        Placement (relative vs. absolute, with optional RTC seam backdate) is
-        decided per session by :func:`novapolicy.chunking.placement`; the "now"
-        component is resolved at yield time inside the session. For overlapping
-        mode to keep the robot moving, ``(horizon - seam_backdate_steps) *
-        dt_ms`` must exceed the inference latency (increase dt_ms or cut latency
-        otherwise).
+        The IO and computed actions of ``effects`` (the policy's chunk) run when the policy's
+        first step is due: a moving group's IO with its own step, the computed actions with the
+        first moving group's; the rest at once (contracts T7). IO is written before the
+        computed actions.
         """
-        place = placement(chunk, policy_rate_hz=self._policy_rate_hz)
-        for group_id, steps in chunk.joints.items():
+        place = placement(chunk, execution=self._execution)
+        moving = [*chunk.joints, *chunk.tcp]
+        # Every group's steps first: a bad one must not leave another group's chunk queued.
+        for group_id, steps in [*chunk.joints.items(), *chunk.tcp.items()]:
+            session = self._sessions.get(group_id)
+            if session is not None:
+                session.check_steps(steps)
+        for group_id, steps in [*chunk.joints.items(), *chunk.tcp.items()]:
             session = self._sessions.get(group_id)
             if session is None:
                 logger.warning("Unknown motion group in chunk: %s", group_id)
                 continue
+            run = self._effects(effects, [group_id], computed=group_id == moving[0])
             session.update_chunk(
                 steps=steps,
                 dt_ms=chunk.dt_ms,
-                anchor_ms=place.anchor_ms,
-                anchor_offset_steps=place.anchor_offset_steps,
+                first_timestamp_ms=place.first_timestamp_ms,
+                action_timestep=chunk.action_timestep,
+                extend_buffer=place.hold,
+                lead=place.lead,
+                observed_at_ms=self._observed_ms(group_id, chunk) if place.lead else None,
+                when_due=None if run is None else (0, run),
+                retained_prefix_steps=chunk.retained_prefix_steps,
             )
+        idle = [group_id for group_id in effects.ios or {} if group_id not in moving]
+        run = self._effects(effects, idle, computed=not moving)
+        if run is not None:
+            task = asyncio.create_task(run())
+            self._io_tasks.add(task)
+            task.add_done_callback(self._effect_done)
 
-        for group_id, raw_tcp_steps in chunk.tcp.items():
-            session = self._sessions.get(group_id)
-            if session is None:
-                logger.warning("Unknown motion group in TCP chunk: %s", group_id)
-                continue
-            session.update_chunk(
-                steps=raw_tcp_steps,
-                dt_ms=chunk.dt_ms,
-                anchor_ms=place.anchor_ms,
-                anchor_offset_steps=place.anchor_offset_steps,
-            )
+    def _effect_done(self, task: asyncio.Task[None]) -> None:
+        """Forget a finished effects task, keeping its error, the first one only, for
+        :meth:`_check_effects` (contracts T7: a hook that raises ends the run)."""
+        self._io_tasks.discard(task)
+        if task.cancelled() or self._effect_error is not None:
+            return
+        self._effect_error = task.exception()
 
-        if chunk.ios:
-            for group_id, ios in chunk.ios.items():
-                session = self._sessions.get(group_id)
-                if session is None:
-                    continue
-                task = asyncio.create_task(session.write_ios(ios))
-                self._io_tasks.add(task)
-                task.add_done_callback(self._io_tasks.discard)
+    def _check_effects(self) -> None:
+        """Raise the error of an IO write or computed action that ran without motion."""
+        if self._effect_error is not None:
+            raise self._effect_error
 
-    def _create_session(self, mg: MotionGroup) -> WaypointJoggingSession:
-        """Create a waypoint jogging session for a motion group."""
+    async def _finish_effects(self) -> None:
+        """At a normal end, let the effects already started finish and raise the first error,
+        so one of the last tick ends the run like any other."""
+        tasks = list(self._io_tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for task in tasks:
+            self._effect_done(task)
+        self._check_effects()
+
+    def _observed_ms(self, group_id: str, chunk: ActionChunk) -> ServerMs | None:
+        """When the observation behind ``chunk`` was taken, on the server's clock; ``None`` in
+        sequential execution, where the send is the reference (the robot was at rest)."""
+        if isinstance(self._execution, SequentialExecution):
+            return None
+        if is_single_step(chunk):
+            return self._observed_at_ms.get(group_id)
+        return self._observed_clock_ms.get(group_id)
+
+    def _effects(
+        self, effects: ActionChunk, group_ids: list[str], *, computed: bool
+    ) -> Callable[[], Coroutine[Any, Any, None]] | None:
+        """Write the IO of ``group_ids``, then, if ``computed``, run the chunk's computed
+        actions (interim, ADR 0005); ``None`` when there is nothing to run."""
+        writes = [
+            (self._sessions[group_id], ios)
+            for group_id in group_ids
+            if group_id in self._sessions and (ios := (effects.ios or {}).get(group_id))
+        ]
+        computed = computed and self._schema.has_computed_actions
+        if not writes and not computed:
+            return None
+
+        async def run() -> None:
+            for session, ios in writes:
+                await session.write_ios(ios)
+            if computed:
+                await self._schema.run_computed_actions(effects)
+
+        return run
+
+    def _build_sessions(self) -> dict[str, ActionChunkSession]:
+        """A fresh session per motion group: TCP poses for the schema's TCP action groups,
+        joints for the rest."""
         tcp_groups = self._schema.tcp_action_groups()
-        mode = "cartesian" if mg.id in tcp_groups else "joint"
-        tcp = self._schema.tcp
-        if mode == "cartesian":
-            tcp = tcp_groups.get(mg.id) or self._schema.tcp
-
-        return WaypointJoggingSession(
-            motion_group=mg,
-            config=self._motion,
-            tcp=tcp,
-            stop_conditions=self._stop_conditions,
-            mode=mode,
-        )
+        return self._lifecycle.build({
+            mg: (
+                "cartesian" if mg.id in tcp_groups else "joint",
+                tcp_groups.get(mg.id) or self._schema.tcp,
+            )
+            for mg in self._motion_groups
+        })
 
     @property
     def _n_action_steps(self) -> int:
-        """Number of action steps to execute from each chunk (0 = all)."""
-        return self._n_action_steps_cfg
-
-    def _apply_relative_mode(self, chunk: ActionChunk, states: dict[str, Any]) -> ActionChunk:
-        """Convert relative (delta) action targets to absolute (see chunking)."""
-        return apply_relative_mode(chunk, states, self._schema.relative_motion_groups())
-
-    @property
-    def _all_io_values(self) -> dict[str, object]:
-        """Merged IO values across all controller streams."""
-        return self._io_streams.all_values
-
-    # -------------------------------------------------------------------------
-    # Rerun visualization (lazy, zero-cost when viewer not active)
-    # -------------------------------------------------------------------------
-
-    async def _init_rerun(self) -> None:
-        """Initialize Rerun logger if a viewer is active."""
-        from novapolicy.rerun import _is_rerun_active  # noqa: PLC0415
-
-        if not _is_rerun_active():
-            return
-
-        from novapolicy.rerun import PolicyRerunLogger  # noqa: PLC0415
-
-        self._rerun = PolicyRerunLogger(self._motion_groups, camera_names=self._cameras.names)
-        await self._rerun.initialize()
-
-    def _log_completion(self) -> None:
-        """Log execution result to Rerun."""
-        if self._rerun is not None and self.result is not None:
-            self._rerun.log_completion(
-                self.result.reason,
-                self.result.steps,
-                self.result.duration_s,
-            )
-
-
-def _result(
-    reason: str,
-    step: int,
-    start_time: float,
-    last_obs: dict[str, Any] | None = None,
-) -> ExecutionResult:
-    return ExecutionResult(
-        reason=reason,
-        steps=step,
-        duration_s=time.monotonic() - start_time,
-        last_state=last_obs,
-    )
+        """Steps executed from each chunk (0 = all): the executor's argument, ``0`` included,
+        else the policy's own horizon."""
+        if self._n_action_steps_cfg is not None:
+            return self._n_action_steps_cfg
+        return self._policy.n_action_steps or 0

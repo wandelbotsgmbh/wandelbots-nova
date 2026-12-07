@@ -84,6 +84,30 @@ class UnexpectedTrajectoryState(ErrorDuringMovement):
         super().__init__(message)
 
 
+class ResumeNotTakenUp(UnexpectedTrajectoryState):
+    """The controller did not take up a resume out of an IO pause.
+
+    Raised by one-shot execution in strict mode (``ExecutionPolicy.strict``) when the
+    pause signal allowed motion, a resume start was sent, and the controller kept
+    reporting the old ``PAUSED_ON_IO`` instead of moving.
+    """
+
+
+class MovementRequestRejected(ErrorDuringMovement):
+    """The controller answered a movement request with an error message.
+
+    ``StartMovementResponse``, ``PauseMovementResponse`` and ``PlaybackSpeedResponse``
+    carry ``message`` only when the request was invalid. The controller rejects a start
+    or pause when the execution connection has no context any more — it was never
+    initialized, or a controller error (e.g. an emergency stop) uninitialized it — so
+    this connection no longer controls the robot.
+    """
+
+    def __init__(self, response_kind: str, message: str):
+        self.response_kind = response_kind
+        super().__init__(f"{response_kind} rejected by the controller: {message}")
+
+
 class LoadPlanFailed(Exception):
     def __init__(self, error: api.models.AddTrajectoryError):
         self._error = error

@@ -1,4 +1,5 @@
-"""Tests for the pure action-chunk transforms in :mod:`novapolicy.chunking`.
+"""Tests for the pure action-chunk transforms: :mod:`novapolicy.pipeline.placement`,
+:mod:`novapolicy.mapping.relative` and the step helpers of the pipeline modules.
 
 These are stateless functions the executor leans on for receding-horizon
 trimming, relative→absolute conversion, chunk timing, and where each chunk
@@ -8,19 +9,21 @@ directly with plain data.
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
 from hypothesis import given, settings, strategies as st
+import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
-from novapolicy.chunking import (
-    NOW,
-    apply_relative_mode,
-    chunk_duration_s,
-    placement,
-    trim_chunk,
-)
-from novapolicy.types import ActionChunk
+from novapolicy.mapping.poses import unwrap_tcp_rotations
+from novapolicy.mapping.relative import TcpDelta, apply_relative_mode, compose_tcp_deltas
+from novapolicy.pipeline.modules.bridge import bridge_steps
+from novapolicy.pipeline.modules.endpoint_ramp import ramp_steps
+from novapolicy.pipeline.modules.smoothing import smooth_steps
+from novapolicy.pipeline.placement import placement, trim_chunk
+from novapolicy.types import ActionChunk, ContinuousExecution, SequentialExecution
 
 # Strategies for generated chunks --------------------------------------------
 
@@ -29,51 +32,8 @@ _STEP = st.lists(_J, min_size=6, max_size=6)
 _STEPS = st.lists(_STEP, min_size=0, max_size=20)
 
 # ---------------------------------------------------------------------------
-# chunk_duration_s — how long a chunk takes to play out
-# ---------------------------------------------------------------------------
-
-
-def test_duration_is_steps_times_dt():
-    """A 4-step chunk at 50 ms/step lasts 0.2 s."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6] * 4}, dt_ms=50.0)
-    assert chunk_duration_s(chunk) == 0.2
-
-
-def test_duration_uses_the_longest_arm():
-    """With uneven arms, duration follows the one with the most steps."""
-    chunk = ActionChunk(
-        joints={"0@ur5e": [[0.0] * 6] * 2, "0@ur10e": [[0.0] * 6] * 5},
-        dt_ms=10.0,
-    )
-    assert chunk_duration_s(chunk) == 0.05
-
-
-def test_duration_zero_when_dt_unset():
-    """A single-step chunk (dt_ms=0) has no meaningful duration."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6]})
-    assert chunk_duration_s(chunk) == 0.0
-
-
-# ---------------------------------------------------------------------------
 # trim_chunk — receding horizon: keep only the first n steps
 # ---------------------------------------------------------------------------
-
-
-def test_trim_keeps_first_n_steps():
-    """Trimming a 16-step chunk to 8 keeps the first 8 steps per arm."""
-    chunk = ActionChunk(joints={"0@ur5e": [[float(i)] * 6 for i in range(16)]}, dt_ms=33.0)
-    trimmed = trim_chunk(chunk, 8)
-    assert len(trimmed.joints["0@ur5e"]) == 8
-    assert trimmed.joints["0@ur5e"][0][0] == 0.0
-    assert trimmed.joints["0@ur5e"][-1][0] == 7.0
-    # Metadata is preserved.
-    assert trimmed.dt_ms == 33.0
-
-
-def test_trim_zero_means_execute_all():
-    """n <= 0 is 'no trimming' — the whole chunk runs."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6] * 12}, dt_ms=33.0)
-    assert trim_chunk(chunk, 0) is chunk
 
 
 def test_trim_also_trims_tcp_steps():
@@ -92,24 +52,146 @@ def test_trim_shorter_than_n_is_left_alone(caplog):
 
 
 # ---------------------------------------------------------------------------
-# apply_relative_mode — convert delta targets to absolute positions
+# smooth_steps — filter mutable motion lookaheads
 # ---------------------------------------------------------------------------
 
 
-def test_relative_joint_deltas_accumulate_from_current_state():
-    """Relative joint steps are offsets that add up on top of the robot's pose."""
-    state = SimpleNamespace(joints=[1.0, 2.0, 3.0])
-    # Two steps of +0.5 each on joint 0 → 1.5 then 2.0 (exact in float).
-    chunk = ActionChunk(joints={"0@ur5e": [[0.5, 0.0, 0.0], [0.5, 0.0, 0.0]]})
-    out = apply_relative_mode(chunk, {"0@ur5e": state}, relative_mgs=["0@ur5e"])
-    assert out.joints["0@ur5e"][0] == [1.5, 2.0, 3.0]
-    assert out.joints["0@ur5e"][1] == [2.0, 2.0, 3.0]
+def test_smoothing_filters_motion_and_keeps_the_retained_prefix():
+    steps = [[0.0] * 6, [4.0] * 6, [0.0] * 6]
+    smoothed = smooth_steps(steps, retained_prefix_steps=1)
+    assert [step[0] for step in smoothed] == pytest.approx([0.0, 1.5, 1.25])
+    assert steps == [[0.0] * 6, [4.0] * 6, [0.0] * 6]  # not mutated
+    assert [step[0] for step in smooth_steps(steps, passes=1)] == pytest.approx([1.0, 2.0, 1.0])
 
 
-def test_no_relative_groups_is_a_passthrough():
-    """With no relative motion groups, the chunk is returned untouched."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.1, 0.0, 0.0]]})
-    assert apply_relative_mode(chunk, {}, relative_mgs=[]) is chunk
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [({"passes": -1}, "passes"), ({"retained_prefix_steps": -1}, "retained_prefix_steps")],
+)
+def test_smoothing_rejects_negative_configuration(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        smooth_steps([[0.0]], **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# ramp_steps — allocate time for acceleration and braking
+# ---------------------------------------------------------------------------
+
+
+def test_endpoint_ramps_preserve_original_waypoints_and_remap_indices():
+    steps, indices = ramp_steps([[0.0], [1.0], [2.0], [3.0]], interpolation_steps=3)
+    assert [step[0] for step in steps] == pytest.approx([
+        0.0,
+        1 / 9,
+        4 / 9,
+        1.0,
+        2.0,
+        23 / 9,
+        26 / 9,
+        3.0,
+    ])
+    assert indices == (0, 3, 4, 7)
+
+
+def test_single_interval_uses_smoothstep_when_accelerating_and_braking():
+    steps, indices = ramp_steps([[0.0], [1.0]], interpolation_steps=4)
+    assert [step[0] for step in steps] == pytest.approx([0.0, 0.15625, 0.5, 0.84375, 1.0])
+    assert indices == (0, 4)
+
+
+def test_ramp_interpolation_steps_must_be_at_least_two():
+    with pytest.raises(ValueError, match="at least 2"):
+        ramp_steps([], interpolation_steps=1)
+
+
+# ---------------------------------------------------------------------------
+# bridge_steps — connect the measured position to the first policy step
+# ---------------------------------------------------------------------------
+
+
+def test_bridge_supports_tcp_translation_without_mixing_rotation_units():
+    bridge = bridge_steps(
+        [0.0] * 6,
+        [[30.0, 0.0, 0.0, 0.3, 0.0, 0.0], [40.0, 0.0, 0.0, 0.4, 0.0, 0.0]],
+        tcp=True,
+    )
+    expected = [
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0, 0.1, 0.0, 0.0],
+        [20.0, 0.0, 0.0, 0.2, 0.0, 0.0],
+        [30.0, 0.0, 0.0, 0.3, 0.0, 0.0],
+    ]
+    for actual_step, expected_step in zip(bridge, expected, strict=True):
+        assert actual_step == pytest.approx(expected_step)
+
+
+def _tool_down_flip() -> tuple[list[float], list[list[float]]]:
+    """Tool pointing down: measured just under pi about +y, policy just over it.
+
+    The policy steps are written the way a rotation library returns them, as
+    angles under pi about -y. They differ from the measured orientation by under
+    a degree, but component-wise they are about 2 pi apart.
+    """
+    current = [0.0, 0.0, 0.0, 0.0, math.pi - 0.002, 0.0]
+    steps = [
+        [1.0, 0.0, 0.0, 0.0, -(math.pi - 0.004), 0.0],
+        [2.0, 0.0, 0.0, 0.0, -(math.pi - 0.006), 0.0],
+        [3.0, 0.0, 0.0, 0.0, -(math.pi - 0.008), 0.0],
+    ]
+    return current, steps
+
+
+def test_bridge_does_not_swing_the_wrist_across_a_rotation_vector_flip():
+    """Regression: a sign flip near pi once bridged through the identity in 573 steps."""
+    from novapolicy.pipeline.base import ModuleContext
+    from novapolicy.pipeline.modules.bridge import Bridge
+    from novapolicy.transport.action_chunks import PendingChunk
+    from novapolicy.transport.clock import ServerMs
+
+    current, policy = _tool_down_flip()
+    chunk = PendingChunk(steps=policy, dt_ms=100.0, caller_step_count=3)
+    context = ModuleContext(now_ms=ServerMs(0), position=current, step_ms=50.0, mode="cartesian")
+    steps = Bridge(always_anchor=True).on_chunk(chunk, context).steps
+    assert len(steps) < 10  # a short bridge, not the 573 steps of the incident
+    for step in steps:
+        # Every waypoint stays a near-half-turn about y: no pass through the identity.
+        assert math.hypot(*step[3:6]) == pytest.approx(math.pi, abs=0.01)
+        assert step[4] > 0  # unwrapped onto the measured side
+    assert steps[-1][4] == pytest.approx(math.pi + 0.008)
+
+
+def test_unwrap_keeps_equivalent_rotations_and_leaves_continuous_ones_alone():
+    unwrapped = unwrap_tcp_rotations([[0.0, 0.0, 0.0, 0.0, -(math.pi - 0.1), 0.0]], [0.0, 3.1, 0.0])
+    assert unwrapped[0][3:6] == pytest.approx([0.0, math.pi + 0.1, 0.0])
+
+    steps = [[5.0, 6.0, 7.0, 0.1, 0.2, 0.3], [5.0, 6.0, 7.0, 0.11, 0.2, 0.3]]
+    for actual, expected in zip(unwrap_tcp_rotations(steps, [0.1, 0.2, 0.3]), steps, strict=True):
+        assert actual == pytest.approx(expected)
+
+
+def test_the_identity_after_unwrapped_steps_stays_a_full_turn():
+    """Steps unwrapped past pi that reach the identity become the full turn, not a jump to 0."""
+    steps = [[0.0] * 3 + [0.0, 0.0, -3.0], [0.0] * 6]
+    unwrapped = unwrap_tcp_rotations(steps, [0.0, 0.0, 3.2])
+    assert unwrapped[0][3:6] == pytest.approx([0.0, 0.0, 2.0 * math.pi - 3.0])
+    assert unwrapped[1][3:6] == pytest.approx([0.0, 0.0, 2.0 * math.pi])
+    assert unwrap_tcp_rotations([[0.0] * 6], [0.0, 0.0, 0.5])[0][3:6] == [0.0, 0.0, 0.0]
+
+
+def test_endpoint_ramps_do_not_interpolate_across_a_rotation_vector_flip():
+    current, policy = _tool_down_flip()
+    ramped, _ = ramp_steps([current, *policy], tcp=True)
+    for step in ramped:
+        assert math.hypot(*step[3:6]) == pytest.approx(math.pi, abs=0.01)
+
+
+def test_bridge_requires_at_least_two_policy_waypoints_for_spacing():
+    assert bridge_steps([0.0], [[10.0]]) == []
+
+
+# ---------------------------------------------------------------------------
+# apply_relative_mode — convert delta targets to absolute positions
+# ---------------------------------------------------------------------------
 
 
 def test_relative_skips_groups_without_state():
@@ -128,58 +210,10 @@ def test_relative_tcp_offsets_from_current_pose():
     assert out.tcp["0@ur5e"][0] == [11.0, 22.0, 33.0, 0.0, 0.0, 0.0]
 
 
-# ---------------------------------------------------------------------------
-# placement — how a chunk is anchored on the session timeline
-# ---------------------------------------------------------------------------
-
-
-def test_explicit_start_time_wins_and_is_anchored_exactly():
-    """A first_timestamp_ms the policy set explicitly becomes an exact anchor."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0]]}, first_timestamp_ms=1234)
-    place = placement(chunk, policy_rate_hz=20)
-    assert place.anchor_ms == 1234
-    assert place.anchor_offset_steps == 0
-
-
-def test_wait_for_chunk_anchors_at_now_one_step_ahead():
-    """Sequential mode (policy_rate_hz < 0) anchors at 'now' (NOW), one step ahead."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0]]})  # first_timestamp_ms defaults to -1
-    place = placement(chunk, policy_rate_hz=-1)
-    assert place.anchor_ms == NOW
-    assert place.anchor_offset_steps == 1
-
-
-def test_overlapping_mode_anchors_at_now_backdated_by_the_seam():
-    """Overlapping mode (rate >= 0) anchors at 'now' backdated by the seam steps."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0]]}, seam_backdate_steps=8)
-    place = placement(chunk, policy_rate_hz=20)
-    assert place.anchor_ms == NOW
-    assert place.anchor_offset_steps == -8
-
-
 # ===========================================================================
 # Property-based invariants — these generalise the known-answer examples above
 # over whole equivalence classes of chunks rather than single fixtures.
 # ===========================================================================
-
-
-# chunk_duration_s ----------------------------------------------------------
-
-
-@given(n_steps=st.integers(min_value=0, max_value=64), dt_ms=st.floats(0.1, 1000.0))
-@settings(max_examples=200, deadline=None)
-def test_duration_is_always_steps_times_dt(n_steps, dt_ms):
-    """For any positive dt, duration is exactly n_steps * dt / 1000."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6] * n_steps}, dt_ms=dt_ms)
-    assert chunk_duration_s(chunk) == n_steps * dt_ms / 1000.0
-
-
-@given(n_steps=st.integers(min_value=1, max_value=64), dt_ms=st.floats(-1000.0, 0.0))
-@settings(max_examples=100, deadline=None)
-def test_duration_is_zero_whenever_dt_is_unset(n_steps, dt_ms):
-    """A non-positive dt means 'no timeline' regardless of step count."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6] * n_steps}, dt_ms=dt_ms)
-    assert chunk_duration_s(chunk) == 0.0
 
 
 # trim_chunk ----------------------------------------------------------------
@@ -199,18 +233,16 @@ def test_trim_bounds_each_arm_to_n_and_preserves_a_prefix(steps, n):
 @given(steps=_STEPS, n=st.integers(min_value=1, max_value=30))
 @settings(max_examples=200, deadline=None)
 def test_trim_never_mutates_chunk_metadata(steps, n):
-    """Trimming touches only the step lists; dt/start/ios/seam are unchanged."""
+    """Trimming touches only the step lists; dt/start/ios are unchanged."""
     chunk = ActionChunk(
         joints={"0@ur5e": steps},
         ios={"0@ur5e": {"do[0]": True}},
         dt_ms=33.0,
         first_timestamp_ms=7,
-        seam_backdate_steps=2,
     )
     trimmed = trim_chunk(chunk, n)
     assert trimmed.dt_ms == chunk.dt_ms
     assert trimmed.first_timestamp_ms == chunk.first_timestamp_ms
-    assert trimmed.seam_backdate_steps == chunk.seam_backdate_steps
     assert trimmed.ios == chunk.ios
 
 
@@ -253,37 +285,104 @@ def test_relative_mode_with_no_groups_is_identity(steps):
 # placement -----------------------------------------------------------------
 
 
-@given(
-    explicit=st.integers(min_value=0, max_value=100_000),
-    rate=st.floats(-5.0, 60.0),
-)
-@settings(max_examples=200, deadline=None)
-def test_an_explicit_start_time_always_wins(explicit, rate):
+@given(explicit=st.integers(min_value=0, max_value=100_000))
+def test_an_explicit_start_time_always_wins(explicit):
     """A first_timestamp_ms the policy set (>= 0) becomes an exact anchor in every mode."""
     chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6]}, first_timestamp_ms=explicit)
-    place = placement(chunk, policy_rate_hz=rate)
-    assert place.anchor_ms == explicit
-    assert place.anchor_offset_steps == 0
+    for execution in (
+        SequentialExecution(),
+        ContinuousExecution(),
+        ContinuousExecution(rate_hz=20),
+    ):
+        place = placement(chunk, execution=execution)
+        assert place.first_timestamp_ms == explicit
 
 
-@given(rate=st.floats(-5.0, -0.001))
-@settings(max_examples=100, deadline=None)
-def test_wait_for_chunk_mode_always_anchors_at_now_one_step_ahead(rate):
-    """Sequential mode (rate < 0) with no explicit start anchors at NOW, one step ahead."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6]})  # first_timestamp_ms defaults to -1
-    place = placement(chunk, policy_rate_hz=rate)
-    assert place.anchor_ms == NOW
-    assert place.anchor_offset_steps == 1
+def test_sequential_execution_uses_the_same_lead_rule():
+    """One rule for both modes; the session dates a sequential chunk from its send."""
+    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6] * 4}, dt_ms=1000 / 30)
+    place = placement(chunk, execution=SequentialExecution())
+    assert place.lead
+    assert place.first_timestamp_ms is None
 
 
-@given(
-    rate=st.floats(0.0, 60.0),
-    seam=st.integers(min_value=0, max_value=64),
-)
-@settings(max_examples=200, deadline=None)
-def test_overlapping_mode_anchors_at_now_backdated_by_the_seam_property(rate, seam):
-    """Overlapping mode (rate >= 0) anchors at NOW, backdated by the seam steps."""
-    chunk = ActionChunk(joints={"0@ur5e": [[0.0] * 6]}, seam_backdate_steps=seam)
-    place = placement(chunk, policy_rate_hz=rate)
-    assert place.anchor_ms == NOW
-    assert place.anchor_offset_steps == -seam
+def test_a_chunk_answering_an_observation_is_dated_by_it():
+    """One step or many: a continuous chunk from the latest observation is placed by the
+    session, a fixed lead after that observation."""
+    for steps in ([[0.0] * 6], [[0.0] * 6] * 8):
+        chunk = ActionChunk(joints={"0@ur5e": steps}, dt_ms=1000 / 30)
+        place = placement(chunk, execution=ContinuousExecution())
+        assert place.lead
+        assert place.first_timestamp_ms is None
+
+
+def test_a_chunk_on_its_own_timeline_is_not_dated_by_the_observation():
+    """A policy timestep or a spacing-less multi-step chunk keeps the anchor it already has."""
+    base = ActionChunk(joints={"0@ur5e": [[0.0] * 6] * 8}, dt_ms=1000 / 30)
+    for chunk in (
+        base.model_copy(update={"action_timestep": 4}),
+        base.model_copy(update={"dt_ms": 0.0}),
+    ):
+        place = placement(chunk, execution=ContinuousExecution())
+        assert not place.lead
+
+
+# compose_tcp_deltas ---------------------------------------------------------
+
+
+_DOWN = [-100.0, -500.0, 300.0, math.pi, 0.0, 0.0]  # tool pointing straight down
+
+
+def _rot(pose: list[float]) -> Rotation:
+    return Rotation.from_rotvec(pose[3:6])
+
+
+@pytest.mark.parametrize("width", [7, 9])
+def test_relative_tcp_offsets_of_another_width_are_refused(width):
+    """A quaternion (7) or rot6d (9) offset read as a rotation vector would turn the tool."""
+    with pytest.raises(ValueError, match="6 values"):
+        compose_tcp_deltas(_DOWN, [[0.0] * width], TcpDelta())
+
+
+def test_relative_tcp_rotations_compose_instead_of_adding():
+    """A yaw offset on a tool-down pose turns the tool about base z, not about a summed vector."""
+    yaw = math.radians(10.0)
+    out = compose_tcp_deltas(_DOWN, [[0.0, 0.0, 0.0, 0.0, 0.0, yaw]], TcpDelta())
+    expected = Rotation.from_rotvec([0.0, 0.0, yaw]) * _rot(_DOWN)
+    assert (_rot(out[0]) * expected.inv()).magnitude() == pytest.approx(0.0, abs=1e-9)
+    assert out[0][:3] == pytest.approx(_DOWN[:3])  # rotating about the TCP keeps it in place
+
+
+def test_accumulated_tcp_deltas_chain_from_step_to_step():
+    out = compose_tcp_deltas(
+        _DOWN, [[1.0, 0.0, -2.0, 0.0, 0.0, 0.0]] * 3, TcpDelta(accumulate=True)
+    )
+    assert [s[0] for s in out] == pytest.approx([-99.0, -98.0, -97.0])
+    assert [s[2] for s in out] == pytest.approx([298.0, 296.0, 294.0])
+    offsets = compose_tcp_deltas(_DOWN, [[1.0, 0.0, -2.0, 0.0, 0.0, 0.0]] * 3, TcpDelta())
+    assert [s[0] for s in offsets] == pytest.approx([-99.0] * 3)  # the default does not chain
+
+
+def test_tool_frame_tcp_deltas_follow_the_tool_axes():
+    out = compose_tcp_deltas(
+        _DOWN, [[0.0, 0.0, 10.0, 0.0, 0.0, 0.0]], TcpDelta(use_tool_coordinate_system=True)
+    )
+    assert out[0][:3] == pytest.approx([-100.0, -500.0, 290.0])  # tool z points down
+
+
+def test_tcp_deltas_stay_continuous_near_a_half_turn():
+    start = [*_DOWN[:3], 0.0, -math.pi, 0.0]
+    steps = [[0.0, 0.0, 0.0, 0.0, 0.0, math.radians(2.0)]] * 10
+    out = compose_tcp_deltas(start, steps, TcpDelta(accumulate=True))
+    rotvecs = np.asarray([s[3:] for s in out])
+    assert np.abs(np.diff(rotvecs, axis=0)).max() < 0.1  # no sign flip between steps
+
+
+def test_computed_action_values_survive_trimming_and_relative_targets():
+    """Values for Action.computed hooks travel with the chunk through every rebuild."""
+    rows = [[float(i)] for i in range(6)]
+    chunk = ActionChunk(tcp={"mg": [[0.0] * 6] * 6}, values={"gripper": rows}, dt_ms=33.0)
+    assert trim_chunk(chunk, 4).values == {"gripper": rows[:4]}
+    pose = SimpleNamespace(position=[1.0, 2.0, 3.0], orientation=[0.0, 0.0, 0.0])
+    resolved = apply_relative_mode(chunk, {"mg": SimpleNamespace(joints=[], pose=pose)}, ["mg"])
+    assert resolved.values == {"gripper": rows}

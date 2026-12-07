@@ -1,16 +1,17 @@
 import asyncio
 import logging
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 import nats
 from nats.js.api import KeyValueConfig
 from nats.js.client import KeyValue
 from nats.js.errors import KeyNotFoundError as KvKeyError
 from nats.js.errors import NoKeysError, NotFoundError
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from nova import api
 from nova.cell.cell import Cell
+from nova.core.nats_state import nats_usable
 
 _T = TypeVar("_T", bound=BaseModel)
 _NATS_PROGRAMS_BUCKET_TEMPLATE = "nova_cells_{cell}_programs"
@@ -96,8 +97,8 @@ class _KeyValueStore(Generic[_T]):
 
     @property
     def is_connected(self) -> bool:
-        """Check if client is connected"""
-        return self._nats_client.is_connected
+        """Whether store operations can go through (connected or reconnecting, not closed)."""
+        return nats_usable(self._nats_client)
 
     async def _key_value(self) -> KeyValue:
         """Get the KeyValue store.
@@ -113,7 +114,7 @@ class _KeyValueStore(Generic[_T]):
             if self._kv_bucket is not None:
                 return self._kv_bucket
 
-            if not self._nats_client.is_connected:
+            if not nats_usable(self._nats_client):
                 raise RuntimeError(
                     f"NATS client is not connected for: {self._nats_client.connected_url}"
                 )
@@ -182,7 +183,20 @@ class _KeyValueStore(Generic[_T]):
         return models
 
 
-class ProgramStore(_KeyValueStore[api.models.Program]):
+class ProgramDescriptor(api.models.Program):
+    """A program as published in the program store and by NOVAx.
+
+    Extends `api.models.Program` with fields the released API does not have yet. Readers
+    that only know `api.models.Program` ignore them.
+    """
+
+    output_schema: dict[str, Any] | None = Field(
+        default=None,
+        description="JSON object schema of the program's output, None if it returns nothing",
+    )
+
+
+class ProgramStore(_KeyValueStore[ProgramDescriptor]):
     """
     Program store manages all the programs registered in a cell.
     """
@@ -196,7 +210,7 @@ class ProgramStore(_KeyValueStore[api.models.Program]):
         )
 
         super().__init__(
-            api.models.Program,
+            ProgramDescriptor,
             nats_bucket_name=self._nats_bucket_name,
             nats_client=cell.nats,
             nats_kv_config=self._kv_config if create_bucket else None,

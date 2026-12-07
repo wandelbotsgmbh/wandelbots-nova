@@ -12,6 +12,7 @@ import pytest
 from nova import api
 from nova.actions.container import CombinedActions, MovementControllerContext
 from nova.cell.movement_controller.move_forward import move_forward
+from nova.cell.movement_controller.policy import ExecutionPolicy, set_default_execution_policy
 from nova.exceptions import ErrorDuringMovement, InitMovementFailed
 
 # ---------------------------------------------------------------------------
@@ -63,7 +64,7 @@ def _make_response(inner) -> api.models.ExecuteTrajectoryResponse:
 
 
 def _make_context(
-    state_sequence: list[api.models.MotionGroupState], motion_id: str = "test-motion"
+    state_sequence: list[api.models.MotionGroupState], motion_id: str = "traj-123"
 ) -> MovementControllerContext:
     """Create a MovementControllerContext that yields a fixed sequence of states."""
     return MovementControllerContext(
@@ -137,7 +138,11 @@ class TestMoveForwardStateMonitor:
 
         TrajectoryEnded alone (frame 2, still decelerating) must NOT complete —
         completion requires the subsequent standstill (frame 3).
+
+        Counts frames exactly, so it runs under ``strict`` (raw flag): the default
+        ``robust`` policy waits for the controller to repeat the standstill frame.
         """
+        set_default_execution_policy(ExecutionPolicy.strict_policy())
         consumed_count = 0
 
         async def counting_states():
@@ -170,7 +175,7 @@ class TestMoveForwardStateMonitor:
 
         context = MovementControllerContext(
             combined_actions=CombinedActions(items=()),
-            motion_id="test-motion",
+            motion_id="traj-123",
             start_on_io=None,
             motion_group_state_stream_gen=counting_states,
         )
@@ -262,7 +267,7 @@ class TestMoveForwardStateMonitor:
 
         context = MovementControllerContext(
             combined_actions=CombinedActions(items=()),
-            motion_id="test-motion",
+            motion_id="traj-123",
             start_on_io=None,
             motion_group_state_stream_gen=lambda: infinite_states(),
         )

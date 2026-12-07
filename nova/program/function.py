@@ -29,6 +29,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     RootModel,
+    TypeAdapter,
     ValidationError,
     create_model,
 )
@@ -45,6 +46,13 @@ logger = logging.getLogger(__name__)
 
 Parameters = ParamSpec("Parameters")
 Return = TypeVar("Return")
+
+# Largest serialized program output; it is published on NATS with the run event.
+PROGRAM_OUTPUT_MAX_SIZE = 128 * 1024
+
+
+class ProgramOutputError(ValueError):
+    """A program's return value does not match its return type or exceeds the size limit."""
 
 
 class ProgramPreconditions(BaseModel):
@@ -65,6 +73,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
         default_factory=lambda *args, **kwargs: None
     )
     _viewer: Any | None = PrivateAttr(default=None)
+    _return_type: Any = PrivateAttr(default=None)
     program_id: str
     name: str | None
     description: str | None
@@ -109,6 +118,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
         # mypy does not recognise that `value` is an async function returning a coroutine,
         # so we help it with a cast here.
         program._wrapped = cast(Callable[..., Coroutine[Any, Any, Return]], value)
+        program._return_type = get_type_hints(value, include_extras=True).get("return")
 
         return program
 
@@ -179,13 +189,30 @@ class Program(BaseModel, Generic[Parameters, Return]):
                 f"Please make sure the right input parameters are configured. {e}"
             )
 
+        viewer = await self._activate_viewer_for_direct_call(nova)
         try:
             return await self._wrapped(ctx, **validated_kwargs)
         finally:
-            if self._viewer is not None:
-                from nova.viewers import _cleanup_active_viewers
+            if viewer is not None:
+                from nova.viewers import get_viewer_manager
 
-                _cleanup_active_viewers()
+                get_viewer_manager().cleanup_viewer(viewer)
+
+    async def _activate_viewer_for_direct_call(self, nova: Nova) -> Any | None:
+        """Activate this program's viewer when it is awaited directly, not run by a runner.
+
+        A runner activates the viewer itself and sets the execution context before it
+        calls the program, so this only acts when there is no execution context.
+        """
+        from nova.program.runner import current_execution_context_var
+        from nova.viewers import get_viewer_manager
+
+        if self._viewer is None or current_execution_context_var.get(None) is not None:
+            return None
+        get_viewer_manager().activate_viewer(self._viewer)
+        self._viewer.configure(nova)
+        await self._viewer.setup_after_preconditions()
+        return self._viewer
 
     async def _load_dataset(self, nova: Nova) -> Dataset | None:
         """Load the dataset declared in this program's preconditions, before it starts running.
@@ -232,6 +259,60 @@ class Program(BaseModel, Generic[Parameters, Return]):
     @property
     def output_schema(self) -> dict[str, Any]:
         return self.output_model.model_json_schema()
+
+    @property
+    def output_json_schema(self) -> dict[str, Any] | None:
+        """JSON object schema of the program's output, or None if it returns nothing.
+
+        A Pydantic model return type is published as is, any other type is wrapped
+        as `{"result": T}`.
+        """
+        model = self._output_object_model()
+        return model.model_json_schema() if model else None
+
+    def serialize_output(self, value: Any) -> dict[str, Any] | None:
+        """Validate a return value against the return type and dump it as a JSON object.
+
+        Raises:
+            ProgramOutputError: If the value does not match the return type or its JSON is
+                larger than `PROGRAM_OUTPUT_MAX_SIZE`.
+        """
+        if _strip_annotated(self._return_type) is type(None) and value is not None:
+            raise ProgramOutputError(
+                f"Program output validation failed: '{self.program_id}' is annotated to return "
+                f"None but returned {type(value).__name__}"
+            )
+        model = self._output_object_model()
+        if model is None:
+            return None
+        try:
+            if model is _strip_annotated(self._return_type):
+                # Dump as the declared model, so fields of a returned subclass stay out.
+                output = TypeAdapter(model).dump_python(model.model_validate(value), mode="json")
+            else:
+                output = model.model_validate({"result": value}).model_dump(mode="json")
+        except ValidationError as e:
+            raise ProgramOutputError(f"Program output validation failed: {e}") from e
+
+        size = len(json.dumps(output).encode())
+        if size > PROGRAM_OUTPUT_MAX_SIZE:
+            raise ProgramOutputError(
+                f"Program output is {size} bytes, larger than the limit of "
+                f"{PROGRAM_OUTPUT_MAX_SIZE // 1024} KiB. Store large data elsewhere, e.g. in an "
+                "object store, and return a reference to it."
+            )
+        return output
+
+    def _output_object_model(self) -> type[BaseModel] | None:
+        return_type = self._return_type
+        base_type = _strip_annotated(return_type)
+        if base_type is None or base_type is type(None):
+            return None
+        if isinstance(base_type, type) and issubclass(base_type, BaseModel):
+            return base_type
+        # The full (possibly Annotated) type keeps constraints like Field(ge=0).
+        description = self.output_model.model_fields["root"].description
+        return create_model("Output", result=(return_type, Field(..., description=description)))
 
     @property
     def json_schema(self, title: str | None = None) -> JsonSchemaValue:
@@ -332,6 +413,10 @@ class Program(BaseModel, Generic[Parameters, Return]):
         )
 
         return parser
+
+
+def _strip_annotated(annotation: Any) -> Any:
+    return get_args(annotation)[0] if get_origin(annotation) is Annotated else annotation
 
 
 def input_and_output_types(
@@ -494,6 +579,12 @@ def program(
         if description:
             program_obj.description = description
         program_obj.preconditions = preconditions
+        if viewer is not None:
+            from nova.viewers import get_viewer_manager
+
+            # Rerun() registers itself globally. The program owns this viewer and
+            # activates it only while it runs, so other programs' runs don't log into it.
+            get_viewer_manager().unregister_viewer(viewer)
         program_obj._viewer = viewer
         registry.register(program_obj)
         return program_obj

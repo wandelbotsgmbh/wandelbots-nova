@@ -14,7 +14,7 @@ requires-python = ">=3.12"
 readme = "README.md"
 dependencies = [
     "httpx>=0.28.0,<0.29",
-    "wandelbots_api_client==26.7.0",
+    "wandelbots-api-client==26.9.0.dev122",
     "websockets>=14.1.0,<15",
     "loguru>=0.7.2,<0.8",
     "pydantic>=2.11.4,<3",
@@ -37,7 +37,10 @@ dependencies = [
 
 [project.optional-dependencies]
 nova-rerun-bridge = [
-    "rerun-sdk==0.34.0",
+    "rerun-sdk==0.43.2",
+    # Robots render from URDF, which nova2urdf derives from the DH parameters
+    # and meshes the API serves. Used as a library, so no export step is needed.
+    "nova2urdf>=0.3.0",
     "requests>=2.32.3",
     "APScheduler>=3.11.0",
     "trimesh>=4.5.3",
@@ -53,13 +56,35 @@ wandelscript = [
 novax = ["fastapi>=0.115.6", "uvicorn>=0.34.0", "python-decouple>=3.8"]
 novapolicy = [
     "aiortc>=1.14.0",
+    "Pillow>=10.0.0",
+    "requests>=2.33.1",
+]
+novapolicy-gr00t = [
+    "aiortc>=1.14.0",
     "msgpack>=1.1.0,<2",
     "Pillow>=10.0.0",
     "pyzmq>=27.0.0,<28",
     "requests>=2.33.1",
 ]
+novapolicy-lerobot = [
+    "aiortc>=1.14.0",
+    # LeRobot 0.6 declares Requires-Python >=3.12; the core SDK remains compatible with 3.11.
+    "lerobot[async]>=0.6,<0.7; python_version >= '3.12'",
+    "Pillow>=10.0.0",
+    "requests>=2.33.1",
+]
+novapolicy-leapp = [
+    # LEAPP exports (Isaac Lab RL policies) run with onnxruntime: LEAPP's own runtime
+    # imports torch, which the YAML + ONNX contract does not need.
+    "aiortc>=1.14.0",
+    "onnxruntime>=1.20.0",
+    "Pillow>=10.0.0",
+    "PyYAML>=6.0",
+    "requests>=2.33.1",
+    "safetensors>=0.5.0",
+]
 benchmark = [
-    "rerun-sdk==0.34.0",
+    "rerun-sdk==0.43.2",
     "requests>=2.32.3",
     "APScheduler>=3.11.0",
     "trimesh>=4.5.3",
@@ -67,7 +92,6 @@ benchmark = [
 ]
 
 [project.scripts]
-download-models = "nova_rerun_bridge.helper_scripts.download_models:update_robot_models"
 create-motion-group-models = "nova.helper_scripts.create_motion_group_models:update_motion_group_models"
 wandelscript = "wandelscript.cli:app"
 ws = "wandelscript.cli:app"
@@ -88,6 +112,7 @@ dev = [
     "pytest-xdist>=3.8.0",
     "ty>=0.0.53",
     "pytest-timeout>=2.3.1",
+    "jsonschema>=4.23",
 ]
 
 [tool.hatch.metadata]
@@ -95,9 +120,13 @@ allow-direct-references = true
 
 [tool.hatch.build.targets.sdist]
 include = ["nova", "nova_rerun_bridge", "wandelscript", "novax", "novapolicy"]
+# 20 MB of meshes and scenes that only the bridge's own examples read; novapolicy's developer
+# docs (decision records, measurements) are for working on the repository, not for users.
+exclude = ["nova_rerun_bridge/example_data", "novapolicy/dev"]
 
 [tool.hatch.build.targets.wheel]
 include = ["nova", "nova_rerun_bridge", "wandelscript", "novax", "novapolicy"]
+exclude = ["nova_rerun_bridge/example_data", "novapolicy/dev"]
 
 
 [tool.pytest.ini_options]
@@ -116,6 +145,7 @@ junit_family = "xunit2"
 norecursedirs = "develop .ipynb_checkpoints .venv .tox *.egg"
 testpaths = """
     nova
+    novapolicy/tests
     wandelscript
     tests
 """
@@ -130,7 +160,7 @@ markers = """
 python-version = "3.12"
 
 [tool.ty.src]
-include = ["nova", "examples", "tests", "wandelscript", "novax", "nova_rerun_bridge"]
+include = ["nova", "examples", "tests", "wandelscript", "novax", "nova_rerun_bridge", "novapolicy"]
 exclude = [
     "wandelscript/grammar",
     "wandelscript/motions.py",
@@ -155,6 +185,7 @@ not-subscriptable = "ignore"
 unknown-argument = "ignore"
 missing-argument = "ignore"
 unsupported-operator = "ignore"
+no-matching-overload = "ignore"
 unused-type-ignore-comment = "ignore"
 
 # Wandelscript is a dynamically typed DSL interpreter built on ANTLR. Its parse
@@ -172,39 +203,42 @@ invalid-return-type = "ignore"
 call-non-callable = "ignore"
 unused-type-ignore-comment = "ignore"
 
+# novapolicy/nats/protocol.py is a verbatim copy of an out-of-repo source of
+# truth (see the module warning). Its msgpack hook is annotated with `str` keys
+# while the packed keys are `bytes` at runtime -- deliberate, because
+# `use_bin_type=True` packs them as msgpack `bin`, which openpi-client's wire
+# format requires and `raw=False` leaves alone. Ignored rather than edited, so
+# `diff` against that source stays clean; novapolicy/pyproject.toml does the
+# same for ruff. Fix the annotation upstream, not here.
+[[tool.ty.overrides]]
+include = ["novapolicy/nats/protocol.py"]
+
+[tool.ty.overrides.rules]
+invalid-argument-type = "ignore"
+
 # Example scripts are illustrative samples rather than shipped library code, so
 # the same runtime-dynamic relaxations as for tests apply.
 [[tool.ty.overrides]]
-include = ["examples/**", "nova_rerun_bridge/examples/**"]
+include = ["examples/**", "nova_rerun_bridge/examples/**", "novapolicy/examples/**"]
 
 [tool.ty.overrides.rules]
 invalid-argument-type = "ignore"
 unresolved-attribute = "ignore"
+not-subscriptable = "ignore"
 missing-argument = "ignore"
 
 [tool.ruff.lint.isort]
-known-first-party = ["nova", "nova_rerun_bridge", "novax"]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+known-first-party = ["nova", "nova_rerun_bridge", "novapolicy", "novax"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# LeRobot 0.6 caps Pillow below 13, and every Pillow before 13 carries open
+# advisories (heap overflows, an RCE through Ghostscript). The integration only
+# decodes camera frames and loads checkpoint configs, so it is run on the
+# patched Pillow. This is uv-only: pip honours LeRobot's cap, so
+# `pip install wandelbots-nova[novapolicy-lerobot]` cannot resolve until
+# LeRobot lifts it. Drop the override once it does.
+[tool.uv]
+override-dependencies = ["pillow>=13.0.0"]

@@ -1,132 +1,385 @@
-"""Main PolicyRerunLogger — thin coordinator delegating to submodules.
-
-Initializes DH robots / visualizers, then delegates per-step logging
-to focused submodules (observation, action_chunk, streaming, images).
-"""
+"""``PolicyRerunLogger``: sets up the recording, DH robots and visualizers, then hands per-step
+logging to the submodules (observation, action_chunk, target_tracking, streaming, images)."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from datetime import UTC, datetime, timedelta
 import logging
+import threading
 import time
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+import numpy as np
+from scipy.spatial.transform import Rotation
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
+    from nova_rerun_bridge.dh_robot import DHRobot
+    from nova_rerun_bridge.robot_visualizer import RobotVisualizer
+
     from nova.cell.motion_group import MotionGroup
     from nova.types import RobotState
+    from novapolicy.rerun.context import RerunContext
     from novapolicy.rerun.streaming import StateStreamer
+    from novapolicy.transport.session import ActionChunkSession
     from novapolicy.types import ActionChunk
+    from rerun import RecordingStream
+
+from novapolicy.rerun.constants import STATE_SAMPLE_PERIOD_S
+from novapolicy.rerun.logtime import pinned_elapsed
+from novapolicy.rerun.sink import LOG_ERRORS, AsyncLogSink
 
 logger = logging.getLogger(__name__)
 
+_RERUN_DISCONNECT_TIMEOUT_S = 1.0
+
+
+async def _disconnect_recording(recording: RecordingStream) -> None:
+    """Disconnect Rerun without allowing its synchronous client to block shutdown."""
+    loop = asyncio.get_running_loop()
+    completed: asyncio.Future[Exception | None] = loop.create_future()
+
+    def disconnect() -> None:
+        error: Exception | None = None
+        try:
+            recording.disconnect()
+        except Exception as e:  # ruff: ignore[blind-except]
+            error = e
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(set_result, error)
+
+    def set_result(error: Exception | None) -> None:
+        if not completed.done():
+            completed.set_result(error)
+
+    threading.Thread(target=disconnect, name="rerun-disconnect", daemon=True).start()
+    try:
+        error = await asyncio.wait_for(completed, timeout=_RERUN_DISCONNECT_TIMEOUT_S)
+    except TimeoutError:
+        logger.warning("Timed out disconnecting policy Rerun recording")
+        return
+    if error is not None:
+        raise error
+
+
+_WORLD_OVERLAYS = (
+    "tcp",
+    "tcp_trail",
+    "tcp_target_point",
+    "tcp_target_trail",
+    "tcp_error_vector",
+    "action_chunk",
+    "action_chunk_tail",
+    "action_chunk_tcp",
+    "action_chunk_tcp_tail",
+    "bridge_chunk",
+    "bridge_chunk_tcp",
+)
+"""Overlay paths drawn in the robot's own 3D frame, one per motion group."""
+
 
 class PolicyRerunLogger:
-    """Logs policy execution data to Rerun.
-
-    Uses RobotVisualizer from nova_rerun_bridge for 3D mesh rendering,
-    and DH FK for action chunk TCP path visualization (no network calls).
-    """
+    """Logs policy execution data to a dedicated Rerun recording (ADR 0020): the robot mesh via
+    ``RobotVisualizer``, overlays via DH forward kinematics."""
 
     def __init__(
         self,
         motion_groups: list[MotionGroup],
         camera_names: list[str] | None = None,
+        *,
+        use_tcp_offset_for_joint_actions: bool = False,
+        tcp: str = "",
     ) -> None:
         self._motion_groups = motion_groups
         self._camera_names = camera_names or []
+        self._use_tcp_offset_for_joint_actions = use_tcp_offset_for_joint_actions
+        self._tcp = tcp
+        """TCP the caller is driving, which is not always the controller's active one."""
+        from nova.viewers import (
+            Rerun,
+            get_viewer_manager,
+        )
+
+        # The program's own viewer decides how the robot is drawn.
+        viewer = get_viewer_manager().get_viewer(Rerun)
+        # Both flags draw the same URDF collision geometry; see the bridge.
+        self._show_collision: bool | None = (
+            bool(viewer.show_collision_link_chain or viewer.show_collision_tool)
+            if viewer is not None
+            else None
+        )
         self._dh_robots: dict[str, Any] = {}
         self._tcp_offsets: dict[str, Any] = {}  # mg_id -> 4x4 flange->TCP matrix
-        self._visualizers: dict[str, Any] = {}  # mg_id -> RobotVisualizer
-        self._initialized = False
+        # mg_id -> 4x4 taking a reported pose into the robot's frame; shared with the context.
+        self._pose_frames: dict[str, Any] = {}
+        self._visualizers: dict[str, Any] = {}
+        # controller id -> the visualizer built for it.
+        self._by_controller: dict[str | None, Any] = {}
+        self._ctx: RerunContext | None = None
+        """Set once initialized, cleared when streaming stops: what entries are logged with."""
         self._start_time: float = 0.0
-        self._tcp_trail: dict[str, list[list[float]]] = {}  # mg_id -> [[x,y,z], ...]
-        self._max_trail_points = 500
+        self._start_wall: datetime | None = None
+        self._tcp_target_trail: dict[str, list[list[float]]] = {}
         self._streamer: StateStreamer | None = None
+        self._last_robot_state_at: dict[str, float] = {}
+        self._step = 0
+        """The latest observed policy step, which per-packet tracking is logged at."""
+        self._observed: list[tuple[ActionChunkSession, Callable[..., None]]] = []
+        self._recording: RecordingStream | None = None
+        self._sink = AsyncLogSink()  # writes off the caller's thread (ADR 0020)
 
-    async def initialize(self) -> None:
+    async def _register_visualizer(
+        self,
+        motion_group: MotionGroup,
+        dh_robot: DHRobot,
+        robot_model_geometries: list[Any],
+        tcp_geometries: dict[str, Any],
+    ) -> None:
+        """Give this motion group its controller's visualizer, built on first use (ADR 0020)."""
+        motion_group_id = motion_group.id
+        controller_id = getattr(motion_group, "_controller_id", None)
+        if controller_id not in self._by_controller:
+            self._by_controller[controller_id] = await self._visualizer_for_controller(
+                motion_group,
+                dh_robot,
+                robot_model_geometries,
+                tcp_geometries,
+            )
+        visualizer = self._by_controller.get(controller_id)
+        if visualizer is None:
+            return
+        # Each motion group's volumes sit on its own chain.
+        visualizer.add_volumes(
+            motion_group_id,
+            dh_robot,
+            safety_links={
+                index: list(link.values())
+                for chain in robot_model_geometries
+                for index, link in enumerate(chain or [])
+            },
+            safety_tcp=tcp_geometries,
+        )
+        for driven in visualizer.motion_group_ids():
+            self._visualizers.setdefault(driven, visualizer)
+        self._visualizers[motion_group_id] = visualizer
+
+    async def _visualizer_for_controller(
+        self,
+        motion_group: MotionGroup,
+        dh_robot: DHRobot,
+        robot_model_geometries: list[Any],
+        tcp_geometries: dict[str, Any],
+    ) -> RobotVisualizer | None:
+        """Build the controller-wide visualizer from its URDF; ``None``, logged, when that fails."""
+        from nova_rerun_bridge.robot_visualizer import RobotVisualizer
+
+        from nova.cell.controller import Controller
+
+        controller = Controller(
+            configuration=Controller.Configuration(
+                cell_id=motion_group._cell,
+                controller_id=motion_group._controller_id,
+                id=motion_group._controller_id,
+                config=motion_group._api_client.config,
+            )
+        )
+        try:
+            return await RobotVisualizer.for_controller(
+                controller,
+                recording=self._recording,
+                static_transform=False,
+                robot=dh_robot,
+                robot_model_geometries=robot_model_geometries,
+                tcp_geometries=tcp_geometries,
+                robot_motion_group_id=motion_group.id,
+                show_collision=self._show_collision,
+            )
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            np.linalg.LinAlgError,
+        ) as exc:
+            logger.error("No robot visualization for %s: %s", motion_group._controller_id, exc)
+            return None
+
+    def _send_blueprint(self) -> None:
+        """Lay out the viewport and put the overlays in the robot's frame."""
+        from novapolicy.rerun.blueprint import send_blueprint
+
+        send_blueprint(
+            [mg.id for mg in self._motion_groups],
+            self._camera_names,
+            recording=self._recording,
+            extra_3d_contents=self._visualizer_entity_roots(),
+        )
+        self._anchor_overlays_to_robot_frame()
+
+    def _anchor_overlays_to_robot_frame(self) -> None:
+        """Declare each motion group's robot frame on every one of its overlay entities, so the
+        3D view draws them (ADR 0020)."""
+        import rerun as rr
+
+        for mg in self._motion_groups:
+            visualizer = self._visualizers.get(mg.id)
+            frame = getattr(visualizer, "world_frame", None) if visualizer else None
+            if not frame:
+                continue
+            for overlay in _WORLD_OVERLAYS:
+                rr.log(
+                    f"policy/{mg.id}/{overlay}",
+                    rr.CoordinateFrame(frame=frame),
+                    static=True,
+                    recording=self._recording,
+                )
+            logger.debug("Anchored %s overlays to frame %s", mg.id, frame)
+
+    def _visualizer_entity_roots(self) -> list[str]:
+        """Entity roots of visualizers that do not log under a motion group id."""
+        roots: list[str] = []
+        for visualizer in self._visualizers.values():
+            root = getattr(visualizer, "entity_root", None)
+            if root and root not in roots:
+                roots.append(root)
+        return roots
+
+    async def _calibrate_if_needed(self) -> None:
+        """Read every motion group's joints and re-base its overlay ``DHRobot`` where the
+        visualizer places the chain (ADR 0020)."""
+        joint_values: dict[str, list[float]] = {}
+        for mg in self._motion_groups:
+            try:
+                state = await mg.get_state()
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                logger.debug("Could not read state for %s: %s", mg.id, exc)
+                continue
+            joint_values[mg.id] = list(state.joints)
+        self._place_overlay_bases(joint_values)
+
+    def _place_overlay_bases(self, joint_values: dict[str, list[float]]) -> None:
+        """Move each overlay ``DHRobot``'s base to where its chain sits; a child chain rides its
+        parent's end link, so call this whenever the poses change."""
+        from nova import api
+
+        for visualizer in {id(v): v for v in self._visualizers.values()}.values():
+            bases = getattr(visualizer, "chain_bases", None)
+            if bases is None:
+                continue
+            try:
+                placed = bases(joint_values)
+                self._pose_frames.update(visualizer.pose_frames(joint_values))
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                logger.debug("Could not place overlay bases: %s", exc)
+                continue
+            for mg_id, base in placed.items():
+                dh_robot = self._dh_robots.get(mg_id)
+                if dh_robot is None:
+                    continue
+                dh_robot.mounting = api.models.Pose(
+                    position=tuple(base[:3, 3]),
+                    orientation=tuple(Rotation.from_matrix(base[:3, :3]).as_rotvec()),
+                )
+
+    async def initialize(self) -> None:  # ruff: ignore[complex-structure]
         """Fetch DH parameters, create robot visualizers, and send blueprint."""
         try:
-            from nova_rerun_bridge.dh_robot import DHRobot  # noqa: PLC0415
-            from nova_rerun_bridge.model_loader import load_model_data  # noqa: PLC0415
-            from nova_rerun_bridge.robot_visualizer import RobotVisualizer  # noqa: PLC0415
+            from nova_rerun_bridge.dh_robot import DHRobot
 
-            import rerun as rr  # noqa: PLC0415
+            from novapolicy.rerun.context import RerunContext
+            import rerun as rr
         except ImportError:
             logger.warning("rerun or nova_rerun_bridge not available — visualization disabled")
             return
 
-        try:
-            from nova import api  # noqa: PLC0415
-            from novapolicy._sdk import get_api_gateway  # noqa: PLC0415
-            from novapolicy.rerun.blueprint import send_blueprint  # noqa: PLC0415
+        try:  # ruff: ignore[too-many-nested-blocks, too-many-statements-in-try-clause]
+            from nova import api
 
             self._start_time = time.monotonic()
+            self._recording = rr.RecordingStream(
+                "novapolicy",
+                recording_id=f"policy_{uuid4()}",
+            )
+            self._recording.connect_grpc()
 
             for mg in self._motion_groups:
                 description = await mg.get_description()
-                model = await mg.get_model()
-                model_data = await load_model_data(model, get_api_gateway(mg))
                 mounting = description.mounting or api.models.Pose(
-                    position=api.models.Vector3d([0, 0, 0]),
-                    orientation=api.models.RotationVector([0, 0, 0]),
+                    position=(0, 0, 0),
+                    orientation=(0, 0, 0),
                 )
                 dh_params = description.dh_parameters or []
                 dh_robot = DHRobot(dh_parameters=dh_params, mounting=mounting)
                 self._dh_robots[mg.id] = dh_robot
 
-                # Configured flange->TCP offset for the active TCP, so joint
-                # action chunks can be drawn at the TCP (matching the live TCP
-                # trail) instead of at the flange. Best-effort; falls back to
-                # the flange if the TCP can't be resolved.
-                try:
-                    from novapolicy.rerun.kinematics import tcp_offset_matrix  # noqa: PLC0415
+                # Joint chunks are drawn at the flange unless asked otherwise (ADR 0020).
+                if self._use_tcp_offset_for_joint_actions:
+                    try:
+                        from novapolicy.rerun.kinematics import (
+                            tcp_offset_matrix,
+                        )
 
-                    active_tcp = await mg.active_tcp_name()
-                    if active_tcp is not None:
-                        off = await mg.tcp_offset(active_tcp)
-                        self._tcp_offsets[mg.id] = tcp_offset_matrix(off)
-                except (OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
-                    logger.debug("TCP offset query failed for %s: %s", mg.id, e)
+                        # The driven TCP wins over the active one (ADR 0020).
+                        active_tcp = self._tcp or await mg.active_tcp_name()
+                        if active_tcp is not None:
+                            off = await mg.tcp_offset(active_tcp)
+                            self._tcp_offsets[mg.id] = tcp_offset_matrix(off)
+                    except (
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                    ) as e:
+                        logger.debug("TCP offset query failed for %s: %s", mg.id, e)
 
-                # TCP geometries for visualization
                 tcp_geometries: dict[str, api.models.Collider] = {}
                 if description.safety_tool_colliders is not None:
                     for colliders in description.safety_tool_colliders.values():
                         if colliders is not None:
-                            tcp_geometries = dict(colliders.root)
+                            tcp_geometries = dict(colliders)
                             break
 
-                # Safety link chain geometries
                 robot_model_geometries: list[api.models.LinkChain] = []
                 if description.safety_link_colliders is not None:
-                    robot_model_geometries = [
-                        api.models.LinkChain(
-                            [
-                                api.models.Link(link.root)
-                                for link in description.safety_link_colliders
-                            ]
-                        )
-                    ]
+                    robot_model_geometries = [list(description.safety_link_colliders)]
 
-                self._visualizers[mg.id] = RobotVisualizer(
-                    robot=dh_robot,
-                    robot_model_geometries=robot_model_geometries,
-                    tcp_geometries=tcp_geometries,
-                    static_transform=False,
-                    base_entity_path=mg.id,
-                    albedo_factor=[0, 255, 100],
-                    model_data=model_data,
+                await self._register_visualizer(
+                    mg, dh_robot, robot_model_geometries, tcp_geometries
                 )
-                self._tcp_trail[mg.id] = []
+                self._tcp_target_trail[mg.id] = []
 
-            send_blueprint([mg.id for mg in self._motion_groups], self._camera_names)
+            await self._calibrate_if_needed()
 
-            # Set coordinate convention: NOVA uses right-handed Z-up
-            rr.log("/", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
+            self._send_blueprint()
+
+            # NOVA is right-handed, Z up.
+            rr.log(
+                "/",
+                rr.ViewCoordinates.RIGHT_HAND_Z_UP,
+                static=True,
+                recording=self._recording,
+            )
             rr.log(
                 "policy/status",
                 rr.TextLog("Policy execution started", level=rr.TextLogLevel.INFO),
+                recording=self._recording,
             )
-            self._initialized = True
+            self._ctx = RerunContext(
+                start_time=self._start_time,
+                recording=self._recording,
+                dh_robots=self._dh_robots,
+                tcp_offsets=self._tcp_offsets,
+                pose_frames=self._pose_frames,
+                visualizers=self._visualizers,
+            )
+            self._sink.start()
             logger.info(
                 "PolicyRerunLogger initialized for %d motion groups, %d cameras",
                 len(self._motion_groups),
@@ -139,60 +392,187 @@ class PolicyRerunLogger:
     # Per-step logging
     # ------------------------------------------------------------------
 
-    def log_observation(self, states: dict[str, RobotState], step: int) -> None:
-        """Log robot state: update 3D mesh positions, joint scalars, TCP trail."""
-        if not self._initialized:
+    def _defer(self, write: Callable[[], None], *, at: float | None = None) -> None:
+        """Run ``write`` on the sink, stamped when the data was produced.
+
+        ``at`` is a monotonic instant; pass it when the data describes an
+        earlier moment than now, such as a state packet that was generated
+        before it was delivered.
+        """
+        moment = time.monotonic() if at is None else at
+        if moment < self._start_time:
+            # Before the session start (e.g. a zero-initialised instant): now (ADR 0020). The
+            # instant itself is corrected, so ``log_time`` below stays out of the past too.
+            logger.debug(
+                "Ignoring log timestamp %.3fs before session start",
+                self._start_time - moment,
+            )
+            moment = time.monotonic()
+        elapsed = max(0.0, moment - self._start_time)
+
+        # ``log_time`` is set to the same produce moment, not the write (ADR 0020).
+        wall = self._wall_clock_at(moment)
+        recording = self._recording
+
+        def stamped() -> None:
+            import rerun as rr
+
+            with pinned_elapsed(elapsed):
+                rr.set_time("log_time", timestamp=wall, recording=recording)
+                write()
+
+        self._sink.submit(stamped)
+
+    def _wall_clock_at(self, moment: float) -> datetime:
+        """Absolute time for a monotonic instant, for stamping ``log_time``."""
+        if self._start_wall is None:
+            # Pin the two clocks to each other once, on first use.
+            self._start_wall = datetime.now(UTC) - timedelta(
+                seconds=time.monotonic() - self._start_time
+            )
+        return self._start_wall + timedelta(seconds=moment - self._start_time)
+
+    def _log_now(self, write: Callable[[RerunContext], None]) -> None:
+        """Run ``write`` on the caller's thread; a failed entry is skipped, never raised."""
+        ctx = self._ctx
+        if ctx is None:
             return
         try:
-            from novapolicy.rerun.observation import log_observation  # noqa: PLC0415
+            write(ctx)
+        except LOG_ERRORS as e:
+            logger.debug("Rerun logging failed: %s", e)
 
-            log_observation(
-                states,
-                step,
-                start_time=self._start_time,
-                dh_robots=self._dh_robots,
-                visualizers=self._visualizers,
-                tcp_trail=self._tcp_trail,
-                max_trail_points=self._max_trail_points,
-            )
-        except (OSError, RuntimeError, ValueError, TypeError) as e:
-            logger.debug("log_observation error: %s", e)
+    def _log_later(self, write: Callable[[RerunContext], None], *, at: float | None = None) -> None:
+        """Run ``write`` on the sink; see :meth:`_defer` for ``at``."""
+        ctx = self._ctx
+        if ctx is not None:
+            self._defer(lambda: write(ctx), at=at)
+
+    def log_observation(self, states: dict[str, RobotState], step: int) -> None:
+        """Log the states the policy observed: robot mesh, joint scalars, TCP marker. Written by
+        the sink, like every state packet, so one thread draws the robot."""
+        self._step = step
+
+        def write(ctx: RerunContext) -> None:
+            from novapolicy.rerun.observation import log_observation
+
+            log_observation(ctx, states, step)
+
+        self._log_later(write)
+
+    def log_bridge_chunk(self, chunk: ActionChunk, step: int) -> None:
+        """Log an interpolated connector in Nova Violet."""
+
+        def write(ctx: RerunContext) -> None:
+            from novapolicy.rerun.action_chunk import log_bridge_chunk
+
+            log_bridge_chunk(ctx, chunk, step)
+
+        self._log_now(write)
 
     def log_action_chunk(self, chunk: ActionChunk, step: int, *, n_action_steps: int = 0) -> None:
         """Log action chunk as TCP path line strips and inspectable text."""
-        if not self._initialized:
-            return
-        try:
-            from novapolicy.rerun.action_chunk import log_action_chunk  # noqa: PLC0415
 
-            log_action_chunk(
-                chunk,
-                step,
-                start_time=self._start_time,
-                dh_robots=self._dh_robots,
-                tcp_offsets=self._tcp_offsets,
-                n_action_steps=n_action_steps,
-            )
-        except (OSError, RuntimeError, ValueError, TypeError) as e:
-            logger.debug("log_action_chunk error: %s", e)
+        def write(ctx: RerunContext) -> None:
+            from novapolicy.rerun.action_chunk import log_action_chunk
+
+            log_action_chunk(ctx, chunk, step, n_action_steps=n_action_steps)
+
+        self._log_later(write)
+
+    def log_joint_tracking(
+        self,
+        mg_id: str,
+        target: list[float],
+        actual: RobotState,
+        step: int,
+        *,
+        at: float | None = None,
+    ) -> None:
+        """Log commanded/actual joints and the derived TCP position error."""
+        # Snapshot before deferring (the caller reuses its buffers), guarded: this part runs on
+        # the control loop, where a state briefly missing its joints must skip one entry.
+        try:
+            snapshot = list(target)
+            joints = list(actual.joints)
+            pose = getattr(actual, "pose", None)
+        except LOG_ERRORS as e:
+            logger.debug("log_joint_tracking snapshot failed: %s", e)
+            return
+        trail = self._tcp_target_trail.get(mg_id)
+
+        def write(ctx: RerunContext) -> None:
+            from novapolicy.rerun.target_tracking import log_joint_tcp_tracking, log_joint_tracking
+
+            log_joint_tracking(ctx, mg_id, snapshot, joints, step)
+            position = ctx.joint_tcp(mg_id, snapshot)
+            if pose is not None and position is not None:
+                log_joint_tcp_tracking(ctx, mg_id, position, pose, step, target_trail=trail)
+
+        self._log_later(write, at=at)
+
+    def log_robot_state(self, mg_id: str, state: RobotState, *, at: float) -> None:
+        """Move the 3D robot and TCP trail to a state packet, stamped when it was generated; call
+        it for every packet, it logs at most one per ``STATE_SAMPLE_PERIOD_S`` of generation time."""
+        streamer = self._streamer
+        if self._ctx is None or streamer is None:
+            return
+        last = self._last_robot_state_at.get(mg_id)
+        if last is not None and at - last < STATE_SAMPLE_PERIOD_S:
+            return
+        self._last_robot_state_at[mg_id] = at
+
+        def write(ctx: RerunContext) -> None:
+            ctx.set_time()
+            streamer.log_state(mg_id, state)
+
+        self._log_later(write, at=at)
+
+    def log_tcp_tracking(
+        self,
+        mg_id: str,
+        target: list[float],
+        actual: RobotState,
+        step: int,
+        *,
+        at: float | None = None,
+    ) -> None:
+        """Log commanded/actual TCP pose and tracking error."""
+        # Snapshot before deferring, guarded, as in :meth:`log_joint_tracking`.
+        try:
+            pose = getattr(actual, "pose", None)
+            if pose is None:
+                return
+            snapshot = list(target)
+        except LOG_ERRORS as e:
+            logger.debug("log_tcp_tracking snapshot failed: %s", e)
+            return
+        trail = self._tcp_target_trail.get(mg_id)
+
+        def write(ctx: RerunContext) -> None:
+            from novapolicy.rerun.target_tracking import log_tcp_tracking
+
+            log_tcp_tracking(ctx, mg_id, snapshot, pose, step, target_trail=trail)
+
+        self._log_later(write, at=at)
 
     def log_images(self, images: dict[str, Any]) -> None:
         """Log camera images to Rerun."""
-        if not self._initialized or not images:
+        if not images:
             return
-        try:
-            from novapolicy.rerun.images import log_images  # noqa: PLC0415
 
-            log_images(images, start_time=self._start_time)
-        except (OSError, RuntimeError, ValueError, TypeError) as e:
-            logger.debug("log_images error: %s", e)
+        def write(ctx: RerunContext) -> None:
+            from novapolicy.rerun.images import log_images
+
+            log_images(ctx, images)
+
+        self._log_now(write)
 
     def log_completion(self, reason: str, steps: int, duration_s: float) -> None:
         """Log execution completion."""
-        if not self._initialized:
-            return
-        try:
-            import rerun as rr  # noqa: PLC0415
+
+        def write(ctx: RerunContext) -> None:
+            import rerun as rr
 
             rr.log(
                 "policy/status",
@@ -200,32 +580,81 @@ class PolicyRerunLogger:
                     f"Policy finished: {reason} ({steps} steps, {duration_s:.1f}s)",
                     level=rr.TextLogLevel.INFO,
                 ),
+                recording=ctx.recording,
             )
-        except (ImportError, OSError, RuntimeError) as e:
-            # Completion logging is best-effort; never let it break execution.
-            logger.debug("log_completion failed: %s", e)
+
+        self._log_now(write)
 
     # ------------------------------------------------------------------
-    # Continuous state streaming (between policy steps)
+    # State packets, controller timing and camera frames (between policy steps)
     # ------------------------------------------------------------------
 
-    def start_streaming(self, sessions: dict[str, Any]) -> None:
-        """Start background task logging robot state at ~100Hz between policy calls."""
-        if not self._initialized:
+    def log_state_packet(
+        self, session: ActionChunkSession, state: RobotState, server_ms: int, at: float
+    ) -> None:
+        """Log one state packet: the robot, and what the session sent for that packet's own
+        server timestamp against it, so both sides of the tracking error are the same instant."""
+        mg_id = session.motion_group_id
+        self.log_robot_state(mg_id, state, at=at)
+        commanded = session.commanded_at(server_ms)
+        if commanded is None:
             return
-        from novapolicy.rerun.streaming import StateStreamer  # noqa: PLC0415
+        log = self.log_tcp_tracking if session.mode == "cartesian" else self.log_joint_tracking
+        log(mg_id, commanded, state, self._step, at=at)
+
+    def start_streaming(
+        self,
+        sessions: Mapping[str, ActionChunkSession],
+        *,
+        image_reader: Callable[[], dict[str, Any]] | None = None,
+    ) -> None:
+        """Log every state packet of ``sessions``, and their controller timing and the camera
+        frames in the background."""
+        ctx = self._ctx
+        if ctx is None:
+            return
+        from novapolicy.rerun.streaming import StateStreamer
 
         self._streamer = StateStreamer(
-            start_time=self._start_time,
-            dh_robots=self._dh_robots,
-            visualizers=self._visualizers,
-            tcp_trail=self._tcp_trail,
-            max_trail_points=self._max_trail_points,
+            start_time=ctx.start_time,
+            recording=ctx.recording,
+            dh_robots=ctx.dh_robots,
+            pose_frames=ctx.pose_frames,
+            visualizers=ctx.visualizers,
+            max_trail_points=ctx.max_trail_points,
+            image_reader=image_reader,
         )
-        self._streamer.start(sessions)
+        self._streamer.start(dict(sessions))
+        for session in sessions.values():
+
+            def observe(
+                state: RobotState,
+                server_ms: int,
+                at: float,
+                session: ActionChunkSession = session,
+            ) -> None:
+                self.log_state_packet(session, state, server_ms, at)
+
+            session.add_state_observer(observe)
+            self._observed.append((session, observe))
 
     async def stop_streaming(self) -> None:
-        """Stop the background state streaming task."""
-        if self._streamer is not None:
-            await self._streamer.stop()
+        """Stop logging state packets and streaming, and disconnect the dedicated recording."""
+        for session, observe in self._observed:
+            session.remove_state_observer(observe)
+        self._observed = []
+        try:
+            if self._streamer is not None:
+                await self._streamer.stop()
+        finally:
+            # Drain before the recording goes away, joined off the event loop.
+            await asyncio.get_running_loop().run_in_executor(None, self._sink.close)
             self._streamer = None
+            recording = self._recording
+            self._recording = None
+            self._ctx = None
+            if recording is not None:
+                try:
+                    await _disconnect_recording(recording)
+                except (OSError, RuntimeError) as e:
+                    logger.debug("Failed to disconnect policy Rerun recording: %s", e)

@@ -146,11 +146,33 @@ async def test_collision_free_folds_user_limits_into_global():
         start_joint_position=START,
     )
 
-    assert result is traj
+    assert result == traj
     plan_collision_free.assert_awaited_once()
     request = plan_collision_free.await_args.kwargs["plan_collision_free_request"]
     # No per-segment override exists for collision-free; the user limit lives in global_limits.
     assert request.motion_group_setup.global_limits.tcp.velocity == 10.0
+
+
+@pytest.mark.asyncio
+async def test_collision_free_forwards_constraint_to_request():
+    setup = motion_group_setup_from_motion_group_description(_controller_max_description())
+    motion_group = _motion_group()
+    plan_collision_free = AsyncMock(return_value=_collision_free_response(_joint_trajectory()))
+    motion_group._api_client.trajectory_planning_api.plan_collision_free = plan_collision_free
+
+    constraint = models.DirectionConstraint(
+        world=[0.0, 0.0, 1.0], tcp=[0.0, 1.0, 0.0], tolerance=0.05
+    )
+
+    await motion_group._plan_collision_free(
+        action=collision_free((0.1,) * 6, constraints=[constraint]),
+        tcp=None,
+        motion_group_setup=setup,
+        start_joint_position=START,
+    )
+
+    request = plan_collision_free.await_args.kwargs["plan_collision_free_request"]
+    assert request.constraint == constraint
 
 
 @pytest.mark.asyncio
@@ -270,3 +292,53 @@ def test_with_collision_setup_none_collision_is_noop():
 
     assert result.collision_setups is not None
     assert "collision-check" not in result.collision_setups
+
+
+# ---------------------------------------------------------------------------
+# Collision-free path: one location unit per action (NDX-956)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_collision_free_with_intermediate_waypoints_executes_with_actions():
+    """RRT returns one location unit per internal waypoint; ``plan()`` must rescale each
+    collision-free segment to one unit so ``TrajectoryCursor`` accepts the real action list."""
+    import asyncio
+    import contextlib
+
+    from nova.actions import joint_ptp
+    from nova.cell.movement_controller.trajectory_cursor import TrajectoryCursor
+
+    setup = motion_group_setup_from_motion_group_description(_controller_max_description())
+    motion_group = _motion_group()
+    rrt_traj = models.JointTrajectory(
+        joint_positions=[[0.0] * 6, [0.1] * 6, [0.2] * 6, [0.3] * 6],
+        times=[0.0, 1.0, 2.0, 3.0],
+        locations=[0.0, 1.0, 2.0, 3.0],
+    )
+    motion_group._api_client.trajectory_planning_api.plan_collision_free = AsyncMock(
+        side_effect=lambda **_: _collision_free_response(rrt_traj.model_copy(deep=True))
+    )
+    motion_group._api_client.trajectory_planning_api.plan_trajectory = AsyncMock(
+        return_value=_collision_free_response(
+            models.JointTrajectory(
+                joint_positions=[[0.3] * 6, [0.4] * 6], times=[0.0, 1.0], locations=[0.0, 1.0]
+            )
+        )
+    )
+    actions = [collision_free((0.3,) * 6), collision_free((0.3,) * 6), joint_ptp((0.4,) * 6)]
+
+    trajectory = await motion_group._plan(
+        actions, tcp=None, start_joint_position=START, motion_group_setup=setup
+    )
+
+    assert trajectory.locations[-1] == pytest.approx(len(actions))
+    cursor = TrajectoryCursor(
+        motion_id="rrt",
+        motion_group_state_stream=AsyncMock(),
+        joint_trajectory=trajectory,
+        actions=actions,
+    )
+    cursor._initialize_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await cursor._initialize_task

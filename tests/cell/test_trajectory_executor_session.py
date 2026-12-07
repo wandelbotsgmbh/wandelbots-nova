@@ -130,10 +130,13 @@ class TestTrajectorySplitting:
             pass
 
         for group in motion_groups.values():
-            loaded_trajectory, tcp = group._load_planned_motion.await_args.args
+            loaded_trajectory, tcp, external_tool_coordinate_system = (
+                group._load_planned_motion.await_args.args
+            )
             assert loaded_trajectory.times == [0.0, 1.0, 2.0]
             assert list(loaded_trajectory.locations) == [0.0, 1.0, 2.0]
             assert tcp is None
+            assert external_tool_coordinate_system is None
 
 
 class TestExecutorAddressing:
@@ -181,7 +184,9 @@ class TestSessionMonitors:
         state_queues["a"].put_nowait(running_state(0.5, at_milliseconds=30))
         state_queues["b"].put_nowait(running_state(1.5, at_milliseconds=30))
         state_queues["a"].put_nowait(ended_state(2.0, at_milliseconds=40))
+        state_queues["a"].put_nowait(ended_state(2.0, at_milliseconds=45))
         state_queues["b"].put_nowait(ended_state(2.0, at_milliseconds=50))
+        state_queues["b"].put_nowait(ended_state(2.0, at_milliseconds=55))
 
         # Assert
         await asyncio.wait_for(execute_task, timeout=5)
@@ -226,7 +231,9 @@ class TestSynchronizedExecution:
         for milliseconds, queue in ((40, state_queues["a"]), (50, state_queues["b"])):
             queue.put_nowait(running_state(1.0, at_milliseconds=milliseconds))
         state_queues["a"].put_nowait(ended_state(2.0, at_milliseconds=60))
+        state_queues["a"].put_nowait(ended_state(2.0, at_milliseconds=65))
         state_queues["b"].put_nowait(ended_state(2.0, at_milliseconds=70))
+        state_queues["b"].put_nowait(ended_state(2.0, at_milliseconds=75))
         await asyncio.wait_for(execute_task, timeout=5)
 
         # Assert: one release; the controller's own limit check is skipped by

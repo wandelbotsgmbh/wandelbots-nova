@@ -1,4 +1,4 @@
-"""Continuous state streaming — logs robot position between policy steps."""
+"""Background logging between policy steps: controller timing and camera frames."""
 
 from __future__ import annotations
 
@@ -8,19 +8,28 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from novapolicy.rerun.constants import MIN_LINE_STEPS, TCP_TRAIL_COLOR, TRAIL_WIDTH_UI
+from novapolicy.rerun.constants import STATE_SAMPLE_PERIOD_S
+from novapolicy.rerun.context import RerunContext
+from novapolicy.rerun.observation import log_state
+import rerun as rr
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from nova.types import RobotState
+    from novapolicy.transport.session import ActionChunkSession
+    from rerun import RecordingStream
 
 logger = logging.getLogger(__name__)
 
+_IMAGE_STREAM_PERIOD_S = 1.0 / 15.0
+
 
 class StateStreamer:
-    """Polls session states at ~100Hz and logs to Rerun.
+    """Log controller timing and the latest camera frames to Rerun, and the robot state it is
+    handed (see :meth:`PolicyRerunLogger.log_state_packet`).
 
-    Provides dense robot position data between policy calls, so the Rerun
-    viewer shows smooth robot mesh movement and a complete TCP trail.
+    Camera frames are logged at 15 Hz independently of the policy inference cadence.
     """
 
     def __init__(
@@ -29,20 +38,29 @@ class StateStreamer:
         start_time: float,
         dh_robots: dict[str, Any],
         visualizers: dict[str, Any],
-        tcp_trail: dict[str, list[list[float]]],
         max_trail_points: int,
+        pose_frames: dict[str, Any] | None = None,
+        tcp_trail: dict[str, list[list[float]]] | None = None,
+        recording: RecordingStream | None = None,
+        image_reader: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
-        self._start_time = start_time
-        self._dh_robots = dh_robots
-        self._visualizers = visualizers
-        self._tcp_trail = tcp_trail
-        self._max_trail_points = max_trail_points
-        self._sessions: dict[str, Any] | None = None
+        self._ctx = RerunContext(
+            start_time=start_time,
+            recording=recording,
+            dh_robots=dh_robots,
+            pose_frames=pose_frames if pose_frames is not None else {},
+            visualizers=visualizers,
+            max_trail_points=max_trail_points,
+        )
+        self._tcp_trail = tcp_trail if tcp_trail is not None else {}
+        self._image_reader = image_reader
+        self._sessions: dict[str, ActionChunkSession] | None = None
         self._task: asyncio.Task[None] | None = None
         self._running = False
         self._tick_counter = 0
+        self._logged_scheduled_chunks: dict[str, int] = {}
 
-    def start(self, sessions: dict[str, Any]) -> None:
+    def start(self, sessions: dict[str, ActionChunkSession]) -> None:
         """Start the background streaming task."""
         self._sessions = sessions
         self._running = True
@@ -59,75 +77,89 @@ class StateStreamer:
         self._sessions = None
 
     async def _loop(self) -> None:
-        """Poll session states at ~100Hz and log to Rerun."""
-        import rerun as rr  # noqa: PLC0415
-
-        try:
+        """Log live state and camera frames without blocking policy execution."""
+        next_image_time = 0.0
+        try:  # ruff: ignore[too-many-nested-blocks, too-many-statements-in-try-clause]
             while self._running:
                 if self._sessions is None:
                     break
 
-                elapsed = time.monotonic() - self._start_time
-                rr.set_time("policy_time", duration=elapsed)
+                elapsed = time.monotonic() - self._ctx.start_time
+                self._ctx.set_time(elapsed=elapsed)
                 self._tick_counter += 1
-                rr.set_time("state_tick", sequence=self._tick_counter)
+                rr.set_time(
+                    "state_tick", sequence=self._tick_counter, recording=self._ctx.recording
+                )
 
                 for mg_id, session in self._sessions.items():
-                    state = session.current_state
-                    if state is not None:
-                        self._log_state(mg_id, state)
+                    self._log_controller_timing(mg_id, session)
 
-                await asyncio.sleep(0.01)  # ~100Hz
+                if self._image_reader is not None and elapsed >= next_image_time:
+                    try:
+                        self._log_images(self._image_reader())
+                    except (OSError, RuntimeError, ValueError, TypeError) as e:
+                        logger.debug("Camera frame logging skipped: %s", e)
+                    next_image_time = elapsed + _IMAGE_STREAM_PERIOD_S
+
+                await asyncio.sleep(STATE_SAMPLE_PERIOD_S)
         except asyncio.CancelledError:
             # Expected on shutdown; stop quietly without logging as an error.
             pass
         except (OSError, RuntimeError) as e:
             logger.debug("State stream logging stopped: %s", e)
 
-    def _log_state(self, mg_id: str, state: RobotState) -> None:
-        """Log a single state sample for one motion group."""
-        import rerun as rr  # noqa: PLC0415
+    def _log_images(self, images: dict[str, Any]) -> None:
+        if not images:
+            return
+        # Looked up per call, so a test can replace it after construction.
+        from novapolicy.rerun.images import log_images  # ruff: ignore[import-outside-top-level]
 
-        joints = list(state.joints)
+        log_images(self._ctx, images)
 
-        # Update 3D robot mesh position
-        visualizer = self._visualizers.get(mg_id)
-        if visualizer is not None:
-            visualizer.log_robot_geometry(joint_position=joints)
+    def _log_controller_timing(self, mg_id: str, session: ActionChunkSession) -> None:
+        """Log raw controller progress and each scheduled waypoint request."""
+        recording = self._ctx.recording
+        rr.log(
+            f"policy/{mg_id}/controller/server_timestamp_ms",
+            rr.Scalars(session.last_server_timestamp_ms),
+            recording=recording,
+        )
 
-        # TCP trail: prefer the actual TCP pose reported by the robot (honours
-        # the active/jogged TCP offset). Fall back to DH flange FK if no pose.
-        tcp_pos: list[float] | None = None
-        pose = getattr(state, "pose", None)
-        if pose is not None:
-            tcp_pos = list(pose.position)
-        else:
-            dh_robot = self._dh_robots.get(mg_id)
-            if dh_robot is not None:
-                tcp_pos = dh_robot.calculate_joint_positions(joints)[-1]
-        if tcp_pos is not None:
-            trail = self._tcp_trail[mg_id]
-            trail.append(tcp_pos)
-            if len(trail) > self._max_trail_points:
-                trail.pop(0)
-            if len(trail) >= MIN_LINE_STEPS:
-                rr.log(
-                    f"policy/{mg_id}/tcp_trail",
-                    rr.LineStrips3D(
-                        [trail],
-                        colors=[TCP_TRAIL_COLOR],
-                        radii=rr.components.Radius.ui_points(TRAIL_WIDTH_UI),
-                    ),
-                )
+        scheduled = session.scheduled
+        sequence = scheduled.chunk_count
+        if sequence <= self._logged_scheduled_chunks.get(mg_id, 0):
+            return
+        self._logged_scheduled_chunks[mg_id] = sequence
+
+        timestamps = list(scheduled.waypoint_timestamps)
+        if not timestamps:
+            return
+        values = {
+            "action_timestep": scheduled.action_timestep,
+            "scheduled_at_server_ms": scheduled.at_server_ms,
+            "first_timestamp_ms": timestamps[0],
+            "last_timestamp_ms": timestamps[-1],
+            "count": len(timestamps),
+            "dt_ms": timestamps[1] - timestamps[0] if len(timestamps) > 1 else 0,
+        }
+        for name, value in values.items():
             rr.log(
-                f"policy/{mg_id}/tcp",
-                rr.Points3D(
-                    [tcp_pos],
-                    colors=[TCP_TRAIL_COLOR],
-                    radii=rr.components.Radius.ui_points(4.0),
-                ),
+                f"policy/{mg_id}/action_chunk_request/{name}",
+                rr.Scalars(value),
+                recording=recording,
             )
+        rr.log(
+            "policy/action_chunk_requests",
+            rr.TextLog(
+                f"{mg_id} | chunk={sequence} | "
+                f"action_timestep={scheduled.action_timestep} | "
+                f"scheduled_at={scheduled.at_server_ms}ms | "
+                f"timestamps_ms={timestamps}",
+                level=rr.TextLogLevel.TRACE,
+            ),
+            recording=recording,
+        )
 
-        # Log joint scalars on continuous timeline
-        for i, j in enumerate(joints):
-            rr.log(f"policy/{mg_id}/joints/j{i}", rr.Scalars(j))
+    def log_state(self, mg_id: str, state: RobotState) -> None:
+        """Log one state at the time already set on the recording."""
+        log_state(self._ctx, mg_id, state, self._tcp_trail.setdefault(mg_id, []))
