@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "matcher": "bash",
+        "bash": "g=\"$(git rev-parse --show-toplevel 2>/dev/null)/.agents/hooks/dev-loop-gate.sh\"; if [ -f \"$g\" ]; then exec bash \"$g\"; fi",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}

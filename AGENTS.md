@@ -80,7 +80,7 @@ release; needs GitHub CLI ≥ 2.90 with access to `wb-int/ndx-skills`):
 
 ```bash
 gh api repos/wb-int/ndx-skills/contents/install.sh -H 'Accept: application/vnd.github.raw' \
-  | bash -s -- pr ci code-review ticket
+  | bash -s -- --hooks dev-loop pr ci code-review ticket
 ```
 
 They land in `.agents/skills/` (Copilot, Codex, Cursor, OpenCode) and `.claude/skills/` (Claude)
@@ -88,6 +88,13 @@ and are gitignored. Only the repo-owned skills are tracked: `nova-api-v2` and `n
 repo's CI map, used together with `ci`). A new repo-specific skill goes in
 `.agents/skills/<skill>/`, gets a relative symlink `.claude/skills/<skill>` and an exception in
 `.gitignore`.
+
+`--hooks dev-loop` (re)installs the agent guardrails, which are tracked: a gate script
+(`.agents/hooks/dev-loop-gate.sh`, needs `jq`) that Claude Code, Codex, Copilot and Cursor run
+before every shell command. It refuses `git add -A`/`.`, `--no-verify` and other hook skips, force
+pushes, `gh pr create` without `--draft`, and a direct `gh pr ready` (use the `pr` skill's
+`ready.sh`). Commit changed hook files after re-running the install. Codex and Copilot CLI only
+load project hooks in trusted folders.
 
 **Changing a shared skill.** Skills whose frontmatter has `metadata.github-repo` are installed
 copies from that repository (`github-path` inside it). Never edit them: the next install or
