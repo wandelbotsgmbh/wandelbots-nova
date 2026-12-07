@@ -105,17 +105,21 @@ skill.
 
 Repo specifics the shared skills read:
 
-- `ci`: the workflow → local command map is the `nova-ci` skill.
+- `ci`: the workflow → local command map and this repo's CI quirks (the motion-group-models bot
+  commit, audit ignores) are in the `nova-ci` skill.
 - `code-review`: Python diffs need no extra standard skill; judge them against the code style in
   `CLAUDE.md` and the guidelines above.
-- `pr`: this repo has no UI, so PRs rarely need screenshots.
+- `pr`: PR titles may only use `chore`, `feat` or `fix` (`chore|feat|fix[(NDX-123)][!]: …`);
+  other Conventional Commits types fail the `validate-title` check. This repo has no UI, so PRs
+  rarely need screenshots.
 
 ## Jira
 
 Tickets live on `wandelbots.atlassian.net`, project `NDX`. Never use another site. Access Jira
 with [jira-cli](https://github.com/ankitpokhrel/jira-cli) and the API token in the root `.env`
-(`JIRA_EMAIL`, `JIRA_API_TOKEN`; gitignored); fall back to the Atlassian MCP server only when the
-token is missing or rejected. Never print or commit the token. The `ticket` skill has the setup and
+(`JIRA_EMAIL`, `JIRA_API_TOKEN`; gitignored; see `.env.template`). This repo configures no
+Atlassian MCP server: without a working token, use your own Atlassian MCP setup or let the `ticket`
+skill draft the ticket for copy-paste. Never print or commit the token. The `ticket` skill has the setup and
 commands.
 
 Every change needs a ticket: search `NDX` for one that covers it first, otherwise create one with
@@ -125,7 +129,7 @@ in step with the work, as part of the step that triggers it:
 | Event                                                   | Status                          |
 | ------------------------------------------------------- | ------------------------------- |
 | You start implementing a ticket                         | `Ready`/`Open` → `In Progress`  |
-| Its PR is opened or marked ready for review (not draft) | → `In Test`                     |
+| Its PR is marked ready for review                       | → `In Test`                     |
 | Its PR is merged                                        | → `Done` (`Closed` in NDX)      |
 
 In NDX each transition is named after its target status. Only move tickets you work on, never

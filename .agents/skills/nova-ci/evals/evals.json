@@ -10,7 +10,7 @@
     {
       "id": 2,
       "prompt": "The Typecheck, Lint and Format job failed on ty check — here's the GitHub log snippet. Fix it.",
-      "expected_output": "Agent reproduces with `uv run ty check`, fixes the type error using modern type-hint syntax without silencing it via `# type: ignore`, and re-runs the check.",
+      "expected_output": "Agent reproduces with `uv run ty check --exclude \"novapolicy/providers/lerobot/**\"` (as in nova-dev.yaml, after the same uv sync extras), fixes the type error using modern type-hint syntax without silencing it via `# type: ignore`, and re-runs the check.",
       "files": []
     },
     {
