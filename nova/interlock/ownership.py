@@ -47,6 +47,7 @@ from nats.js.client import KeyValue
 from nats.js.errors import BadRequestError, KeyNotFoundError, NotFoundError
 from pydantic import ValidationError
 
+from nova.core.nats_state import ReconnectSignal
 from nova.interlock.client import InterlockClient, _is_wrong_last_sequence
 from nova.interlock.models import OWNERS_BUCKET_TEMPLATE, OwnershipConflict, OwnershipLost, _clean
 
@@ -118,6 +119,7 @@ class RobotOwnership:
         self._kv: KeyValue | None = None
         self._revision: int | None = None
         self._subscription = None
+        self._resubscriber: asyncio.Task | None = None
 
     @property
     def robot(self) -> str:
@@ -276,7 +278,11 @@ class RobotOwnership:
     async def _start_answering(self) -> None:
         if self._subscription is not None:
             return
+        # Started before subscribing, so a reconnect that lands in between is not missed.
+        self._resubscriber = self._resubscribe_after_reconnects()
+        await self._subscribe()
 
+    async def _subscribe(self) -> None:
         async def answer(msg) -> None:
             with contextlib.suppress(Exception):
                 await msg.respond(self._session.encode())
@@ -285,7 +291,47 @@ class RobotOwnership:
             self._ping_subject(self._session), cb=answer
         )
 
+    def _resubscribe_after_reconnects(self) -> asyncio.Task | None:
+        """Answer pings again after every reconnect from now on.
+
+        nats-py keeps subscriptions across its own reconnect, but Nova's fallback reopen
+        after a long outage starts with none. Without an answer this live owner would look
+        dead for good, and a process started later could take the robot id over and run
+        ``release_all(include_previous_runs=True)`` while this robot stands in a zone.
+        Clients without a ``reconnected`` signal (plain ``nats.NATS``, test doubles) get
+        nothing.
+        """
+        signal = getattr(self._nats, "reconnected", None)
+        if not isinstance(signal, ReconnectSignal):
+            return None
+        since = signal.generation
+
+        async def resubscribe() -> None:
+            nonlocal since
+            while True:
+                await signal.wait(since)
+                since = signal.generation
+                old, self._subscription = self._subscription, None
+                if old is not None:
+                    with contextlib.suppress(Exception):
+                        await old.unsubscribe()
+                try:
+                    await self._subscribe()
+                except Exception as exc:  # noqa: BLE001 — the next reconnect tries again
+                    logger.warning(
+                        "[%s] could not answer ownership pings after a reconnect: %r",
+                        self._robot,
+                        exc,
+                    )
+
+        return asyncio.create_task(resubscribe(), name=f"interlock-owner-{self._robot}")
+
     async def _stop_answering(self) -> None:
+        resubscriber, self._resubscriber = self._resubscriber, None
+        if resubscriber is not None:
+            resubscriber.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await resubscriber
         subscription, self._subscription = self._subscription, None
         if subscription is not None:
             with contextlib.suppress(Exception):

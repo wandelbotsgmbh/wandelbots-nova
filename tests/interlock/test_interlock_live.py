@@ -24,12 +24,13 @@ import socket
 import subprocess
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 
 import nats
 import pytest
 
 from nova import Nova
+from nova.core.nats_state import ReconnectSignal
 from nova.interlock import (
     BUCKET_TEMPLATE,
     OWNERS_BUCKET_TEMPLATE,
@@ -45,8 +46,6 @@ from nova.interlock import (
 pytestmark = [pytest.mark.integration, pytest.mark.nats]
 
 NATS_SERVER = shutil.which("nats-server")
-
-Connect = Callable[[], Awaitable[nats.NATS]]
 
 
 def _free_port() -> int:
@@ -86,29 +85,51 @@ def local_nats_url(tmp_path_factory):
         proc.wait(timeout=5)
 
 
-@pytest.fixture
-async def connect(local_nats_url) -> AsyncIterator[Connect]:
-    """Factory for NATS connections — one per simulated robot process."""
-    novas: list[Nova] = []
-    clients: list[nats.NATS] = []
+class Processes:
+    """Opens one NATS connection per simulated robot process, and lets one die."""
 
-    async def open_connection() -> nats.NATS:
-        if local_nats_url is None:
+    def __init__(self, local_nats_url: str | None) -> None:
+        self._url = local_nats_url
+        self._novas: list[Nova] = []
+        self._clients: list[nats.NATS] = []
+
+    async def __call__(self) -> nats.NATS:
+        if self._url is None:
             nova = Nova()
             await nova.open()
-            novas.append(nova)
+            self._novas.append(nova)
             return nova.nats
-        client = await nats.connect(local_nats_url)
-        clients.append(client)
+        client = await nats.connect(self._url)
+        self._clients.append(client)
         return client
 
-    yield open_connection
-    for client in clients:
-        with contextlib.suppress(Exception):
-            await client.drain()
-    for nova in novas:
-        with contextlib.suppress(Exception):
-            await nova.close()
+    async def die(self, nc: nats.NATS) -> None:
+        """The process behind *nc* dies: its connection ends and nothing reopens it.
+
+        Closing only the connection of a live ``Nova`` is not that: Nova reopens it, as
+        it would after a long outage.
+        """
+        for nova in self._novas:
+            if nova.nats is nc:
+                await nova.close()
+                return
+        await nc.close()
+
+    async def close(self) -> None:
+        for client in self._clients:
+            with contextlib.suppress(Exception):
+                await client.drain()
+        for nova in self._novas:
+            with contextlib.suppress(Exception):
+                await nova.close()
+
+
+@pytest.fixture
+async def connect(local_nats_url) -> AsyncIterator[Processes]:
+    """Factory for NATS connections — one per simulated robot process."""
+    processes = Processes(local_nats_url)
+    yield processes
+    await processes.close()
 
 
 @pytest.fixture
@@ -215,7 +236,7 @@ async def test_crashed_holder_lock_survives_disconnect(connect, cell):
     await owner.claim()
     r01 = owner.client()
     await r01.acquire([lock])
-    await nc1.close()  # process dies without releasing
+    await connect.die(nc1)  # process dies without releasing
 
     nc2 = await connect()
     r02 = InterlockClient(nc2, cell=cell, robot="robot-b")
@@ -248,7 +269,7 @@ async def test_owner_whose_connection_died_is_taken_over(connect, cell):
     nc1 = await connect()
     dead = RobotOwnership(nc1, cell=cell, robot="robot-a")
     await dead.claim()
-    await nc1.close()  # the process dies without releasing the robot id
+    await connect.die(nc1)  # the process dies without releasing the robot id
 
     started = asyncio.get_running_loop().time()
     successor = RobotOwnership(await connect(), cell=cell, robot="robot-a", liveness_timeout=0.3)
@@ -270,3 +291,24 @@ async def test_superseded_owner_cannot_acquire(connect, cell):
     with pytest.raises(OwnershipLost):
         await old_locks.acquire([LockId.of("robot-a", "robot-b", 9)], timeout=1)
     assert await new.client().inspect() == {}
+
+
+async def test_an_owner_keeps_its_robot_id_after_nova_reopens_the_connection(connect, cell):
+    """After a long outage Nova reopens NATS from scratch, without the old subscriptions.
+    The live owner must answer pings again, or a process started later takes over."""
+    nc = await connect()
+    reconnected = getattr(nc, "reconnected", None)
+    if not isinstance(reconnected, ReconnectSignal):
+        pytest.skip("needs a Nova connection (NOVA_API), which reopens after a close")
+    owner = RobotOwnership(nc, cell=cell, robot="robot-a")
+    await owner.claim()
+
+    since = reconnected.generation
+    await nc.close()  # what nats-py does once its own reconnects are exhausted
+    await asyncio.wait_for(reconnected.wait(since), 30)
+    await asyncio.sleep(0.5)  # the resubscription runs after the signal
+
+    second = RobotOwnership(await connect(), cell=cell, robot="robot-a", liveness_timeout=0.5)
+    with pytest.raises(OwnershipConflict):
+        await second.claim()
+    await owner.verify()

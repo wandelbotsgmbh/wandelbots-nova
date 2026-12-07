@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from nova.core.nats_state import ReconnectSignal
 from nova.interlock import (
     AlreadyHeldError,
     GrantLost,
@@ -148,6 +149,7 @@ async def test_crashed_owner_is_taken_over_and_its_locks_recovered():
     await restarted.claim()
     locks = restarted.client()
     locks._kv = locks_kv  # ty: ignore[invalid-assignment]
+    locks._keys = locks_kv.keys  # ty: ignore[invalid-assignment]
     released = await locks.release_all(include_previous_runs=True)  # robot at home
 
     assert sorted(released) == sorted(lock.key for lock in SET)
@@ -193,6 +195,28 @@ async def test_waiting_acquire_stops_when_ownership_is_lost():
     with pytest.raises(OwnershipLost):
         await asyncio.wait_for(waiting, 2)
     assert locks_kv._data == {}, "the waiter must not have taken anything"
+
+
+async def test_an_owner_answers_again_after_a_reopen_dropped_its_subscription():
+    """Nova reopens NATS from scratch after a long outage, without the old subscriptions.
+    The owner must answer pings again; otherwise a process started later takes the robot id
+    over and may release the locks of a robot that stands in a zone."""
+    owners_kv, nats = FakeKV(), FakeNats()
+    nats.reconnected = ReconnectSignal()
+    owner = make_owner(owners_kv, nats, "robot-a")
+    await owner.claim()
+    await asyncio.sleep(0)  # the resubscriber starts waiting
+
+    nats.handlers.clear()  # the reopen: every subscription is gone
+    await nats.reconnected.fire()
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+    with pytest.raises(OwnershipConflict):
+        await make_owner(owners_kv, nats, "robot-a").claim()
+    assert owner.claimed
+    await owner.release()
+    assert nats.handlers == {}, "release stops answering for good"
 
 
 async def test_racing_claimants_for_a_dead_owner_produce_one_winner():

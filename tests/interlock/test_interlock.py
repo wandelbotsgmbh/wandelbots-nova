@@ -189,11 +189,7 @@ class FakeNats:
 
 def make_owner(kv: FakeKV, nats: FakeNats, robot: str) -> RobotOwnership:
     owner = RobotOwnership(
-        nats,
-        cell="testcell",
-        robot=robot,
-        create_bucket=False,
-        liveness_timeout=0.01,
+        nats, cell="testcell", robot=robot, create_bucket=False, liveness_timeout=0.01
     )
     owner._kv = kv  # ty: ignore[invalid-assignment]
     return owner
