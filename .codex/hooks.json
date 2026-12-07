@@ -47,6 +47,19 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "g=\"$(git rev-parse --show-toplevel 2>/dev/null)/.agents/hooks/dev-loop-gate.sh\"; if [ -f \"$g\" ]; then exec bash \"$g\"; fi",
+            "timeout": 10,
+            "statusMessage": "Checking dev-loop guardrails"
+          }
+        ]
+      }
     ]
   }
 }
