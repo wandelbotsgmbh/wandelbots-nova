@@ -1,3 +1,4 @@
+import asyncio
 import warnings
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -9,11 +10,13 @@ from nova.cell.motion_group import MotionGroup
 from nova.command_routines import (
     CommandRoutine,
     CommandRoutineError,
+    CommandRoutineRun,
     UnsupportedRoutineCommand,
     command_routine,
     move_joint_ptp,
     set_io,
 )
+from nova.core.nats_state import ReconnectSignal
 from nova.core.nova import Nova
 from nova.datasets import DatasetError, DatasetNotFoundError
 
@@ -33,14 +36,52 @@ def _plan(command_routine: str = "routine", **kwargs) -> api.models.PlanCommandR
     )
 
 
-def _run(state=api.models.CommandRoutineRunState.RUNNING) -> api.models.CommandRoutineRun:
+def _run(state=api.models.CommandRoutineRunState.RUNNING, **kwargs) -> api.models.CommandRoutineRun:
     return api.models.CommandRoutineRun(
         run="run-1",
         controller="test-controller",
         command_routine="routine",
         state=state,
         created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        **kwargs,
     )
+
+
+_RUN_SUBJECT = "nova.v2.cells.test_cell.controllers.test-controller.command-routines.runs.run-1"
+
+
+class _FakeNats:
+    """A connected NATS client whose messages the test publishes."""
+
+    def __init__(self):
+        self.is_connected = True
+        self.reconnected = ReconnectSignal()
+        self.subscriptions: dict[str, list] = {}
+        self.subscribed = asyncio.Event()
+
+    async def subscribe(self, subject, cb):
+        callbacks = self.subscriptions.setdefault(subject, [])
+        callbacks.append(cb)
+        self.subscribed.set()
+        subscription = MagicMock()
+
+        async def unsubscribe():
+            callbacks.remove(cb)
+
+        subscription.unsubscribe = unsubscribe
+        return subscription
+
+    async def publish(self, subject, run: api.models.CommandRoutineRun):
+        for cb in list(self.subscriptions.get(subject, [])):
+            await cb(Mock(data=run.model_dump_json().encode()))
+
+
+async def _following(nats: _FakeNats, awaitable) -> asyncio.Task:
+    """Start awaiting a run and return once it follows the run on NATS."""
+    task = asyncio.ensure_future(awaitable)
+    await nats.subscribed.wait()
+    await asyncio.sleep(0)  # let it read the run after subscribing
+    return task
 
 
 @pytest.fixture
@@ -60,9 +101,15 @@ def routines_api():
 
 
 @pytest.fixture
-def nova(routines_api) -> Nova:
+def nats() -> _FakeNats:
+    return _FakeNats()
+
+
+@pytest.fixture
+def nova(routines_api, nats) -> Nova:
     nova = Mock(spec=Nova)
     nova.api = Mock(command_routines_api=routines_api)
+    nova.nats = nats
     return nova
 
 
@@ -256,10 +303,11 @@ class TestStartRun:
         # WHEN
         run = await _routine().start_run(nova, motion_group)
 
-        # THEN the run NOVA accepted is returned, nothing is polled or stopped
+        # THEN the run NOVA accepted is returned, to await later; nothing is read or stopped
+        assert isinstance(run, CommandRoutineRun)
         assert run.run == "run-1"
         assert run.state == api.models.CommandRoutineRunState.RUNNING
-        assert routines_api.start_command_routine_run.await_args.kwargs["timeout"] is None
+        assert "timeout" not in routines_api.start_command_routine_run.await_args.kwargs
         routines_api.get_command_routine_run.assert_not_awaited()
         routines_api.stop_command_routine_run.assert_not_awaited()
 
@@ -329,36 +377,142 @@ class TestStartRun:
         assert raised.value.failure is None
 
 
-class TestExecute:
-    async def test_returns_the_run_once_it_completed(self, nova, motion_group, routines_api):
-        # GIVEN
-        routines_api.start_command_routine_run.return_value = _run(
-            api.models.CommandRoutineRunState.COMPLETED
-        )
+class TestAwaitRun:
+    async def test_returns_the_run_once_nats_reports_it_completed(
+        self, nova, nats, motion_group, routines_api
+    ):
+        # GIVEN a started run that is still running
+        routines_api.get_command_routine_run.return_value = _run()
+        run = await _routine().start_run(nova, motion_group)
 
         # WHEN
-        run = await _routine().execute(nova, motion_group)
+        waiting = await _following(nats, run)
+        await nats.publish(_RUN_SUBJECT, _run(current_command_index=0))
+        assert not waiting.done()
+        await nats.publish(_RUN_SUBJECT, _run(api.models.CommandRoutineRunState.COMPLETED))
 
-        # THEN NOVA answers the start once the run ended, at most after 59 minutes
-        kwargs = routines_api.start_command_routine_run.await_args.kwargs
-        assert kwargs["timeout"] == 3_540_000
-        assert kwargs["_request_timeout"] > 3_540  # the client must not give up first
-        assert run.state == api.models.CommandRoutineRunState.COMPLETED
-        routines_api.get_command_routine_run.assert_not_awaited()
+        # THEN the run is read once after subscribing, then followed on NATS
+        final = await waiting
+        assert final.state == api.models.CommandRoutineRunState.COMPLETED
+        routines_api.get_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
+        assert nats.subscriptions[_RUN_SUBJECT] == []  # unsubscribed
 
-    async def test_passes_the_timeout_in_milliseconds(self, nova, motion_group, routines_api):
-        # GIVEN
-        routines_api.start_command_routine_run.return_value = _run(
+    async def test_a_run_that_ended_before_subscribing_is_not_waited_for(
+        self, nova, motion_group, routines_api
+    ):
+        # GIVEN a run that completed before its messages were subscribed to
+        routines_api.get_command_routine_run.return_value = _run(
             api.models.CommandRoutineRunState.COMPLETED
         )
+        run = await _routine().start_run(nova, motion_group)
 
         # WHEN
-        await _routine().execute(nova, motion_group, timeout=30)
+        final = await run
 
         # THEN
-        kwargs = routines_api.start_command_routine_run.await_args.kwargs
-        assert kwargs["timeout"] == 30_000
-        assert kwargs["_request_timeout"] > 30
+        assert final.state == api.models.CommandRoutineRunState.COMPLETED
+
+    async def test_reads_the_run_again_after_a_nats_reconnect(
+        self, nova, nats, motion_group, routines_api
+    ):
+        # GIVEN a run that completes while the NATS connection is down
+        routines_api.get_command_routine_run.side_effect = [
+            _run(),
+            _run(api.models.CommandRoutineRunState.COMPLETED),
+        ]
+        run = await _routine().start_run(nova, motion_group)
+        waiting = await _following(nats, run)
+
+        # WHEN
+        await nats.reconnected.fire()
+
+        # THEN the missed end is read and the run's messages are subscribed to again
+        final = await asyncio.wait_for(waiting, 1)
+        assert final.state == api.models.CommandRoutineRunState.COMPLETED
+        assert routines_api.get_command_routine_run.await_count == 2
+
+    @pytest.mark.parametrize(
+        "state",
+        [api.models.CommandRoutineRunState.FAILED, api.models.CommandRoutineRunState.STOPPED],
+    )
+    async def test_a_run_that_did_not_complete_raises(
+        self, nova, nats, motion_group, routines_api, state
+    ):
+        # GIVEN a run that fails at its second command or is stopped
+        failure = api.models.CommandRoutineFailure(
+            code=api.models.CommandRoutineErrorCode.EXECUTION_FAILED,
+            message="Command 1 (wait_for_io) timed out",
+            command_index=1,
+        )
+        routines_api.get_command_routine_run.return_value = _run()
+        run = await _routine().start_run(nova, motion_group)
+        waiting = await _following(nats, run)
+
+        # WHEN
+        await nats.publish(
+            _RUN_SUBJECT,
+            _run(
+                state, error=failure if state == api.models.CommandRoutineRunState.FAILED else None
+            ),
+        )
+
+        # THEN sequential code does not go on as if the routine had run
+        with pytest.raises(CommandRoutineError, match=f"run-1.*{state.value}") as raised:
+            await waiting
+        assert type(raised.value) is CommandRoutineError
+        assert raised.value.status is None
+        if state == api.models.CommandRoutineRunState.FAILED:
+            assert raised.value.failure == failure
+            assert "Command 1 (wait_for_io) timed out" in str(raised.value)
+        else:
+            assert raised.value.failure is None
+
+    async def test_cancelling_the_wait_does_not_stop_the_run(
+        self, nova, nats, motion_group, routines_api
+    ):
+        # GIVEN
+        routines_api.get_command_routine_run.return_value = _run()
+        run = await _routine().start_run(nova, motion_group)
+        waiting = await _following(nats, run)
+
+        # WHEN
+        waiting.cancel()
+
+        # THEN
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        routines_api.stop_command_routine_run.assert_not_awaited()
+        assert nats.subscriptions[_RUN_SUBJECT] == []
+
+    async def test_needs_a_connected_nats_client(self, nova, nats, motion_group, routines_api):
+        # GIVEN
+        run = await _routine().start_run(nova, motion_group)
+        nats.is_connected = False
+
+        # WHEN
+        # THEN
+        with pytest.raises(CommandRoutineError, match="NATS"):
+            await run
+
+
+class TestExecute:
+    async def test_starts_the_run_and_returns_it_once_completed(
+        self, nova, nats, motion_group, routines_api
+    ):
+        # GIVEN
+        routines_api.get_command_routine_run.return_value = _run()
+
+        # WHEN
+        waiting = await _following(nats, _routine().execute(nova, motion_group))
+        await nats.publish(_RUN_SUBJECT, _run(api.models.CommandRoutineRunState.COMPLETED))
+
+        # THEN execute is start_run and an await of the run
+        run = await waiting
+        assert run.state == api.models.CommandRoutineRunState.COMPLETED
+        assert "timeout" not in routines_api.start_command_routine_run.await_args.kwargs
+        routines_api.stop_command_routine_run.assert_not_awaited()
 
     async def test_checks_the_plan_like_start_run(self, nova, motion_group, routines_api):
         # GIVEN
@@ -370,34 +524,56 @@ class TestExecute:
             await _routine().execute(nova, motion_group, plan)
         routines_api.start_command_routine_run.assert_not_awaited()
 
-    @pytest.mark.parametrize(
-        "state",
-        [api.models.CommandRoutineRunState.FAILED, api.models.CommandRoutineRunState.STOPPED],
-    )
-    async def test_a_run_that_did_not_complete_raises(
-        self, nova, motion_group, routines_api, state
-    ):
-        # GIVEN NOVA answers with the run, which failed at its second command or was stopped
-        failure = api.models.CommandRoutineFailure(
-            code=api.models.CommandRoutineErrorCode.EXECUTION_FAILED,
-            message="Command 1 (wait_for_io) timed out",
-            command_index=1,
-        )
-        routines_api.start_command_routine_run.return_value = _run(state).model_copy(
-            update={"error": failure if state == api.models.CommandRoutineRunState.FAILED else None}
+    async def test_a_run_that_did_not_complete_raises(self, nova, motion_group, routines_api):
+        # GIVEN
+        routines_api.get_command_routine_run.return_value = _run(
+            api.models.CommandRoutineRunState.STOPPED
         )
 
         # WHEN
-        # THEN sequential code does not go on as if the routine had run
-        with pytest.raises(CommandRoutineError, match=f"run-1.*{state.value}") as raised:
+        # THEN
+        with pytest.raises(CommandRoutineError, match="run-1.*STOPPED"):
             await _routine().execute(nova, motion_group)
-        assert type(raised.value) is CommandRoutineError
-        assert raised.value.status is None
-        if state == api.models.CommandRoutineRunState.FAILED:
-            assert raised.value.failure == failure
-            assert "Command 1 (wait_for_io) timed out" in str(raised.value)
-        else:
-            assert raised.value.failure is None
+
+    async def test_a_run_longer_than_the_timeout_is_stopped(self, nova, motion_group, routines_api):
+        # GIVEN a run that does not end
+        routines_api.get_command_routine_run.return_value = _run()
+
+        # WHEN
+        # THEN
+        with pytest.raises(CommandRoutineError, match="run-1.*within the timeout of 0.05 s"):
+            await _routine().execute(nova, motion_group, timeout=0.05)
+        routines_api.stop_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
+
+    async def test_cancelling_execute_stops_the_run(self, nova, nats, motion_group, routines_api):
+        # GIVEN
+        routines_api.get_command_routine_run.return_value = _run()
+        waiting = await _following(nats, _routine().execute(nova, motion_group))
+
+        # WHEN
+        waiting.cancel()
+
+        # THEN
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        routines_api.stop_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
+
+    async def test_starts_nothing_without_a_connected_nats_client(
+        self, nova, nats, motion_group, routines_api
+    ):
+        # GIVEN
+        nats.is_connected = False
+
+        # WHEN
+        # THEN the robot would move without anyone waiting for it
+        with pytest.raises(CommandRoutineError, match="NATS"):
+            await _routine().execute(nova, motion_group)
+        routines_api.plan_command_routine.assert_not_awaited()
+        routines_api.start_command_routine_run.assert_not_awaited()
 
 
 class TestStop:

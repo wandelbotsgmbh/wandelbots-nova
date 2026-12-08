@@ -1,0 +1,138 @@
+"""A started command routine run that can be awaited until it ends."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from typing import TYPE_CHECKING, Any
+
+from pydantic import PrivateAttr
+
+from nova import api
+from nova.command_routines.exceptions import CommandRoutineError, error_from_api_exception
+from nova.core.nats_state import ReconnectSignal, nats_usable
+
+if TYPE_CHECKING:
+    from nova.core.nova import Nova
+
+logger = logging.getLogger(__name__)
+
+_ENDED = {
+    api.models.CommandRoutineRunState.COMPLETED,
+    api.models.CommandRoutineRunState.FAILED,
+    api.models.CommandRoutineRunState.STOPPED,
+}
+
+
+def require_nats(nova: Nova) -> Any:
+    """The NATS client of ``nova``; waiting for a run needs one that is connected."""
+    nats_client = getattr(nova, "nats", None)
+    if not nats_usable(nats_client):
+        raise CommandRoutineError(
+            "Waiting for a command routine run needs a connected NATS client; open Nova first "
+            "(`async with Nova() as nova`)"
+        )
+    return nats_client
+
+
+class CommandRoutineRun(api.models.CommandRoutineRun):
+    """A run returned by :meth:`CommandRoutine.start_run`; await it to wait until it has ended.
+
+    Its fields are the run as NOVA accepted it. ``await run`` follows the run on NATS and returns the
+    run once it has completed, or raises :class:`CommandRoutineError` when it failed or was stopped.
+    Cancelling the ``await`` only stops waiting: the run goes on until :meth:`CommandRoutine.stop`.
+    """
+
+    _nova: Any = PrivateAttr()  # Nova
+    _cell: str = PrivateAttr()
+
+    @classmethod
+    def _started(
+        cls, nova: Nova, cell: str, run: api.models.CommandRoutineRun
+    ) -> CommandRoutineRun:
+        started = cls.model_validate(run.model_dump())
+        started._nova = nova
+        started._cell = cell
+        return started
+
+    def __await__(self):
+        return self._completed().__await__()
+
+    async def _completed(self) -> api.models.CommandRoutineRun:
+        run = await self._ended()
+        if run.state != api.models.CommandRoutineRunState.COMPLETED:
+            cause = f": {run.error.message}" if run.error is not None else ""
+            raise CommandRoutineError(
+                f"Run '{run.run}' of routine '{run.command_routine}' ended {run.state.value}{cause}",
+                failure=run.error,
+            )
+        return run
+
+    async def _ended(self) -> api.models.CommandRoutineRun:
+        """Follow the run on NATS until it has ended.
+
+        NATS does not replay messages, so the run is read once after subscribing (it may have
+        ended before) and again after every reconnect (it may have ended while the connection
+        was down).
+        """
+        nats_client = require_nats(self._nova)
+        subject = (
+            f"nova.v2.cells.{self._cell}.controllers.{self.controller}"
+            f".command-routines.runs.{self.run}"
+        )
+        updates: asyncio.Queue[api.models.CommandRoutineRun | None] = asyncio.Queue()
+
+        async def on_message(message) -> None:
+            try:
+                await updates.put(api.models.CommandRoutineRun.model_validate_json(message.data))
+            except ValueError as error:
+                logger.debug(f"Unparseable command routine run message: {error!r}")
+
+        reconnects = _relay_reconnects(nats_client, updates)
+        subscription = await nats_client.subscribe(subject, cb=on_message)
+        try:
+            run = await self._read()
+            while run.state not in _ENDED:
+                update = await updates.get()
+                if update is None:  # reconnected: Nova's reopen starts without subscriptions
+                    with contextlib.suppress(Exception):
+                        await subscription.unsubscribe()
+                    subscription = await nats_client.subscribe(subject, cb=on_message)
+                    run = await self._read()
+                elif update.run == self.run:
+                    run = update
+            return run
+        finally:
+            if reconnects is not None:
+                reconnects.cancel()
+            with contextlib.suppress(Exception):
+                await subscription.unsubscribe()
+
+    async def _read(self) -> api.models.CommandRoutineRun:
+        try:
+            return await self._nova.api.command_routines_api.get_command_routine_run(
+                cell=self._cell, controller=self.controller, run=self.run
+            )
+        except api.ApiException as exc:
+            raise error_from_api_exception(exc) from exc
+
+
+def _relay_reconnects(nats_client, queue: asyncio.Queue) -> asyncio.Task | None:
+    """Put ``None`` on ``queue`` after every NATS reconnect from now on.
+
+    Clients without a ``reconnected`` signal (plain ``nats.NATS``, test doubles) get no relay.
+    """
+    signal = getattr(nats_client, "reconnected", None)
+    if not isinstance(signal, ReconnectSignal):
+        return None
+    since = signal.generation
+
+    async def relay() -> None:
+        nonlocal since
+        while True:
+            await signal.wait(since)
+            since = signal.generation
+            await queue.put(None)
+
+    return asyncio.create_task(relay())
