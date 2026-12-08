@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.10.6",
+  "checkpoint_id": "94d36a510e0c",
+  "strategy": "manual-commit",
+  "branch": "chore/NDX-1065-hindsight",
+  "checkpoints_count": 22,
+  "files_touched": [
+    "AGENTS.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/94/d36a510e0c/0/metadata.json",
+      "transcript": "/94/d36a510e0c/0/full.jsonl",
+      "compact_transcript": "/94/d36a510e0c/0/transcript.jsonl",
+      "content_hash": "/94/d36a510e0c/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
