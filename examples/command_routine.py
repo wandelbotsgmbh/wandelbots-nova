@@ -11,8 +11,6 @@ await.
 See `docs/command_routines.md` for what is supported.
 """
 
-import asyncio
-
 import nova
 from nova import api, run_program
 from nova import datasets as ds
@@ -55,12 +53,11 @@ async def start(ctx: nova.ProgramContext):
     print(f"Run {run.run} is {run.state.value}.")
 
     # `start_run` returns as soon as NOVA has accepted the run, while the robot still moves, so
-    # the program can do something else meanwhile. `await run` waits until it has completed;
-    # `CommandRoutine.stop` stops it.
+    # the program can do something else meanwhile. `await run` waits until the run has ended;
+    # `CommandRoutine.stop` would stop it earlier.
     print("Starting routine...")
     run = await routine.start_run(ctx.nova, motion_group)
     print(f"Run {run.run} is {run.state.value}.")
-    await asyncio.sleep(1)  # e.g. watch a sensor while the routine runs
     final = await run
     print(f"Run {final.run} is {final.state.value}.")
 
