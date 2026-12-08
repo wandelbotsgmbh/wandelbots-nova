@@ -102,10 +102,11 @@ except CommandRoutineError as e:
 ```
 
 NOVA plans and runs the whole routine; it is not an action list. `execute` waits like
-`MotionGroup.execute`: cancelling the task that awaits it stops the run, and a run that fails, is
-stopped or exceeds `timeout` (seconds, at most 3540) raises `CommandRoutineError`. `start_run`
-returns as soon as NOVA accepted the run; then the fault path must call
-`CommandRoutine.stop(nova, mg, run)`. Build routines in code with `command_routine(...)` and the command
+`MotionGroup.execute` (it follows the run on NATS, so `Nova` must be open): cancelling the task that
+awaits it stops the run, and a run that fails or is stopped raises `CommandRoutineError`, as does
+one that exceeds `timeout` (seconds), which `execute` stops. `start_run` returns as soon as NOVA
+accepted the run; `await run` waits for it to complete but does not stop it when cancelled, so the
+fault path must call `CommandRoutine.stop(nova, mg, run)`. Build routines in code with `command_routine(...)` and the command
 helpers in `nova.command_routines`. Symbols: `CommandRoutine.resolve`, `.plan`, `.execute`,
 `.start_run`, `.stop` (`nova/command_routines/command_routines.py`). Example:
 `examples/command_routine.py`.

@@ -2,8 +2,8 @@
 
 Every test defines the routine it runs, so what it does is visible where it is asserted.
 Tests that only need the outcome use ``CommandRoutine.execute``, which returns once the run has
-ended. Tests that act while the routine runs start it with ``start_run`` and follow the run by
-polling the API themselves; the library does not poll (following a run will use NATS).
+ended. Tests that act while the routine runs start it with ``start_run`` and follow the command it is on by
+polling the API themselves; awaiting the run follows it on NATS.
 """
 
 import asyncio
@@ -160,6 +160,13 @@ def _markers_passed(
         for index in dict.fromkeys(i for i in indices if i is not None)  # each command once
         if isinstance(routine.commands[index], api.models.MarkerCommand)
     ]
+
+
+async def _latest_run(nova: Nova, command_routine: str) -> api.models.CommandRoutineRun:
+    runs = await nova.api.command_routines_api.list_command_routine_runs(cell=nova.cell().cell_id)
+    return max(
+        (r for r in runs.runs if r.command_routine == command_routine), key=lambda r: r.created_at
+    )
 
 
 async def _on_command(nova: Nova, run: api.models.CommandRoutineRun, index: int):
@@ -360,15 +367,16 @@ class TestRun:
         routine = _routine(
             ctx, "stop", move_joint_ptp(ctx.moved), wait_for_time(1500), move_joint_ptp(ctx.start)
         )
-        run = await routine.start_run(nova, mg)
+        started = await routine.start_run(nova, mg)
 
         # WHEN
-        run = await _on_command(nova, run, 1)  # the robot has moved and now waits
+        run = await _on_command(nova, started, 1)  # the robot has moved and now waits
         stopped = await CommandRoutine.stop(nova, mg, run)
 
-        # THEN
+        # THEN awaiting the run sees it end STOPPED
         assert stopped.state == _State.STOPPED
-        assert (await _final(nova, run)).state == _State.STOPPED
+        with pytest.raises(CommandRoutineError, match="STOPPED"):
+            await asyncio.wait_for(started, 30)
 
 
 class TestExecute:
@@ -407,11 +415,10 @@ class TestExecute:
         )
 
         # WHEN
-        # THEN NOVA stops the run when the timeout expires
-        with pytest.raises(CommandRoutineError, match="timeout") as raised:
+        # THEN the run is stopped when the timeout expires
+        with pytest.raises(CommandRoutineError, match="within the timeout"):
             await routine.execute(nova, mg, timeout=3)
-        assert raised.value.failure is not None
-        assert raised.value.failure.code == api.models.CommandRoutineErrorCode.EXECUTION_FAILED
+        assert (await _latest_run(nova, "longer-than-the-timeout")).state == _State.STOPPED
         assert await mg.joints() == pytest.approx(ctx.moved, abs=1e-2)  # never moved back
 
     async def test_cancelling_execute_stops_the_run(self, robot):
@@ -431,18 +438,11 @@ class TestExecute:
         # WHEN
         task.cancel()
 
-        # THEN NOVA ends the run, since its caller is gone
+        # THEN execute stops the run before it gives up
         with pytest.raises(asyncio.CancelledError):
             await task
-        await asyncio.sleep(1)
-        runs = await nova.api.command_routines_api.list_command_routine_runs(
-            cell=nova.cell().cell_id
-        )
-        run = max(
-            (r for r in runs.runs if r.command_routine == "cancelled"), key=lambda r: r.created_at
-        )
-        assert run.state == _State.FAILED
-        assert run.error is not None and "disconnected" in run.error.message
+        assert (await _latest_run(nova, "cancelled")).state == _State.STOPPED
+        assert await mg.joints() == pytest.approx(ctx.moved, abs=1e-2)  # never moved back
 
 
 class TestPlan:
