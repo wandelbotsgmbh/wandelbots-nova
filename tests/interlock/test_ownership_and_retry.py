@@ -10,11 +10,11 @@ from nova.interlock import (
     GrantLost,
     OwnerRecord,
     OwnershipConflict,
-    OwnershipUnanswerable,
     OwnershipLost,
     OwnershipRequired,
+    OwnershipUnanswerable,
+    RobotOwnership,
 )
-from nova.interlock import RobotOwnership
 from tests.interlock.test_interlock import TRIO, FakeKV, FakeNats, make_client, make_owner
 
 SET = [TRIO["r01_r02"], TRIO["r01_r03"]]
