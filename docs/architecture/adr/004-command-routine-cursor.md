@@ -1,7 +1,7 @@
 # ADR 004: Execute planned command routines with a `CommandRoutineCursor`; planning stays with the caller
 
 **Status**: Proposed
-**Date**: 2026-11-27
+**Date**: 2026-11-27, revised 2026-12-09
 **Authors**:
 **Supersedes**: ADR-001 (in part: single protocol owner, layering rule)
 
@@ -38,14 +38,21 @@ Commitments that define the engine:
   group. Until it is closed it accepts: travel forward or backward to a location, pause,
   change the speed, and stop. A run that goes through without interruption is the same
   session with one travel to the end.
-- **Stops are on the path.** The trajectory is not split at a wait. The cursor travels to the
-  wait's location and the robot stops there on the blended curve, so a blend before a wait
-  stays as planned.
+- **A stop is a location.** The cursor travels to a stop's location and the robot stops
+  there, wherever that is on the path. Whether a wait ends the blending before it is decided
+  by planning (it does: the robot then stands on the taught target). The cursor does not
+  rely on it and also stops on a blended curve.
 - **Outputs and markers fire on the fly, forward only.** Each start carries only the outputs
-  still ahead of the position. Backward travel is motion only: no outputs, no waits, no
-  markers. The cursor reports which IO points a backward travel passed; what is done about
-  them is the caller's decision. Without one, the next forward travel fires everything ahead
-  of the position again.
+  still ahead of the position. On request the cursor instead stops the robot at every output
+  and marker and carries the command out there (output mode *at standstill*).
+- **Backward travel is motion only.** No outputs, no waits, no markers. It ends at the first
+  location of a `set_io` or `wait_for_io` behind the robot and names the commands there; what
+  is done about them is the caller's decision. A backward travel that starts at such a
+  location passes it. The next forward travel runs everything ahead of the position again,
+  and also the commands at the location the robot came back to.
+- **Step and run to a location are travels.** A step goes to the next whole location in its
+  direction. Run to a location is a forward travel when the location is ahead and a backward
+  travel when it is behind. Neither skips a command.
 - **Waits run at a stop, client-side.** `wait_for_io` and `wait_for_time` are evaluated by
   the cursor while the robot stands. A wait that times out fails its operation and keeps the
   session, so the caller can repeat it or end the run.
@@ -82,12 +89,12 @@ Commitments that define the engine:
   routine on a motion group through the routines service. That removes the reason to put the
   whole pipeline into the SDK now.
 - **The planner already exists in the service and does more than compile.** It merges
-  generated (collision-free) motions with the motions around them, keeps blends across waits,
-  splits a routine by tool, and resolves collision setups, including named ones stored in the
+  generated (collision-free) motions with the motions around them, ends the blending before
+  a wait, splits a routine by tool, and resolves collision setups, including named ones stored in the
   cell. Moving all of that is a second project.
 - **The service replaces a resolver whose robot behaviour is the reference.** That resolver
-  stops on the blended curve before a wait. Splitting the plan at a wait would change the
-  path the robot takes.
+  stops the robot at every output and marker, moves backward without setting an output, and
+  holds a backward motion at an input or output until the user decides.
 - **The service has its own `executeTrajectory` driver today.** It does not share the SDK's
   state machine, so the findings behind ADR 002 and ADR 003 would have to be found again
   there.
@@ -114,9 +121,9 @@ Commitments that define the engine:
   it.** The first leaves routine semantics outside the protocol loop; the other two change
   the path of every `execute()` for a class that retires with actions. Rejected, as in
   PR #537.
-- **Split the plan at every untriggered wait, so the robot stands exactly on the target.**
-  Simple and exact, but a blend before a wait is lost and the path differs from the
-  reference. Rejected.
+- **Let the cursor end the blending before a wait.** Where the robot stops for a wait is a
+  property of the plan, and the plan reports an ignored blending as a warning. Rejected; the
+  cursor stops where the plan places the stop.
 - **Use only the controller's `pause_on_io`.** One mechanism, but no compound conditions.
   Rejected; the controller's pause stays the path for the case it covers.
 - **Let the cursor hold the run's state: paused for which reason, keepalive, the pending IO
@@ -139,16 +146,19 @@ Commitments that define the engine:
   dataset's routine from this decision. Moving compile and plan into the SDK needs a new ADR.
 - **`PlannedCommandRoutine` becomes a contract between two repositories.** A change to it
   needs an SDK release before the service can use it.
-- **A stop before a wait is on the blended curve, not on the taught target.** This rests on
-  the controller stopping a blended path at the requested location in both directions, which
-  an integration test pins.
+- **A stop can lie on a blended curve**: a wait with a trigger, and every output and marker in
+  the output mode at standstill. This rests on the controller stopping a blended path at the
+  requested location in both directions, which an integration test pins.
 - **A tool change is a standstill**, and reconnecting takes time there.
 - **A pause watched client-side reacts later than the controller's own** (the pushed value
   has to arrive, then the pause request goes out). Accepted for the conditions the controller
   does not cover.
 - **Outputs fire once going forward and never going backward.** For routines this improves
   on ADR 001's accepted re-fire at the resume location. After backward travel, outputs ahead
-  fire again unless the caller decides otherwise; a list of outputs to skip is deferred.
+  fire again; a list of outputs to skip is deferred.
+- **An output at the location a backward travel ended at is written by the cursor**, at
+  standstill, when the robot goes forward from there. The controller does not write an
+  output at the location a start begins.
 - **Starting at a command does not restore IO.** Outputs of the skipped commands stay as
   they are.
 - **Deferred:** planning in the SDK, a program-facing API, a skip list for outputs, routines
