@@ -57,6 +57,10 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
         started._cell = cell
         return started
 
+    def __hash__(self) -> int:
+        # Pydantic models are unhashable by default; asyncio.gather keys its internal dict by awaitable.
+        return hash((self.controller, self.run))
+
     def __await__(self):
         return self._completed().__await__()
 

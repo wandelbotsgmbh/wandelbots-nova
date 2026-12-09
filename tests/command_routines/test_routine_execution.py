@@ -36,9 +36,11 @@ def _plan(command_routine: str = "routine", **kwargs) -> api.models.PlanCommandR
     )
 
 
-def _run(state=api.models.CommandRoutineRunState.RUNNING, **kwargs) -> api.models.CommandRoutineRun:
+def _run(
+    state=api.models.CommandRoutineRunState.RUNNING, run: str = "run-1", **kwargs
+) -> api.models.CommandRoutineRun:
     return api.models.CommandRoutineRun(
-        run="run-1",
+        run=run,
         controller="test-controller",
         command_routine="routine",
         state=state,
@@ -461,6 +463,21 @@ class TestAwaitRun:
 
         with pytest.raises(CommandRoutineError, match="NATS"):
             await run
+
+    async def test_runs_can_be_awaited_together_with_asyncio_gather(
+        self, nova, nats, motion_group, routines_api
+    ):
+        routines_api.start_command_routine_run.side_effect = [_run(run="run-1"), _run(run="run-2")]
+        routines_api.get_command_routine_run.side_effect = [
+            _run(api.models.CommandRoutineRunState.COMPLETED, run="run-1"),
+            _run(api.models.CommandRoutineRunState.COMPLETED, run="run-2"),
+        ]
+        run1 = await _routine().start_run(nova, motion_group)
+        run2 = await _routine().start_run(nova, motion_group)
+
+        final1, final2 = await asyncio.gather(run1, run2)
+
+        assert [final1.run, final2.run] == ["run-1", "run-2"]
 
     async def test_subscribe_failure_cancels_reconnect_relay(
         self, nova, nats, motion_group, routines_api
