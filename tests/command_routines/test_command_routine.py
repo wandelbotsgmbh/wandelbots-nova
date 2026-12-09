@@ -115,7 +115,16 @@ def test_valid_routine_id_is_accepted(routine_id):
 
 @pytest.mark.parametrize(
     "routine_id",
-    ["1-bad-id", "-routine", "pick_and_place", "pick and place", "routine.v2", "rötine", ""],
+    [
+        "1-bad-id",
+        "-routine",
+        "pick_and_place",
+        "pick and place",
+        "routine.v2",
+        "rötine",
+        "routine\n",
+        "",
+    ],
 )
 def test_invalid_routine_id_is_rejected_with_the_rule(routine_id):
     with pytest.raises(ValueError) as error:
