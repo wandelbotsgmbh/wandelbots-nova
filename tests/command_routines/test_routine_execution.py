@@ -1,4 +1,6 @@
 import asyncio
+import inspect
+import math
 import warnings
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -408,6 +410,40 @@ class TestAwaitRun:
         assert final.state == api.models.CommandRoutineRunState.COMPLETED
         assert routines_api.get_command_routine_run.await_count == 2
 
+    async def test_reads_the_run_again_when_its_end_message_is_lost(
+        self, nova, nats, motion_group, routines_api, monkeypatch
+    ):
+        # NATS stays connected, but the message that the run completed never arrives
+        monkeypatch.setattr("nova.command_routines.run.REREAD_SECONDS", 0.01)
+        routines_api.get_command_routine_run.side_effect = [
+            _run(),
+            _run(),
+            _run(api.models.CommandRoutineRunState.COMPLETED),
+        ]
+        run = await _routine().start_run(nova, motion_group)
+
+        final = await asyncio.wait_for(run, 1)
+
+        assert final.state == api.models.CommandRoutineRunState.COMPLETED
+        assert routines_api.get_command_routine_run.await_count == 3
+
+    async def test_a_nats_client_closed_for_good_does_not_hang_the_wait(
+        self, nova, nats, motion_group, routines_api, monkeypatch
+    ):
+        # Nova is closed while the run is awaited: no message and no reconnect follow
+        monkeypatch.setattr("nova.command_routines.run.REREAD_SECONDS", 0.01)
+        routines_api.get_command_routine_run.side_effect = [
+            _run(),
+            _run(api.models.CommandRoutineRunState.COMPLETED),
+        ]
+        run = await _routine().start_run(nova, motion_group)
+        waiting = await _following(nats, run)
+
+        nats.is_connected = False
+
+        final = await asyncio.wait_for(waiting, 1)
+        assert final.state == api.models.CommandRoutineRunState.COMPLETED
+
     @pytest.mark.parametrize(
         "state",
         [api.models.CommandRoutineRunState.FAILED, api.models.CommandRoutineRunState.STOPPED],
@@ -556,14 +592,57 @@ class TestExecute:
         routines_api.plan_command_routine.assert_not_awaited()
         routines_api.start_command_routine_run.assert_not_awaited()
 
-    async def test_inner_timeout_error_is_not_reported_as_execute_timeout(
+    async def test_a_read_that_times_out_is_not_reported_as_execute_timeout(
         self, nova, motion_group, routines_api
     ):
         routines_api.get_command_routine_run.side_effect = TimeoutError("http read timed out")
 
         with pytest.raises(TimeoutError, match="http read timed out"):
-            await _routine().execute(nova, motion_group, timeout=None)
-        routines_api.stop_command_routine_run.assert_not_awaited()
+            await _routine().execute(nova, motion_group)
+        # The run could not be followed, so it is not left running
+        routines_api.stop_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
+
+    async def test_a_run_that_cannot_be_read_is_stopped(self, nova, motion_group, routines_api):
+        routines_api.get_command_routine_run.side_effect = api.ApiException(
+            status=503, reason="Service Unavailable"
+        )
+
+        with pytest.raises(CommandRoutineError) as raised:
+            await _routine().execute(nova, motion_group)
+        assert raised.value.status == 503
+        routines_api.stop_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
+
+    async def test_a_failing_stop_does_not_hide_why_the_run_was_stopped(
+        self, nova, motion_group, routines_api
+    ):
+        routines_api.get_command_routine_run.side_effect = api.ApiException(
+            status=503, reason="Service Unavailable"
+        )
+        routines_api.stop_command_routine_run.side_effect = api.ApiException(
+            status=502, reason="Bad Gateway"
+        )
+
+        with pytest.raises(CommandRoutineError) as raised:
+            await _routine().execute(nova, motion_group)
+        assert raised.value.status == 503
+
+    @pytest.mark.parametrize("timeout", [None, 0, -1, math.inf, math.nan])
+    async def test_starts_nothing_without_a_finite_positive_timeout(
+        self, nova, motion_group, routines_api, timeout
+    ):
+        with pytest.raises(ValueError, match="timeout"):
+            await _routine().execute(nova, motion_group, timeout=timeout)
+        routines_api.plan_command_routine.assert_not_awaited()
+        routines_api.start_command_routine_run.assert_not_awaited()
+
+    async def test_waits_one_hour_by_default(self):
+        default = inspect.signature(CommandRoutine.execute).parameters["timeout"].default
+
+        assert default == 3600.0
 
     async def test_nats_disconnect_during_start_stops_the_run(
         self, nova, nats, motion_group, routines_api

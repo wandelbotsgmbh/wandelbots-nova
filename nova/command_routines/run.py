@@ -25,6 +25,20 @@ _ENDED = {
 }
 _RECONNECTED = object()
 
+REREAD_SECONDS = 5.0
+"""Seconds without a message on the run's subject after which an awaited run is read again."""
+
+
+def completed_or_raise(run: api.models.CommandRoutineRun) -> api.models.CommandRoutineRun:
+    """``run`` when it has completed; :class:`CommandRoutineError` when it failed or was stopped."""
+    if run.state != api.models.CommandRoutineRunState.COMPLETED:
+        cause = f": {run.error.message}" if run.error is not None else ""
+        raise CommandRoutineError(
+            f"Run '{run.run}' of routine '{run.command_routine}' ended {run.state.value}{cause}",
+            failure=run.error,
+        )
+    return run
+
 
 def require_nats(nova: Nova) -> Any:
     """The NATS client of ``nova``; waiting for a run needs one that is connected."""
@@ -40,8 +54,10 @@ def require_nats(nova: Nova) -> Any:
 class CommandRoutineRun(api.models.CommandRoutineRun):
     """A run returned by :meth:`CommandRoutine.start_run`; await it to wait until it has ended.
 
-    Its fields are the run as NOVA accepted it. ``await run`` follows the run on NATS and returns the
-    run once it has completed, or raises :class:`CommandRoutineError` when it failed or was stopped.
+    Its fields are the run as NOVA accepted it. ``await run`` follows the run on NATS, reading it
+    again when no message has come for a few seconds, and returns the run once it has completed,
+    or raises :class:`CommandRoutineError` when it failed or was stopped. It has no timeout of its
+    own; wrap it in ``asyncio.timeout`` to bound the wait.
     Cancelling the ``await`` only stops waiting: the run goes on until :meth:`CommandRoutine.stop`.
     """
 
@@ -65,21 +81,21 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
         return self._completed().__await__()
 
     async def _completed(self) -> api.models.CommandRoutineRun:
-        run = await self._ended()
-        if run.state != api.models.CommandRoutineRunState.COMPLETED:
-            cause = f": {run.error.message}" if run.error is not None else ""
-            raise CommandRoutineError(
-                f"Run '{run.run}' of routine '{run.command_routine}' ended {run.state.value}{cause}",
-                failure=run.error,
-            )
-        return run
+        return completed_or_raise(await self._ended())
 
     async def _ended(self) -> api.models.CommandRoutineRun:
-        """Follow the run on NATS until it has ended.
+        """Follow the run on NATS until it has ended, in whatever state.
 
         NATS does not replay messages, so the run is read once after subscribing (it may have
         ended before) and again after every reconnect (it may have ended while the connection
-        was down).
+        was down). It is also read whenever no message has arrived for ``REREAD_SECONDS``: the
+        message that the run ended can be lost without any reconnect (NATS closed for good,
+        e.g. by ``Nova.close()``, a client without reconnects, a slow consumer, a restarted
+        publisher), and the wait must still end.
+
+        Raises:
+            CommandRoutineError: There is no connected NATS client, or NOVA did not answer a read
+                of the run.
         """
         nats_client = require_nats(self._nova)
         subject = (
@@ -101,7 +117,11 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
             subscription = await nats_client.subscribe(subject, cb=on_message)
             run = await self._read()
             while run.state not in _ENDED:
-                update = await updates.get()
+                try:
+                    update = await asyncio.wait_for(updates.get(), timeout=REREAD_SECONDS)
+                except TimeoutError:
+                    run = await self._read()
+                    continue
                 if update is _RECONNECTED:
                     # Nova's reopen starts without subscriptions
                     with contextlib.suppress(Exception):
