@@ -160,22 +160,33 @@ class FakeNats:
     """Request/reply only: what the ownership liveness ping needs.
 
     ``frozen`` simulates a live owner that cannot answer (blocked loop, NATS gap):
-    requests to it time out instead of reaching its handler.
+    requests to it time out instead of reaching its handler. ``denied`` simulates a
+    server that refuses the subscription: ``subscribe`` returns, as in nats-py, but no
+    request ever reaches the handler. ``fail_subscribe`` makes the next subscriptions
+    raise.
     """
 
     def __init__(self):
         self.handlers: dict[str, Callable] = {}
         self.frozen: set[str] = set()
+        self.denied = False
+        self.fail_subscribe = 0
         self.requests = 0
+        self.pinged: list[str] = []
 
     async def subscribe(self, subject: str, cb: Callable) -> _FakeSubscription:
-        self.handlers[subject] = cb
+        if self.fail_subscribe:
+            self.fail_subscribe -= 1
+            raise ConnectionError("subscribe failed")
+        if not self.denied:
+            self.handlers[subject] = cb
         return _FakeSubscription(self, subject)
 
     async def request(self, subject: str, payload: bytes = b"", timeout: float = 1.0):
         import nats.errors
 
         self.requests += 1
+        self.pinged.append(subject)
         handler = self.handlers.get(subject)
         if handler is None:
             raise nats.errors.NoRespondersError()

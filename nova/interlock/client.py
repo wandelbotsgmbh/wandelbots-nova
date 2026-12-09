@@ -666,7 +666,10 @@ class InterlockClient:
                 Cross-robot cleanup remains an operator :meth:`force_release`.
                 Requires an ``owner`` (:class:`RobotOwnership`): only a process
                 that owns the robot id knows that no other live process for the
-                same robot is standing in a zone under these locks.
+                same robot is standing in a zone under these locks.  That holds
+                only among processes that claim the robot id: locks taken by a
+                client without an ``owner`` are released here like any other
+                lock of an earlier run.
 
         Raises:
             OwnershipRequired: ``include_previous_runs`` without an ``owner``.
@@ -716,7 +719,12 @@ class InterlockClient:
 
     @contextlib.asynccontextmanager
     async def hold(
-        self, locks: Sequence[LockId], *, timeout: float = 120.0, label: str = ""
+        self,
+        locks: Sequence[LockId],
+        *,
+        timeout: float = 120.0,
+        label: str = "",
+        request_id: str | None = None,
     ) -> AsyncIterator[Grant]:
         """``async with`` wrapper around :meth:`acquire` / :meth:`release`.
 
@@ -730,8 +738,14 @@ class InterlockClient:
         Recovery after an abnormal exit: move/confirm the robot clear (e.g. at
         home), then :meth:`release_all` — or ``release_all(include_previous_runs=True)``
         from the restarted process — or an operator :meth:`force_release`.
+
+        Args:
+            request_id: names the step, as for :meth:`acquire`.  A step that failed
+                inside the block keeps its locks; entering ``hold`` again with the
+                same id and the same slot set continues with that grant instead of
+                raising :class:`AlreadyHeldError`.
         """
-        grant = await self.acquire(locks, timeout=timeout, label=label)
+        grant = await self.acquire(locks, timeout=timeout, label=label, request_id=request_id)
         try:
             yield grant
         except BaseException:

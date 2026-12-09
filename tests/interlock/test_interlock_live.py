@@ -24,7 +24,7 @@ import socket
 import subprocess
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 
 import nats
 import pytest
@@ -40,6 +40,7 @@ from nova.interlock import (
     LockId,
     OwnershipConflict,
     OwnershipLost,
+    OwnershipUnanswerable,
     RobotOwnership,
 )
 
@@ -54,20 +55,13 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def local_nats_url(tmp_path_factory):
-    """A throwaway JetStream server, only started when no NOVA instance is configured."""
-    if os.environ.get("NOVA_API"):
-        yield None
-        return
-    if NATS_SERVER is None:
-        pytest.skip("neither NOVA_API nor a nats-server binary is available")
+@contextlib.contextmanager
+def _nats_server(*args: str) -> Iterator[str]:
+    """A throwaway nats-server started with *args*; yields its URL."""
+    assert NATS_SERVER is not None
     port = _free_port()
-    store = tmp_path_factory.mktemp("jetstream")
     proc = subprocess.Popen(
-        [NATS_SERVER, "-js", "-p", str(port), "-sd", str(store)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        [NATS_SERVER, "-p", str(port), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
     try:
         deadline = time.monotonic() + 10
@@ -83,6 +77,18 @@ def local_nats_url(tmp_path_factory):
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def local_nats_url(tmp_path_factory):
+    """A throwaway JetStream server, only started when no NOVA instance is configured."""
+    if os.environ.get("NOVA_API"):
+        yield None
+        return
+    if NATS_SERVER is None:
+        pytest.skip("neither NOVA_API nor a nats-server binary is available")
+    with _nats_server("-js", "-sd", str(tmp_path_factory.mktemp("jetstream"))) as url:
+        yield url
 
 
 class Processes:
@@ -277,6 +283,50 @@ async def test_owner_whose_connection_died_is_taken_over(connect, cell):
     elapsed = asyncio.get_running_loop().time() - started
     assert successor.claimed
     assert elapsed < 3.0, f"takeover took {elapsed:.2f}s"
+
+
+async def test_a_user_that_may_not_subscribe_to_the_ping_subject_cannot_claim(tmp_path):
+    """The server refuses the subscription, and nats-py reports that only to its error
+    callback: the claim must fail, or this owner would look dead to every later claimant."""
+    if NATS_SERVER is None:
+        pytest.skip("needs a nats-server binary: the permissions are set on a server of its own")
+    config = tmp_path / "nats.conf"
+    config.write_text(
+        f"""
+        jetstream {{ store_dir: "{tmp_path / "jetstream"}" }}
+        authorization {{
+          users = [
+            {{ user: "limited", password: "limited",
+               permissions: {{ subscribe: {{ deny: "nova.interlock.>" }} }} }}
+          ]
+        }}
+        """
+    )
+    cell = f"livetest-{uuid.uuid4().hex[:8]}"
+    denied: list[Exception] = []
+
+    async def note(error: Exception) -> None:
+        denied.append(error)
+
+    with _nats_server("-c", str(config)) as url:
+        nc = await nats.connect(url, user="limited", password="limited", error_cb=note)
+        try:
+            owner = RobotOwnership(nc, cell=cell, robot="robot-a", liveness_timeout=0.2)
+            with pytest.raises(OwnershipUnanswerable):
+                await owner.claim()
+            assert not owner.claimed
+            kv = await nc.jetstream().key_value(OWNERS_BUCKET_TEMPLATE.format(cell=cell))
+            assert not await _has_keys(kv), "the robot id must stay free"
+        finally:
+            await nc.close()
+    assert denied, "the server did refuse the subscription"
+
+
+async def _has_keys(kv) -> bool:
+    try:
+        return bool(await kv.keys())
+    except Exception:  # noqa: BLE001 — nats-py raises when a bucket has no keys
+        return False
 
 
 async def test_superseded_owner_cannot_acquire(connect, cell):

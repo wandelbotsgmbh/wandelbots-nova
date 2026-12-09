@@ -26,8 +26,8 @@ Typical use from a robot program::
         # on an exception or cancellation the locks stay held — the robot may have
         # stopped inside the zone.  Recover with release_all() once confirmed clear.
 
-A step that a fault handler retries passes ``request_id`` to ``acquire``: a retry
-after the grant was already taken gets the same grant back instead of
+A step that a fault handler retries passes ``request_id`` to ``hold`` or ``acquire``:
+a retry after the grant was already taken gets the same grant back instead of
 ``AlreadyHeldError``.
 """
 
@@ -46,6 +46,7 @@ from nova.interlock.models import (
     OwnershipConflict,
     OwnershipLost,
     OwnershipRequired,
+    OwnershipUnanswerable,
 )
 from nova.interlock.ownership import OwnerRecord, RobotOwnership
 
@@ -66,5 +67,6 @@ __all__ = [
     "OwnershipConflict",
     "OwnershipLost",
     "OwnershipRequired",
+    "OwnershipUnanswerable",
     "RobotOwnership",
 ]

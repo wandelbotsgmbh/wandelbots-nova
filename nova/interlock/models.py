@@ -239,6 +239,24 @@ class OwnershipLost(InterlockError):
         super().__init__(f"this process does not own robot id {robot} (owner now: {now})")
 
 
+class OwnershipUnanswerable(InterlockError):
+    """This process cannot answer liveness pings, so the robot id was not claimed.
+
+    A claim nobody can ping looks dead to every later claimant, which would then take
+    the robot id over from a live process.  The usual cause is a NATS user that may not
+    subscribe to or publish on ``nova.interlock.>``: the server refuses the
+    subscription, and the client only learns about it through its error callback.
+    """
+
+    def __init__(self, robot: str, subject: str):
+        self.robot = robot
+        self.subject = subject
+        super().__init__(
+            f"{robot}: liveness pings on {subject} are not answered by this process; "
+            "check that the NATS user may subscribe to and publish on nova.interlock.>"
+        )
+
+
 class OwnershipRequired(InterlockError):
     """``release_all(include_previous_runs=True)`` needs a claimed robot id.
 

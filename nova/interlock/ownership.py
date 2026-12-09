@@ -49,7 +49,13 @@ from pydantic import ValidationError
 
 from nova.core.nats_state import ReconnectSignal
 from nova.interlock.client import InterlockClient, _is_wrong_last_sequence
-from nova.interlock.models import OWNERS_BUCKET_TEMPLATE, OwnershipConflict, OwnershipLost, _clean
+from nova.interlock.models import (
+    OWNERS_BUCKET_TEMPLATE,
+    OwnershipConflict,
+    OwnershipLost,
+    OwnershipUnanswerable,
+    _clean,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -157,14 +163,19 @@ class RobotOwnership:
             OwnershipConflict: another live process owns the robot id, or its
                 record is unreadable.  Stop that process (or fix the record),
                 then try again.
+            OwnershipUnanswerable: this process cannot answer liveness pings.
+                Nothing was claimed.
         """
         if self.claimed:
             return
         kv = await self._bucket()
-        # Answer pings before the key names us, so a racing claimant that reads
-        # our record finds us alive.
-        await self._start_answering()
         try:
+            # Answer pings before the key names us, so a racing claimant that reads
+            # our record finds us alive.
+            await self._start_answering()
+            # A server that refuses the subscription does not fail the subscribe call.
+            if not await self._is_alive(self._session):
+                raise OwnershipUnanswerable(self._robot, self._ping_subject(self._session))
             self._revision = await self._claim(kv)
         except BaseException:
             await self._stop_answering()
@@ -205,19 +216,28 @@ class RobotOwnership:
         raise OwnershipConflict(self._robot, existing)
 
     async def _is_alive(self, session: str) -> bool:
+        """Whether ``session`` answers a ping within the liveness window.
+
+        The window is ``liveness_attempts * liveness_timeout`` on every path.  A ping
+        without a responder fails at once (an owner in the middle of a reconnect has
+        no subscription), so it is repeated every ``liveness_timeout`` and once more
+        when the window ends.
+        """
         subject = self._ping_subject(session)
-        for attempt in range(self._liveness_attempts):
+        loop = asyncio.get_running_loop()
+        window_ends = loop.time() + self._liveness_attempts * self._liveness_timeout
+        while True:
             try:
                 await self._nats.request(subject, b"", timeout=self._liveness_timeout)
                 return True
             except nats.errors.NoRespondersError:
-                # Fails at once; wait so the attempts still span the window
-                # (the owner may be in the middle of a reconnect).
-                if attempt + 1 < self._liveness_attempts:
-                    await asyncio.sleep(self._liveness_timeout)
+                remaining = window_ends - loop.time()
+                if remaining <= 0:
+                    return False
+                await asyncio.sleep(min(self._liveness_timeout, remaining))
             except nats.errors.TimeoutError:
-                pass
-        return False
+                if loop.time() >= window_ends:
+                    return False
 
     # ----------------------------------------------------------------- verify
 
@@ -317,11 +337,20 @@ class RobotOwnership:
                         await old.unsubscribe()
                 try:
                     await self._subscribe()
+                    answered = await self._is_alive(self._session)
                 except Exception as exc:  # noqa: BLE001 — the next reconnect tries again
                     logger.warning(
                         "[%s] could not answer ownership pings after a reconnect: %r",
                         self._robot,
                         exc,
+                    )
+                    continue
+                if not answered:
+                    logger.error(
+                        "[%s] ownership pings on %s are not answered after a reconnect; "
+                        "another process could take the robot id over",
+                        self._robot,
+                        self._ping_subject(self._session),
                     )
 
         return asyncio.create_task(resubscribe(), name=f"interlock-owner-{self._robot}")

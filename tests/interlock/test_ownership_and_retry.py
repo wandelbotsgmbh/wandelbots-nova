@@ -10,9 +10,11 @@ from nova.interlock import (
     GrantLost,
     OwnerRecord,
     OwnershipConflict,
+    OwnershipUnanswerable,
     OwnershipLost,
     OwnershipRequired,
 )
+from nova.interlock import RobotOwnership
 from tests.interlock.test_interlock import TRIO, FakeKV, FakeNats, make_client, make_owner
 
 SET = [TRIO["r01_r02"], TRIO["r01_r03"]]
@@ -239,7 +241,9 @@ async def test_release_frees_the_robot_id_without_a_liveness_wait():
     assert owners_kv._data == {}
     successor = make_owner(owners_kv, nats, "robot-a")
     await successor.claim()
-    assert nats.requests == 0
+    # Each owner only checked its own responder; nobody waited for another session.
+    assert all(subject.endswith(successor.session) for subject in nats.pinged[1:])
+    assert len(nats.pinged) == 2
 
 
 async def test_lock_records_carry_the_owner_session():
@@ -268,3 +272,97 @@ async def test_unclaimed_owner_refuses_to_act():
     owner = make_owner(FakeKV(), FakeNats(), "robot-a")
     with pytest.raises(OwnershipLost):
         await make_client(FakeKV(), "robot-a", owner=owner).acquire(SET)
+
+
+# ------------------------------------------------------------ review findings
+
+
+async def test_a_disconnected_owner_gets_the_whole_liveness_window():
+    """No responder fails at once, also on the last attempt: every attempt must still
+    take its share of the window, or a reconnecting owner looks dead too early."""
+    owners_kv, nats = FakeKV(), FakeNats()
+    owner = RobotOwnership(
+        nats, cell="testcell", robot="robot-a", create_bucket=False, liveness_timeout=0.05
+    )
+    owner._kv = owners_kv  # ty: ignore[invalid-assignment]
+    loop = asyncio.get_running_loop()
+
+    started = loop.time()
+    assert not await owner._is_alive("nobody")
+
+    assert loop.time() - started >= 3 * 0.05 * 0.95
+
+
+async def test_an_owner_that_reconnects_within_the_window_is_found_alive():
+    owners_kv, nats = FakeKV(), FakeNats()
+    owner = RobotOwnership(
+        nats, cell="testcell", robot="robot-a", create_bucket=False, liveness_timeout=0.05
+    )
+    owner._kv = owners_kv  # ty: ignore[invalid-assignment]
+    subject = "nova.interlock.testcell.owners.back-soon"
+
+    async def reconnect() -> None:
+        await asyncio.sleep(0.12)  # in the last third of the window
+
+        async def answer(msg) -> None:
+            await msg.respond(b"back-soon")
+
+        nats.handlers[subject] = answer
+
+    reconnecting = asyncio.create_task(reconnect())
+    assert await owner._is_alive("back-soon")
+    await reconnecting
+
+
+async def test_a_claim_whose_pings_cannot_be_answered_is_refused():
+    """A server that denies the ping subject would make this owner look dead to everyone."""
+    owners_kv, nats = FakeKV(), FakeNats()
+    nats.denied = True
+    owner = make_owner(owners_kv, nats, "robot-a")
+
+    with pytest.raises(OwnershipUnanswerable):
+        await owner.claim()
+
+    assert not owner.claimed
+    assert owners_kv._data == {}, "the robot id must stay free"
+
+
+async def test_a_failed_first_subscription_leaves_no_task_behind():
+    owners_kv, nats = FakeKV(), FakeNats()
+    nats.reconnected = ReconnectSignal()
+    nats.fail_subscribe = 1
+    owner = make_owner(owners_kv, nats, "robot-a")
+    before = asyncio.all_tasks()
+
+    with pytest.raises(ConnectionError):
+        await owner.claim()
+
+    assert owner._resubscriber is None
+    assert asyncio.all_tasks() == before
+    await owner.claim()  # the retry works and owns exactly one resubscriber
+    await owner.release()
+    assert asyncio.all_tasks() == before
+
+
+async def test_hold_with_a_request_id_can_be_retried_after_the_block_failed():
+    kv = FakeKV()
+    locks = make_client(kv, "robot-a")
+
+    with pytest.raises(RuntimeError, match="gripper"):
+        async with locks.hold(SET, request_id="step-7"):
+            raise RuntimeError("gripper fault")
+    assert len(kv._data) == 2, "the locks stay held after the failure"
+
+    async with locks.hold(SET, request_id="step-7") as grant:
+        assert sorted(grant.keys) == sorted(lock.key for lock in SET)
+    assert kv._data == {}
+
+
+async def test_hold_without_a_request_id_still_refuses_a_second_acquire():
+    locks = make_client(FakeKV(), "robot-a")
+    with pytest.raises(RuntimeError):
+        async with locks.hold(SET):
+            raise RuntimeError("fault")
+    with pytest.raises(AlreadyHeldError):
+        async with locks.hold(SET):
+            pass
