@@ -107,9 +107,24 @@ def test_requires_at_least_one_command():
         command_routine("routine", commands=[])
 
 
-def test_invalid_routine_id_is_rejected():
-    with pytest.raises(ValidationError):
-        command_routine("1-bad-id", commands=[set_io("out", True)])
+@pytest.mark.parametrize("routine_id", ["a", "Pick-and-place", "routine-2", "A1-b2-C3"])
+def test_valid_routine_id_is_accepted(routine_id):
+    routine = command_routine(routine_id, commands=[set_io("out", True)])
+    assert routine.command_routine == routine_id
+
+
+@pytest.mark.parametrize(
+    "routine_id",
+    ["1-bad-id", "-routine", "pick_and_place", "pick and place", "routine.v2", "rötine", ""],
+)
+def test_invalid_routine_id_is_rejected_with_the_rule(routine_id):
+    with pytest.raises(ValueError) as error:
+        command_routine(routine_id, commands=[set_io("out", True)])
+    assert not isinstance(error.value, ValidationError)
+    assert str(error.value) == (
+        f"Invalid command routine id '{routine_id}': it must start with a letter "
+        "and contain only letters, digits and hyphens."
+    )
 
 
 def test_routine_round_trips_through_json():

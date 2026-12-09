@@ -7,9 +7,13 @@ settings onto a group of motion commands that do not define their own.
 
 from __future__ import annotations
 
+import re
+
 from nova import api
 
 _MOTION_COMMANDS = (api.models.ExplicitPathMotionCommand, api.models.GeneratedPathMotionCommand)
+# The rule of the NOVA API's CommandRoutineId.
+_ROUTINE_ID = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 
 
 def command_routine(
@@ -43,6 +47,9 @@ def command_routine(
         motion_group: The executing motion group, given as a reference or an id.
         metadata: String-valued annotations preserved on round-trip.
 
+    Raises:
+        ValueError: If ``routine_id`` does not follow the rule above.
+
     Examples:
     >>> from nova.command_routines import set_io
     >>> routine = command_routine(
@@ -52,6 +59,11 @@ def command_routine(
     >>> routine.command_routine, len(routine.commands)
     ('pick-and-place', 1)
     """
+    if not _ROUTINE_ID.fullmatch(routine_id):
+        raise ValueError(
+            f"Invalid command routine id '{routine_id}': it must start with a letter "
+            "and contain only letters, digits and hyphens."
+        )
     return api.models.CommandRoutine(
         command_routine=routine_id,
         dataset=dataset,
