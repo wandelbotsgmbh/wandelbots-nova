@@ -17,7 +17,9 @@ from nova.command_routines.cursor import (
     CommandRoutineCursor,
     CommandStarted,
     HeldOnIO,
+    MarkerReached,
     MotionInterrupted,
+    OutputMode,
     PauseFailed,
     ReleasedFromIO,
     TravelOutcome,
@@ -261,7 +263,12 @@ def _input_of(condition: api.models.IOExpression) -> str:
 
 
 class Session:
-    def __init__(self, routine: PlannedCommandRoutine, controller: FakeController | None = None):
+    def __init__(
+        self,
+        routine: PlannedCommandRoutine,
+        controller: FakeController | None = None,
+        output_mode: OutputMode = OutputMode.IN_PASSING,
+    ):
         self.controller = controller or FakeController()
         self.io = FakeIO()
         self.cursor = CommandRoutineCursor(
@@ -269,7 +276,12 @@ class Session:
             trajectory_id=TRAJECTORY,
             motion_group_state_stream=self.controller.states(),
             io=self.io,
+            output_mode=output_mode,
         )
+
+    def events(self) -> list:
+        """The events so far; they are taken from the cursor."""
+        return [self.cursor.events.get_nowait() for _ in range(self.cursor.events.qsize())]
         self.serving: asyncio.Task | None = None
 
     async def __aenter__(self) -> Session:
@@ -1053,9 +1065,144 @@ async def test_events_name_every_command_started_and_passed_once_and_in_order():
             CommandStarted(index=0, location=0.0),
             CommandPassed(index=2, location=0.9),
             CommandPassed(index=3, location=0.9),
+            MarkerReached(index=3, location=0.9, name="M"),
             CommandPassed(index=4, location=1.7),
             CommandStarted(index=5, location=2.0),
         ]
+
+
+# -- Markers -------------------------------------------------------------------------------------
+
+
+def markers() -> PlannedCommandRoutine:
+    """A marker at the start, one the robot passes at 0.5, and one at the end."""
+    return planned(
+        stops=[
+            Stop(
+                location=0.0,
+                commands=[
+                    PlannedCommand(
+                        index=0, location=0.0, command=api.models.MarkerCommand(name="begin")
+                    )
+                ],
+            ),
+            Stop(
+                location=2.0,
+                commands=[
+                    PlannedCommand(
+                        index=4, location=2.0, command=api.models.MarkerCommand(name="done")
+                    )
+                ],
+            ),
+        ],
+        passing=[
+            PlannedCommand(index=2, location=0.5, command=api.models.MarkerCommand(name="seam"))
+        ],
+    )
+
+
+async def test_a_marker_is_reached_where_the_robot_stands_and_where_it_passes():
+    async with Session(markers()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.7), ended(2.0))
+        await result_of(travel)
+
+        reached = [event for event in session.events() if isinstance(event, MarkerReached)]
+        assert reached == [
+            MarkerReached(index=0, location=0.0, name="begin"),
+            MarkerReached(index=2, location=0.7, name="seam"),
+            MarkerReached(index=4, location=2.0, name="done"),
+        ]
+
+
+async def test_a_marker_is_not_reached_going_backward_and_again_going_forward_after_it():
+    async with Session(markers()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.7), ended(2.0))
+        await result_of(travel)
+        session.events()
+
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(0.0, starts=2, backward=True)
+        session.controller.feed(running(0.3), paused(0.0))
+        await result_of(travel)
+        assert session.events() == []
+
+        travel = asyncio.create_task(session.cursor.forward(to=1.0))
+        await session.moving_to(1.0, starts=3)
+        session.controller.feed(running(0.7), paused(1.0))
+        await result_of(travel)
+        reached = [event for event in session.events() if isinstance(event, MarkerReached)]
+        assert reached == [
+            MarkerReached(index=0, location=0.0, name="begin"),
+            MarkerReached(index=2, location=0.7, name="seam"),
+        ]
+
+
+# -- Outputs at standstill -----------------------------------------------------------------------
+
+
+def outputs_in_passing() -> PlannedCommandRoutine:
+    """An output and a marker at 0.5, an output at 1.5, and a wait at 1.0."""
+    return planned(
+        stops=[
+            Stop(
+                location=1.0,
+                commands=[PlannedCommand(index=3, location=1.0, command=wait_for_io())],
+            )
+        ],
+        outputs=[output("OUT#1", 0.5), output("OUT#2", 1.5)],
+        passing=[
+            PlannedCommand(index=1, location=0.5, command=set_io("OUT#1")),
+            PlannedCommand(index=2, location=0.5, command=api.models.MarkerCommand(name="M")),
+            PlannedCommand(index=4, location=1.5, command=set_io("OUT#2")),
+        ],
+    )
+
+
+async def test_at_standstill_the_robot_stops_at_every_output_and_marker_and_the_cursor_runs_it():
+    async with Session(outputs_in_passing(), output_mode=OutputMode.AT_STANDSTILL) as session:
+        session.io.released.set()
+        travel = asyncio.create_task(session.cursor.forward())
+        for number, target in enumerate((0.5, 1.0, 1.5, 2.0), start=1):
+            start = await session.moving_to(target, starts=number)
+            assert start.set_outputs is None
+            session.controller.feed(
+                running(target - 0.2), ended(target) if target == 2.0 else paused(target)
+            )
+        await result_of(travel)
+
+        assert session.io.done == ["write OUT#1", "wait", "write OUT#2"]
+        assert session.events() == [
+            CommandStarted(index=1, location=0.5),
+            CommandStarted(index=2, location=0.5),
+            MarkerReached(index=2, location=0.5, name="M"),
+            CommandStarted(index=3, location=1.0),
+            CommandStarted(index=4, location=1.5),
+        ]
+
+
+async def test_at_standstill_a_backward_travel_stops_at_an_output_as_in_passing():
+    routine = outputs_in_passing()
+    async with Session(routine, output_mode=OutputMode.AT_STANDSTILL) as session:
+        session.io.released.set()
+        travel = asyncio.create_task(session.cursor.forward())
+        for number, target in enumerate((0.5, 1.0, 1.5, 2.0), start=1):
+            await session.moving_to(target, starts=number)
+            session.controller.feed(
+                running(target - 0.2), ended(target) if target == 2.0 else paused(target)
+            )
+        await result_of(travel)
+
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(1.5, starts=5, backward=True)
+        session.controller.feed(running(1.7), paused(1.5))
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.AT_IO
+        assert result.pending == (routine.passing[2],)
 
 
 # -- Errors --------------------------------------------------------------------------------------

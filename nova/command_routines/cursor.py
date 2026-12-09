@@ -37,7 +37,12 @@ from nova.cell.movement_controller.trajectory_cursor import (
     init_movement_gen,
 )
 from nova.cell.movement_controller.trajectory_state_machine import TrajectoryExecutionMachine
-from nova.command_routines.planned import PlannedCommand, PlannedCommandRoutine, PlannedPauseOnIO
+from nova.command_routines.planned import (
+    PlannedCommand,
+    PlannedCommandRoutine,
+    PlannedPauseOnIO,
+    Stop,
+)
 from nova.exceptions import ErrorDuringMovement, UnexpectedTrajectoryState
 from nova.types import ExecuteTrajectoryRequestStream, ExecuteTrajectoryResponseStream
 
@@ -160,7 +165,28 @@ class ReleasedFromIO:
     location: float
 
 
-CommandRoutineEvent = CommandStarted | CommandPassed | HeldOnIO | ReleasedFromIO
+@dataclass(frozen=True)
+class MarkerReached:
+    """The robot reached the marker ``name`` going forward: it passed it, or stands at it.
+
+    It follows the :class:`CommandPassed` or :class:`CommandStarted` of the same command.
+    """
+
+    index: int
+    location: float
+    name: str
+
+
+CommandRoutineEvent = CommandStarted | CommandPassed | MarkerReached | HeldOnIO | ReleasedFromIO
+
+
+class OutputMode(Enum):
+    """Where the ``set_io`` and ``marker`` commands are carried out that the robot could pass."""
+
+    IN_PASSING = auto()
+    """The robot does not stop for them: the controller writes an output with the movement."""
+    AT_STANDSTILL = auto()
+    """The robot stops at the location of each, and the cursor carries the command out there."""
 
 
 @dataclass
@@ -194,6 +220,7 @@ class CommandRoutineCursor:
         policy: ExecutionPolicy | None = None,
         prismatic_joints: Sequence[bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        output_mode: OutputMode = OutputMode.IN_PASSING,
     ) -> None:
         """
         Args:
@@ -206,12 +233,20 @@ class CommandRoutineCursor:
             prismatic_joints: Per joint, whether it is prismatic; see
                 :class:`~nova.cell.movement_controller.trajectory_cursor.TrajectoryCursor`.
             clock: A monotonic clock.
+            output_mode: Where the outputs and markers of ``planned.passing`` are carried out.
         """
         if len(planned.legs) != 1:
             raise NotImplementedError(
                 f"A CommandRoutineCursor executes one leg; the routine has {len(planned.legs)}"
             )
         self._planned = planned
+        self._stops = planned.stops
+        self._set_outputs = planned.set_outputs
+        self._passing = planned.passing
+        if output_mode is OutputMode.AT_STANDSTILL:
+            self._stops = _stops_with(planned.stops, planned.passing)
+            self._set_outputs = []
+            self._passing = []
         self._trajectory = planned.legs[0].joint_trajectory
         self._trajectory_id = trajectory_id
         self._states: AsyncIterator[api.models.MotionGroupState] = _resolve_state_stream(
@@ -475,7 +510,7 @@ class CommandRoutineCursor:
                 return Travel(TravelOutcome.ARRIVED, self._location)
             ahead = [
                 stop.location
-                for stop in self._planned.stops
+                for stop in self._stops
                 if self._location + AT_LOCATION < stop.location < target
             ]
             if not await self._move_to(min(ahead, default=target)):
@@ -510,14 +545,14 @@ class CommandRoutineCursor:
         """
         due = [
             command
-            for stop in self._planned.stops
+            for stop in self._stops
             if abs(stop.location - self._location) <= AT_LOCATION
             for command in stop.commands
         ]
         if self._came_backward:
             due += [
                 command
-                for command in self._planned.passing
+                for command in self._passing
                 if abs(command.location - self._location) <= AT_LOCATION
             ]
         return sorted(due, key=lambda command: command.index)
@@ -528,6 +563,7 @@ class CommandRoutineCursor:
             if self._pausing:
                 return False
             self.events.put_nowait(CommandStarted(planned.index, self._location))
+            self._report_marker(planned)
             try:
                 finished = await self._run_command(planned.command)
             except Exception as error:
@@ -538,6 +574,12 @@ class CommandRoutineCursor:
                 return False
             self._commands_done += 1
         return True
+
+    def _report_marker(self, planned: PlannedCommand) -> None:
+        if isinstance(planned.command, api.models.MarkerCommand):
+            self.events.put_nowait(
+                MarkerReached(planned.index, self._location, planned.command.name)
+            )
 
     async def _run_command(self, command: object) -> bool:
         """Run one command at a stop; ``False`` when a pause ended its wait."""
@@ -709,7 +751,7 @@ class CommandRoutineCursor:
         # them going backward: a backward start carries none.
         outputs = [
             output
-            for output in self._planned.set_outputs
+            for output in self._set_outputs
             if not backward and (done_to is None or output.location > done_to)
         ]
         operation_type = OperationType.BACKWARD_TO if backward else OperationType.FORWARD_TO
@@ -970,12 +1012,32 @@ class CommandRoutineCursor:
             # Nothing is reported going backward, and what is ahead again is passed again.
             self._passed = location + AT_LOCATION
         else:
-            for passing in self._planned.passing:
+            for passing in self._passing:
                 if self._passed < passing.location <= location + AT_LOCATION:
                     self.events.put_nowait(CommandPassed(passing.index, location))
+                    self._report_marker(passing)
             self._passed = max(self._passed, location + AT_LOCATION)
         change, self._change = self._change, asyncio.get_running_loop().create_future()
         change.set_result(None)
+
+
+def _stops_with(stops: Sequence[Stop], passing: Sequence[PlannedCommand]) -> list[Stop]:
+    """``stops`` and a stop for each command of ``passing``; commands at one location share a
+    stop and are in the routine's order."""
+    commands = sorted(
+        [*(command for stop in stops for command in stop.commands), *passing],
+        key=lambda command: command.location,
+    )
+    merged: list[list[PlannedCommand]] = []
+    for command in commands:
+        if merged and command.location - merged[-1][0].location <= AT_LOCATION:
+            merged[-1].append(command)
+        else:
+            merged.append([command])
+    return [
+        Stop(location=here[0].location, commands=sorted(here, key=lambda command: command.index))
+        for here in merged
+    ]
 
 
 def _interpolated(
