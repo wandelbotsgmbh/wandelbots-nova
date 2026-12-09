@@ -19,7 +19,7 @@ import contextlib
 import logging
 import time
 from bisect import bisect_left
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Protocol
@@ -241,6 +241,8 @@ class CommandRoutineCursor:
         """The cursor pauses the motion in progress for a ``pause_on_io``."""
         self._interrupted = asyncio.Event()
         self._start_sent = False
+        self._backward_motion = False
+        """The motion in progress, or the last one, went backward."""
         self._speed: int | None = None
         self._speed_changed = False
         self._outputs_done_to: float | None = None
@@ -256,6 +258,10 @@ class CommandRoutineCursor:
     def location(self) -> float:
         """Where the robot is on the trajectory, as the controller last reported it."""
         return self._location
+
+    @property
+    def start_location(self) -> float:
+        return self._trajectory.locations[0]
 
     @property
     def end_location(self) -> float:
@@ -305,6 +311,30 @@ class CommandRoutineCursor:
                 f"Location {target} is not ahead of the robot at {self._location:.3f} "
                 f"on a trajectory that ends at {self.end_location}"
             )
+        return await self._travelling(lambda: self._forward(target))
+
+    async def backward(self, to: float | None = None) -> Travel:
+        """Move the robot backward to ``to`` (the start without it). Only the robot moves.
+
+        No output is set, no wait is honoured and no command is reported. A ``pause_on_io``
+        still holds the robot while it is behind the command's location. The next ``forward``
+        carries the outputs ahead of the robot again and runs the commands of the stops there.
+
+        Raises:
+            MotionInterrupted: The robot stopped before its target without a pause.
+            ArrivalNotSeen: The robot was not seen at its target within the motion's deadline.
+            PauseFailed: The robot did not stop for a ``pause_on_io``. The session is over.
+            ErrorDuringMovement: The controller reported an error, or the session is closed.
+        """
+        target = self.start_location if to is None else to
+        if not self.start_location - AT_LOCATION <= target <= self._location + AT_LOCATION:
+            raise ValueError(
+                f"Location {target} is not behind the robot at {self._location:.3f} "
+                f"on a trajectory that starts at {self.start_location}"
+            )
+        return await self._travelling(lambda: self._backward(target))
+
+    async def _travelling(self, travel: Callable[[], Awaitable[Travel]]) -> Travel:
         if self._travel is not None:
             raise RuntimeError("The cursor is already travelling")
         self._raise_if_failed()
@@ -313,7 +343,7 @@ class CommandRoutineCursor:
         self._pausing = False
         self._interrupted.clear()
         try:
-            return await self._forward(target)
+            return await travel()
         finally:
             self._travel.set_result(None)
             self._travel = None
@@ -383,6 +413,13 @@ class CommandRoutineCursor:
             if not await self._move_to(min(ahead, default=target)):
                 return Travel(TravelOutcome.PAUSED, self._location)
 
+    async def _backward(self, target: float) -> Travel:
+        if self._location <= target + AT_LOCATION:
+            return Travel(TravelOutcome.ARRIVED, self._location)
+        if not await self._move_to(target, backward=True):
+            return Travel(TravelOutcome.PAUSED, self._location)
+        return Travel(TravelOutcome.ARRIVED, self._location)
+
     def _stop_here(self) -> tuple[int, Stop] | None:
         """The stop the robot stands at, unless all its commands have run."""
         for number, stop in enumerate(self._planned.stops):
@@ -439,17 +476,19 @@ class CommandRoutineCursor:
                 task.cancel()
             await asyncio.gather(waiting, interrupted, return_exceptions=True)
 
-    async def _move_to(self, target: float) -> bool:
+    async def _move_to(self, target: float, backward: bool = False) -> bool:
         """Move the robot to ``target``; ``False`` when a pause stopped it before.
 
-        A ``pause_on_io`` applies once the robot has reached its location. While its condition
-        is true the robot stands: it is paused on its path, or not started.
+        A ``pause_on_io`` applies while the robot is at or behind its location. While its
+        condition is true the robot stands: it is paused on its path, or not started.
         """
         while True:
             held = await self._held_here()
             if held is None:
-                moving = asyncio.ensure_future(self._move_once(target))
-                watching = asyncio.ensure_future(self._first_to_hold(target))
+                moving = asyncio.ensure_future(self._move_once(target, backward))
+                watching = asyncio.ensure_future(
+                    self._first_to_hold_backward() if backward else self._first_to_hold(target)
+                )
                 try:
                     await asyncio.wait({moving, watching}, return_when=asyncio.FIRST_COMPLETED)
                     if not watching.done():
@@ -494,11 +533,17 @@ class CommandRoutineCursor:
             await self._watched(pause, self._io.wait_until(pause.command.condition, None))
             return pause
 
-        watching = [
-            asyncio.ensure_future(applies_and_holds(pause))
+        return await self._first_of(
+            applies_and_holds(pause)
             for pause in self._planned.pauses_on_io
             if pause.location < target - AT_LOCATION
-        ]
+        )
+
+    @staticmethod
+    async def _first_of(
+        conditions: Iterable[Coroutine[None, None, PlannedPauseOnIO]],
+    ) -> PlannedPauseOnIO:
+        watching = [asyncio.ensure_future(condition) for condition in conditions]
         if not watching:
             await asyncio.Future()  # nothing can hold this motion
         try:
@@ -508,6 +553,21 @@ class CommandRoutineCursor:
             for task in watching:
                 task.cancel()
             await asyncio.gather(*watching, return_exceptions=True)
+
+    async def _first_to_hold_backward(self) -> PlannedPauseOnIO:
+        """The first ``pause_on_io`` whose condition is true while the robot is still behind it."""
+
+        async def holds_while_it_applies(pause: PlannedPauseOnIO) -> PlannedPauseOnIO:
+            await self._watched(pause, self._io.wait_until(pause.command.condition, None))
+            if pause.location > self._location + AT_LOCATION:
+                await asyncio.Future()  # the robot has left the part the condition guards
+            return pause
+
+        return await self._first_of(
+            holds_while_it_applies(pause)
+            for pause in self._planned.pauses_on_io
+            if pause.location <= self._location + AT_LOCATION
+        )
 
     async def _hold(self, pause: PlannedPauseOnIO) -> bool:
         """Stand until the condition of ``pause`` is no longer true; ``False`` when paused first."""
@@ -541,7 +601,7 @@ class CommandRoutineCursor:
                 pause.index, f"Command {pause.index} (pause_on_io): {error}"
             ) from error
 
-    async def _move_once(self, target: float) -> bool:
+    async def _move_once(self, target: float, backward: bool = False) -> bool:
         """Start the robot towards ``target``; ``False`` when it was paused before it arrived."""
         self._raise_if_failed()
         start = self._location
@@ -557,24 +617,25 @@ class CommandRoutineCursor:
         )
         deadline = now + ARRIVAL_DEADLINE_FACTOR * planned + ARRIVAL_DEADLINE_MARGIN
         done_to = self._outputs_done_to
+        # The controller takes every start's outputs as all there are, and would also write
+        # them going backward: a backward start carries none.
         outputs = [
             output
             for output in self._planned.set_outputs
-            if done_to is None or output.location > done_to
+            if not backward and (done_to is None or output.location > done_to)
         ]
+        operation_type = OperationType.BACKWARD_TO if backward else OperationType.FORWARD_TO
         self._start_sent = False
+        self._backward_motion = backward
         operation = self._operations.start(
-            OperationType.FORWARD_TO,
+            operation_type,
             start_location=start,
             expected_response_type=api.models.StartMovementResponse,
             target_location=target,
         )
         self._set_intent(
             Intent(
-                operation_type=OperationType.FORWARD_TO,
-                target_location=target,
-                # The controller takes every start's outputs as all there are.
-                set_outputs=outputs or None,
+                operation_type=operation_type, target_location=target, set_outputs=outputs or None
             )
         )
         try:
@@ -602,7 +663,12 @@ class CommandRoutineCursor:
                 self._commands_done = None
                 self._outputs_done_to = self._location
 
-        if arrival.by_joints or self._location >= target - AT_LOCATION:
+        arrived = (
+            self._location <= target + AT_LOCATION
+            if backward
+            else self._location >= target - AT_LOCATION
+        )
+        if arrival.by_joints or arrived:
             return True
         if self._pausing or self._holding:
             return False
@@ -811,10 +877,14 @@ class CommandRoutineCursor:
         if location == self._location:
             return
         self._location = location
-        for passing in self._planned.passing:
-            if self._passed < passing.location <= location + AT_LOCATION:
-                self.events.put_nowait(CommandPassed(passing.index, location))
-        self._passed = max(self._passed, location + AT_LOCATION)
+        if self._backward_motion:
+            # Nothing is reported going backward, and what is ahead again is passed again.
+            self._passed = location + AT_LOCATION
+        else:
+            for passing in self._planned.passing:
+                if self._passed < passing.location <= location + AT_LOCATION:
+                    self.events.put_nowait(CommandPassed(passing.index, location))
+            self._passed = max(self._passed, location + AT_LOCATION)
         change, self._change = self._change, asyncio.get_running_loop().create_future()
         change.set_result(None)
 
