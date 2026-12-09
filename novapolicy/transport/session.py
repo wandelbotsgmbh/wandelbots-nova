@@ -858,7 +858,9 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
             if isinstance(response, api.models.InitializeActionChunksResponse):
                 self._clock.round_trip.initialize_acknowledged()
             if isinstance(response, api.models.ActionChunkResponse):
-                self._clock.round_trip.acknowledged()
+                self._clock.round_trip.acknowledged(
+                    getattr(response, "jogger_session_timestamp_ms", None)
+                )
                 self._late.acknowledged(
                     self._clock.estimated_server_timestamp_ms,
                     self.motion_group_id,
@@ -931,7 +933,9 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
             self._record(pending, stamps, request, skipped)
             if request is None:
                 continue
-            self._clock.round_trip.sent()
+            self._clock.round_trip.sent(
+                self._clock.estimated_server_timestamp_ms if self._clock.synced else None
+            )
             yield request
 
         if self._stop_requested:

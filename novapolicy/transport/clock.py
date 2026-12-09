@@ -42,26 +42,32 @@ def _usable(state_timestamp: datetime | None) -> datetime | None:
     return state_timestamp
 
 
-_ROUND_TRIP_WINDOW = 30
-"""Acknowledgements the round-trip estimate looks back over (about a second at 30 Hz)."""
+_SMOOTHING = 1 / 8
+_DEVIATION_SMOOTHING = 1 / 4
+_DEVIATIONS = 4
+"""RFC 6298's gains: how fast the estimate follows a change, and how much spread it covers."""
 
 
 @dataclass
 class RoundTrip:
-    """Time from sending an action chunk request to NOVA acknowledging it, in milliseconds.
+    """How long after the session's "now" an action chunk request reaches NOVA, in milliseconds.
 
-    The session clock lags the server by the state stream's one-way delay, and a waypoint takes
-    the other one-way delay to reach NOVA; together they are about this round trip. The estimate
-    is the smallest of the latest samples: queueing only ever adds to a sample. The answer to the
-    session's initialize request gives the first one, before any target is dated; ``0`` until
-    then.
+    The session clock lags NOVA by the state stream's one-way delay, and a waypoint needs the
+    other way to get there. NOVA's acknowledgement carries its session time at receipt
+    (``jogger_session_timestamp_ms``), so a sample is exactly that lead; from a NOVA that does
+    not send it, and before "now" is synced, a sample is request to acknowledgement, which also
+    counts the way back.
+
+    The estimate is TCP's retransmission timeout (RFC 6298): a smoothed sample plus four times
+    its smoothed deviation. It rises within a few samples when the link slows and stays above
+    the spread of a jittery link, where the smallest recent sample let waypoints arrive late.
+    The answer to the session's initialize request gives the first sample; ``0`` until then.
     """
 
-    _sent: deque[float] = field(default_factory=deque, repr=False)
-    _samples: deque[float] = field(
-        default_factory=lambda: deque(maxlen=_ROUND_TRIP_WINDOW), repr=False
-    )
+    _sent: deque[tuple[float, float | None]] = field(default_factory=deque, repr=False)
     _initialize_sent: float | None = field(default=None, repr=False)
+    _smoothed_ms: float | None = field(default=None, repr=False)
+    _deviation_ms: float = field(default=0.0, repr=False)
 
     def initialize_sent(self) -> None:
         """The session's initialize request left for NOVA; its answer is the first sample,
@@ -70,21 +76,38 @@ class RoundTrip:
 
     def initialize_acknowledged(self) -> None:
         if self._initialize_sent is not None:
-            self._samples.append((time.monotonic() - self._initialize_sent) * 1000.0)
+            self.add((time.monotonic() - self._initialize_sent) * 1000.0)
             self._initialize_sent = None
 
-    def sent(self) -> None:
-        """An action chunk request left for NOVA."""
-        self._sent.append(time.monotonic())
+    def sent(self, now_ms: float | None = None) -> None:
+        """An action chunk request left for NOVA at session time ``now_ms``; ``None`` while
+        "now" is not yet synced to NOVA's clock."""
+        self._sent.append((time.monotonic(), now_ms))
 
-    def acknowledged(self) -> None:
-        """NOVA acknowledged the oldest request in flight."""
+    def acknowledged(self, received_ms: int | None = None) -> None:
+        """NOVA acknowledged the oldest request in flight, which it received at session time
+        ``received_ms`` (``None`` from a NOVA that does not report it)."""
         if self._sent:
-            self._samples.append((time.monotonic() - self._sent.popleft()) * 1000.0)
+            sent_wall, sent_now_ms = self._sent.popleft()
+            if received_ms and sent_now_ms is not None:
+                self.add(max(0.0, received_ms - sent_now_ms))
+            else:
+                self.add((time.monotonic() - sent_wall) * 1000.0)
+
+    def add(self, sample_ms: float) -> None:
+        if self._smoothed_ms is None:
+            self._smoothed_ms, self._deviation_ms = sample_ms, sample_ms / 2
+            return
+        self._deviation_ms += _DEVIATION_SMOOTHING * (
+            abs(self._smoothed_ms - sample_ms) - self._deviation_ms
+        )
+        self._smoothed_ms += _SMOOTHING * (sample_ms - self._smoothed_ms)
 
     @property
     def ms(self) -> float:
-        return min(self._samples) if self._samples else 0.0
+        if self._smoothed_ms is None:
+            return 0.0
+        return self._smoothed_ms + _DEVIATIONS * self._deviation_ms
 
 
 @dataclass
