@@ -26,8 +26,11 @@ anything is started. The run is read once after subscribing, again after every N
 again whenever no message has arrived for 5 seconds, so an end NATS did not deliver is not missed,
 even when the NATS client has closed for good. Cancelling `execute` (or the task awaiting it), its
 `timeout`, or an error while following the run (NOVA not answering a read) stops the run with
-`CommandRoutine.stop`: when `execute` raises, the run has ended or was stopped. A process that is
-killed stops nothing: the run goes on until it ends.
+`CommandRoutine.stop`: when `execute` raises, the run has ended or was stopped. That holds for a
+cancel while NOVA is still starting the run too: `execute` and `start_run` then wait for NOVA's
+answer to learn the run's id and stop it. A stop that fails is logged, and the cancellation still
+reaches the caller as `CancelledError`. A process that is killed stops nothing: the run goes on
+until it ends.
 
 The routine's own context is used. `plan` and `execute` run it **on the given motion group,
 whatever motion group the routine names**: a routine that names another motion group is sent

@@ -86,7 +86,7 @@ Tags: **[Deferred]** not implemented. **[NOVA]** done by NOVA; the SDK passes th
 **User Story:** As a Robot Programmer, I want to stop a running routine, so that I stay in control.
 
 - **R6.1** WHEN `CommandRoutine.stop(nova, motion_group, run)` is called with a run or its id, THE CommandRoutine SHALL ask NOVA to stop the run; NOVA stops the robot and writes no further outputs of it. NOVA's rejections are raised as for a start.
-- **R6.2** WHEN the task awaiting `execute` is cancelled, `execute` SHALL stop the run (`CommandRoutine.stop`; it ends `STOPPED`). A killed process stops nothing; the run goes on until it ends.
+- **R6.2** WHEN the task awaiting `execute` is cancelled, `execute` SHALL stop the run (`CommandRoutine.stop`; it ends `STOPPED`). IF the call is cancelled while NOVA starts the run, `execute` and `start_run` SHALL wait for NOVA's answer, also across further cancels, and stop the run it started. The `CancelledError` SHALL reach the caller even when the stop fails (the failure is logged). A killed process stops nothing; the run goes on until it ends.
 - **R6.3** **[Deferred]** THE SDK SHALL let the programmer follow its Execution State and markers, built on NATS (`{instance}.v2.cells.{cell}.controllers.{controller}.command-routines.runs.{run}`), not on polling. Awaiting a run (R1.1b) already follows it on that subject, for its end only.
 
 ### R7 Compatibility

@@ -581,6 +581,72 @@ class TestExecute:
             cell="test_cell", controller="test-controller", run="run-1"
         )
 
+    async def test_cancelling_execute_with_a_failing_stop_still_cancels(
+        self, nova, nats, motion_group, routines_api
+    ):
+        routines_api.get_command_routine_run.return_value = _run()
+        routines_api.stop_command_routine_run.side_effect = api.ApiException(
+            status=503, reason="Service Unavailable"
+        )
+        waiting = await _following(nats, _routine().execute(nova, motion_group))
+
+        waiting.cancel()
+
+        # A TaskGroup or an outer asyncio.timeout must see the cancellation, not the stop's error
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        routines_api.stop_command_routine_run.assert_awaited_once()
+
+    @pytest.mark.parametrize("call", ["execute", "start_run"])
+    async def test_cancelling_while_nova_starts_the_run_stops_it(
+        self, nova, motion_group, routines_api, call
+    ):
+        # NOVA has started the run, but its answer with the run id is still on its way
+        requested, answer = asyncio.Event(), asyncio.Event()
+
+        async def slow_start(**_kwargs):
+            requested.set()
+            await answer.wait()
+            return _run()
+
+        routines_api.start_command_routine_run.side_effect = slow_start
+        calling = asyncio.ensure_future(getattr(_routine(), call)(nova, motion_group))
+        await requested.wait()
+
+        calling.cancel()
+        await asyncio.sleep(0)
+        calling.cancel()  # a second cancel does not end the wait for the run id either
+        await asyncio.sleep(0)
+        assert not calling.done()
+        answer.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await calling
+        routines_api.stop_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
+
+    async def test_cancelling_a_start_that_nova_refuses_stops_nothing(
+        self, nova, motion_group, routines_api
+    ):
+        requested, answer = asyncio.Event(), asyncio.Event()
+
+        async def refused_start(**_kwargs):
+            requested.set()
+            await answer.wait()
+            raise api.ApiException(status=409, reason="Conflict")
+
+        routines_api.start_command_routine_run.side_effect = refused_start
+        calling = asyncio.ensure_future(_routine().execute(nova, motion_group))
+        await requested.wait()
+
+        calling.cancel()
+        answer.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await calling
+        routines_api.stop_command_routine_run.assert_not_awaited()
+
     async def test_starts_nothing_without_a_connected_nats_client(
         self, nova, nats, motion_group, routines_api
     ):
