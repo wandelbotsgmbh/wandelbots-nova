@@ -184,16 +184,6 @@ class MotionGroup(AbstractRobot):
         return self._motion_group_id
 
     @property
-    def cell(self) -> str:
-        """The id of the cell this motion group belongs to."""
-        return self._cell
-
-    @property
-    def controller_id(self) -> str:
-        """The id of the controller this motion group belongs to."""
-        return self._controller_id
-
-    @property
     def current_motion(self) -> str | None:
         return self._current_motion
 

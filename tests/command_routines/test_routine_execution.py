@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 from nova import api
-from nova.cell.motion_group import MotionGroup
+from nova import datasets as ds
+from nova.cell.controller import Controller
 from nova.command_routines import (
     CommandRoutine,
     CommandRoutineError,
@@ -18,9 +19,11 @@ from nova.command_routines import (
     move_joint_ptp,
     set_io,
 )
+from nova.config import NovaConfig
 from nova.core.nats_state import ReconnectSignal
 from nova.core.nova import Nova
 from nova.datasets import DatasetError, DatasetNotFoundError
+from nova.types import Pose
 
 pytestmark = pytest.mark.asyncio
 
@@ -110,33 +113,38 @@ def nats() -> _FakeNats:
 
 
 @pytest.fixture
-def nova(routines_api, nats) -> Nova:
-    nova = Mock(spec=Nova)
-    nova.api = Mock(command_routines_api=routines_api)
-    nova.nats = nats
-    return nova
-
-
-@pytest.fixture
-def motion_group():
-    # The routine reaches NOVA through `nova`, not through the motion group's own gateway.
-    return MotionGroup(
-        api_client=MagicMock(),
-        cell="test_cell",
-        controller_id="test-controller",
-        motion_group_id="0@test-controller",
+def controller(routines_api, nats) -> Controller:
+    return Controller(
+        configuration=Controller.Configuration(
+            cell_id="test_cell",
+            controller_id="test-controller",
+            id="test-controller",
+            config=NovaConfig(host="http://localhost"),
+        ),
+        api_gateway=Mock(command_routines_api=routines_api),
+        nats_client=nats,
     )
 
 
-def _routine(**kwargs) -> CommandRoutine:
+_MG = "0@test-controller"
+_OTHER_MG = "1@test-controller"
+"""Another motion group of the same controller."""
+
+
+def _routine(motion_group: str | None = _MG, **kwargs) -> CommandRoutine:
     return command_routine(
         "routine",
         motion_group_setup=api.models.MotionGroupSetup(
             motion_group_model="UniversalRobots_UR10e", cycle_time=8
         ),
         commands=[move_joint_ptp([0.0] * 6)],
+        motion_group=motion_group,
         **kwargs,
     )
+
+
+def _io_routine() -> CommandRoutine:
+    return command_routine("io", commands=[set_io("OUT#1", True)])
 
 
 def _plan_request(routines_api) -> api.models.PlanCommandRoutineRequest:
@@ -149,178 +157,77 @@ def _start_request(routines_api) -> api.models.StartCommandRoutineRunRequest:
     ]
 
 
-class TestPlan:
-    async def test_routine_of_another_motion_group_is_planned_on_this_one(
-        self, nova, motion_group, routines_api
-    ):
-        # A routine written for another motion group
-        routine = _routine(motion_group="0@other")
-
-        with pytest.warns(UserWarning, match="'0@other'.*'0@test-controller'.*motion_group_setup"):
-            plan = await routine.plan(nova, motion_group)
-
-        # NOVA plans it for this controller and motion group, the routine itself stays as
-        # authored, and the caller is warned that the routine's own setup is used
-        request = routines_api.plan_command_routine.await_args.kwargs[
-            "plan_command_routine_request"
-        ]
-        assert routines_api.plan_command_routine.await_args.kwargs["cell"] == "test_cell"
-        assert request.controller == "test-controller"
-        assert request.command_routine == routine.model_copy(
-            update={"motion_group": api.models.MotionGroupReference(id="0@test-controller")}
-        )
-        assert routine.motion_group == api.models.MotionGroupReference(id="0@other")
-        assert plan.joint_trajectory.times == [0.0, 1.0]
-        routines_api.start_command_routine_run.assert_not_awaited()
-
-    @pytest.mark.parametrize("named", ["0@test-controller", None])
-    async def test_routine_of_this_or_no_motion_group_is_planned_without_a_warning(
-        self, nova, motion_group, routines_api, named
-    ):
-        # A routine that names this motion group, or none
-        routine = _routine(motion_group=named)
+class TestPlanRoutine:
+    async def test_runs_on_the_motion_group_the_routine_names(self, controller, routines_api):
+        routine = _routine()
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            await routine.plan(nova, motion_group)
+            plan = await controller.plan_routine(routine)
 
-        routines_api.plan_command_routine.assert_awaited_once()
+        # NOVA plans the routine as it is, for this controller
+        request = _plan_request(routines_api)
+        assert routines_api.plan_command_routine.await_args.kwargs["cell"] == "test_cell"
+        assert request.controller == "test-controller"
+        assert request.command_routine is routine
+        assert plan.joint_trajectory.times == [0.0, 1.0]
+        routines_api.start_command_routine_run.assert_not_awaited()
 
-    async def test_io_only_routine_is_not_supported_yet(self, nova, motion_group, routines_api):
-        # A routine without a motion group setup
-        routine = command_routine("io", commands=[set_io("OUT#1", True)])
+    @pytest.mark.parametrize("as_object", [False, True], ids=["id", "MotionGroup"])
+    async def test_a_given_motion_group_overrides_the_routines(
+        self, controller, routines_api, as_object
+    ):
+        # A routine written for another motion group of this controller
+        routine = _routine(motion_group=_MG)
+        motion_group = controller.motion_group(_OTHER_MG) if as_object else _OTHER_MG
 
+        with pytest.warns(UserWarning, match=f"'{_MG}'.*'{_OTHER_MG}'.*motion_group_setup"):
+            await controller.plan_routine(routine, motion_group=motion_group)
+
+        # NOVA plans a copy naming the given motion group; the routine stays as authored
+        assert _plan_request(routines_api).command_routine == routine.model_copy(
+            update={"motion_group": api.models.MotionGroupReference(id=_OTHER_MG)}
+        )
+        assert routine.motion_group == api.models.MotionGroupReference(id=_MG)
+
+    async def test_a_given_motion_group_for_a_routine_that_names_none_is_used_silently(
+        self, controller, routines_api
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            await controller.plan_routine(_routine(motion_group=None), motion_group=_MG)
+
+        assert _plan_request(routines_api).command_routine.motion_group.id == _MG
+
+    @pytest.mark.parametrize(
+        "routine_names, given, match",
+        [
+            (None, None, "names no motion group"),
+            ("0@other", None, "'0@other', which is not a motion group of controller"),
+            (_MG, "0@other", "'0@other' is not a motion group of controller"),
+        ],
+        ids=["none at all", "routine's on another controller", "given on another controller"],
+    )
+    async def test_a_motion_group_not_on_this_controller_is_refused(
+        self, controller, routines_api, routine_names, given, match
+    ):
+        with pytest.raises(ValueError, match=match):
+            await controller.plan_routine(_routine(motion_group=routine_names), motion_group=given)
+        routines_api.plan_command_routine.assert_not_awaited()
+
+    async def test_io_only_routine_is_not_supported_yet(self, controller, routines_api):
         # The client cannot send `motion_group_setup: None`, so NOVA is not asked
         with pytest.raises(UnsupportedRoutineCommand, match="I/O-only") as raised:
-            await routine.plan(nova, motion_group)
+            await controller.plan_routine(_io_routine())
         assert raised.value.status is None
         routines_api.plan_command_routine.assert_not_awaited()
 
-
-class TestStartRun:
-    async def test_plans_the_routine_and_runs_that_plan(self, nova, motion_group, routines_api):
-        routine = _routine(motion_group="0@test-controller")
-
-        await routine.start_run(nova, motion_group)
-
-        # The plan NOVA returned is sent as it is, to this controller and motion group
-        planned = _plan(motion_group=api.models.MotionGroupReference(id="0@test-controller"))
-        request = _start_request(routines_api)
-        assert request.model_dump() == planned.model_dump()
-        assert routines_api.start_command_routine_run.await_args.kwargs["controller"] == (
-            "test-controller"
-        )
-        assert request.motion_group == api.models.MotionGroupReference(id="0@test-controller")
-
-    async def test_routine_of_this_motion_group_is_planned_as_it_is(
-        self, nova, motion_group, routines_api
-    ):
-        # A routine that names this motion group
-        routine = _routine(motion_group="0@test-controller")
-
-        await routine.start_run(nova, motion_group)
-
-        request = routines_api.plan_command_routine.await_args.kwargs[
-            "plan_command_routine_request"
-        ]
-        assert request.controller == "test-controller"
-        assert request.command_routine is routine
-
-    async def test_routine_of_another_motion_group_is_planned_and_run_on_this_one(
-        self, nova, motion_group, routines_api
-    ):
-        routine = _routine(motion_group="0@other")
-
-        with pytest.warns(UserWarning, match="'0@other'"):
-            await routine.start_run(nova, motion_group)
-
-        plan_request = routines_api.plan_command_routine.await_args.kwargs[
-            "plan_command_routine_request"
-        ]
-        assert plan_request.command_routine.motion_group == api.models.MotionGroupReference(
-            id="0@test-controller"
-        )
-        assert _start_request(routines_api).motion_group.id == "0@test-controller"
-
-    async def test_runs_a_given_plan_without_planning_again(self, nova, motion_group, routines_api):
-        # A plan that was drawn before
-        plan = _plan(motion_group=api.models.MotionGroupReference(id="0@test-controller"))
-
-        await _routine().start_run(nova, motion_group, plan)
-
-        # What was drawn is what runs
+    async def test_io_only_routine_takes_no_motion_group(self, controller, routines_api):
+        with pytest.raises(ValueError, match="I/O-only.*runs on no motion group"):
+            await controller.plan_routine(_io_routine(), motion_group=_MG)
         routines_api.plan_command_routine.assert_not_awaited()
-        assert _start_request(routines_api).joint_trajectory == plan.joint_trajectory
 
-    @pytest.mark.parametrize(
-        "plan",
-        [
-            _plan(command_routine="other-routine"),
-            _plan(motion_group=api.models.MotionGroupReference(id="0@other")),
-        ],
-        ids=["of another routine", "for another motion group"],
-    )
-    async def test_a_plan_that_does_not_fit_is_not_run(
-        self, nova, motion_group, routines_api, plan
-    ):
-        # A plan of another routine or for another robot
-        routine = _routine()
-
-        # NOVA would run it without comparing it with the routine or the robot
-        with pytest.raises(CommandRoutineError, match="plan"):
-            await routine.start_run(nova, motion_group, plan)
-        routines_api.start_command_routine_run.assert_not_awaited()
-
-    @pytest.mark.parametrize("given_plan", [False, True])
-    async def test_io_only_routine_is_not_run(self, nova, motion_group, routines_api, given_plan):
-        routine = command_routine("io", commands=[set_io("OUT#1", True)])
-        plan = api.models.PlanCommandRoutineResponse(
-            command_routine="io",
-            commands=[
-                api.models.CommandRoutinePlanCommand(location=0.0, command=set_io("OUT#1", True))
-            ],
-        )
-
-        with pytest.raises(UnsupportedRoutineCommand, match="I/O-only"):
-            await routine.start_run(nova, motion_group, plan if given_plan else None)
-        routines_api.plan_command_routine.assert_not_awaited()
-        routines_api.start_command_routine_run.assert_not_awaited()
-
-    async def test_returns_the_started_run_without_waiting(self, nova, motion_group, routines_api):
-        run = await _routine().start_run(nova, motion_group)
-
-        # The run NOVA accepted is returned, to await later; nothing is read or stopped
-        assert isinstance(run, CommandRoutineRun)
-        assert run.run == "run-1"
-        assert run.state == api.models.CommandRoutineRunState.RUNNING
-        assert "timeout" not in routines_api.start_command_routine_run.await_args.kwargs
-        routines_api.get_command_routine_run.assert_not_awaited()
-        routines_api.stop_command_routine_run.assert_not_awaited()
-
-    @pytest.mark.parametrize(
-        "status, error", [(501, UnsupportedRoutineCommand), (422, CommandRoutineError)]
-    )
-    async def test_nova_rejection_names_the_command(
-        self, nova, motion_group, routines_api, status, error
-    ):
-        failure = api.models.CommandRoutineFailure(
-            code=api.models.CommandRoutineErrorCode.NOT_IMPLEMENTED,
-            message="command 0 'spline' is rejected",
-            command_index=0,
-        )
-        routines_api.start_command_routine_run.side_effect = api.ApiException(
-            status=status, data=failure
-        )
-
-        # The status and NOVA's failure are kept, e.g. to retry a 409
-        with pytest.raises(error, match="command 0") as raised:
-            await _routine().start_run(nova, motion_group)
-        assert raised.value.status == status
-        assert raised.value.failure == failure
-
-    async def test_a_planning_failure_keeps_where_planning_stopped(
-        self, nova, motion_group, routines_api
-    ):
+    async def test_a_planning_failure_keeps_where_planning_stopped(self, controller, routines_api):
         # NOVA could plan the routine only up to a singularity in its second motion
         failure = api.models.CommandRoutineFailure(
             code=api.models.CommandRoutineErrorCode.PLANNING_FAILED,
@@ -335,7 +242,7 @@ class TestStartRun:
 
         # E.g. to draw the part that could be planned and mark where it stopped
         with pytest.raises(CommandRoutineError, match="Command 1") as raised:
-            await _routine().plan(nova, motion_group)
+            await controller.plan_routine(_routine())
         assert raised.value.status == 422
         assert raised.value.failure is not None
         assert raised.value.failure.code == api.models.CommandRoutineErrorCode.PLANNING_FAILED
@@ -343,8 +250,98 @@ class TestStartRun:
         assert raised.value.failure.error_location_on_trajectory == 1.12
         assert raised.value.failure.joint_trajectory == failure.joint_trajectory
 
+
+class TestStartRoutine:
+    async def test_plans_the_routine_and_runs_that_plan(self, controller, routines_api):
+        await controller.start_routine(_routine())
+
+        # The plan NOVA returned is sent as it is, to this controller
+        planned = _plan(motion_group=api.models.MotionGroupReference(id=_MG))
+        assert _start_request(routines_api).model_dump() == planned.model_dump()
+        kwargs = routines_api.start_command_routine_run.await_args.kwargs
+        assert (kwargs["cell"], kwargs["controller"]) == ("test_cell", "test-controller")
+
+    async def test_a_given_motion_group_is_planned_and_run(self, controller, routines_api):
+        with pytest.warns(UserWarning, match=f"'{_MG}'"):
+            await controller.start_routine(_routine(), motion_group=_OTHER_MG)
+
+        assert _plan_request(routines_api).command_routine.motion_group.id == _OTHER_MG
+        assert _start_request(routines_api).motion_group.id == _OTHER_MG
+
+    async def test_runs_a_given_plan_without_planning_again(self, controller, routines_api):
+        # A plan drawn before, made for a motion group the routine does not name
+        plan = _plan(motion_group=api.models.MotionGroupReference(id=_OTHER_MG))
+
+        await controller.start_routine(_routine(motion_group=None), plan)
+
+        # What was drawn is what runs, on the motion group of the plan
+        routines_api.plan_command_routine.assert_not_awaited()
+        assert _start_request(routines_api).joint_trajectory == plan.joint_trajectory
+        assert _start_request(routines_api).motion_group.id == _OTHER_MG
+
+    @pytest.mark.parametrize(
+        "plan, motion_group",
+        [
+            (_plan(command_routine="other-routine"), None),
+            (_plan(motion_group=api.models.MotionGroupReference(id="0@other")), None),
+            (_plan(motion_group=api.models.MotionGroupReference(id=_MG)), _OTHER_MG),
+        ],
+        ids=["of another routine", "of another controller", "for another motion group"],
+    )
+    async def test_a_plan_that_does_not_fit_is_not_run(
+        self, controller, routines_api, plan, motion_group
+    ):
+        # NOVA would run it without comparing it with the routine or the robot
+        with pytest.raises(CommandRoutineError, match="plan"):
+            await controller.start_routine(_routine(), plan, motion_group=motion_group)
+        routines_api.start_command_routine_run.assert_not_awaited()
+
+    @pytest.mark.parametrize("given_plan", [False, True])
+    async def test_io_only_routine_is_not_run(self, controller, routines_api, given_plan):
+        plan = api.models.PlanCommandRoutineResponse(
+            command_routine="io",
+            commands=[
+                api.models.CommandRoutinePlanCommand(location=0.0, command=set_io("OUT#1", True))
+            ],
+        )
+
+        with pytest.raises(UnsupportedRoutineCommand, match="I/O-only"):
+            await controller.start_routine(_io_routine(), plan if given_plan else None)
+        routines_api.plan_command_routine.assert_not_awaited()
+        routines_api.start_command_routine_run.assert_not_awaited()
+
+    async def test_returns_the_started_run_without_waiting(self, controller, routines_api):
+        run = await controller.start_routine(_routine())
+
+        # The run NOVA accepted is returned, to await later; nothing is read or stopped
+        assert isinstance(run, CommandRoutineRun)
+        assert run.run == "run-1"
+        assert run.state == api.models.CommandRoutineRunState.RUNNING
+        assert "timeout" not in routines_api.start_command_routine_run.await_args.kwargs
+        routines_api.get_command_routine_run.assert_not_awaited()
+        routines_api.stop_command_routine_run.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "status, error", [(501, UnsupportedRoutineCommand), (422, CommandRoutineError)]
+    )
+    async def test_nova_rejection_names_the_command(self, controller, routines_api, status, error):
+        failure = api.models.CommandRoutineFailure(
+            code=api.models.CommandRoutineErrorCode.NOT_IMPLEMENTED,
+            message="command 0 'spline' is rejected",
+            command_index=0,
+        )
+        routines_api.start_command_routine_run.side_effect = api.ApiException(
+            status=status, data=failure
+        )
+
+        # The status and NOVA's failure are kept, e.g. to retry a 409
+        with pytest.raises(error, match="command 0") as raised:
+            await controller.start_routine(_routine())
+        assert raised.value.status == status
+        assert raised.value.failure == failure
+
     async def test_an_error_without_a_routine_failure_keeps_the_status(
-        self, nova, motion_group, routines_api
+        self, controller, routines_api
     ):
         # The API gateway answers before the routines service, e.g. for an unknown controller
         routines_api.start_command_routine_run.side_effect = api.ApiException(
@@ -353,18 +350,18 @@ class TestStartRun:
         )
 
         with pytest.raises(CommandRoutineError, match="controller 'missing'") as raised:
-            await _routine().start_run(nova, motion_group)
+            await controller.start_routine(_routine())
         assert raised.value.status == 404
         assert raised.value.failure is None
 
 
 class TestAwaitRun:
     async def test_returns_the_run_once_nats_reports_it_completed(
-        self, nova, nats, motion_group, routines_api
+        self, controller, nats, routines_api
     ):
         # A started run that is still running
         routines_api.get_command_routine_run.return_value = _run()
-        run = await _routine().start_run(nova, motion_group)
+        run = await controller.start_routine(_routine())
 
         waiting = await _following(nats, run)
         await nats.publish(_RUN_SUBJECT, _run(current_command_index=0))
@@ -380,27 +377,25 @@ class TestAwaitRun:
         assert nats.subscriptions[_RUN_SUBJECT] == []  # unsubscribed
 
     async def test_a_run_that_ended_before_subscribing_is_not_waited_for(
-        self, nova, motion_group, routines_api
+        self, controller, routines_api
     ):
         # A run that completed before its messages were subscribed to
         routines_api.get_command_routine_run.return_value = _run(
             api.models.CommandRoutineRunState.COMPLETED
         )
-        run = await _routine().start_run(nova, motion_group)
+        run = await controller.start_routine(_routine())
 
         final = await run
 
         assert final.state == api.models.CommandRoutineRunState.COMPLETED
 
-    async def test_reads_the_run_again_after_a_nats_reconnect(
-        self, nova, nats, motion_group, routines_api
-    ):
+    async def test_reads_the_run_again_after_a_nats_reconnect(self, controller, nats, routines_api):
         # A run that completes while the NATS connection is down
         routines_api.get_command_routine_run.side_effect = [
             _run(),
             _run(api.models.CommandRoutineRunState.COMPLETED),
         ]
-        run = await _routine().start_run(nova, motion_group)
+        run = await controller.start_routine(_routine())
         waiting = await _following(nats, run)
 
         await nats.reconnected.fire()
@@ -411,7 +406,7 @@ class TestAwaitRun:
         assert routines_api.get_command_routine_run.await_count == 2
 
     async def test_reads_the_run_again_when_its_end_message_is_lost(
-        self, nova, nats, motion_group, routines_api, monkeypatch
+        self, controller, routines_api, monkeypatch
     ):
         # NATS stays connected, but the message that the run completed never arrives
         monkeypatch.setattr("nova.command_routines.run.REREAD_SECONDS", 0.01)
@@ -420,7 +415,7 @@ class TestAwaitRun:
             _run(),
             _run(api.models.CommandRoutineRunState.COMPLETED),
         ]
-        run = await _routine().start_run(nova, motion_group)
+        run = await controller.start_routine(_routine())
 
         final = await asyncio.wait_for(run, 1)
 
@@ -428,7 +423,7 @@ class TestAwaitRun:
         assert routines_api.get_command_routine_run.await_count == 3
 
     async def test_a_nats_client_closed_for_good_does_not_hang_the_wait(
-        self, nova, nats, motion_group, routines_api, monkeypatch
+        self, controller, nats, routines_api, monkeypatch
     ):
         # Nova is closed while the run is awaited: no message and no reconnect follow
         monkeypatch.setattr("nova.command_routines.run.REREAD_SECONDS", 0.01)
@@ -436,7 +431,7 @@ class TestAwaitRun:
             _run(),
             _run(api.models.CommandRoutineRunState.COMPLETED),
         ]
-        run = await _routine().start_run(nova, motion_group)
+        run = await controller.start_routine(_routine())
         waiting = await _following(nats, run)
 
         nats.is_connected = False
@@ -448,9 +443,7 @@ class TestAwaitRun:
         "state",
         [api.models.CommandRoutineRunState.FAILED, api.models.CommandRoutineRunState.STOPPED],
     )
-    async def test_a_run_that_did_not_complete_raises(
-        self, nova, nats, motion_group, routines_api, state
-    ):
+    async def test_a_run_that_did_not_complete_raises(self, controller, nats, routines_api, state):
         # A run that fails at its second command or is stopped
         failure = api.models.CommandRoutineFailure(
             code=api.models.CommandRoutineErrorCode.EXECUTION_FAILED,
@@ -458,7 +451,7 @@ class TestAwaitRun:
             command_index=1,
         )
         routines_api.get_command_routine_run.return_value = _run()
-        run = await _routine().start_run(nova, motion_group)
+        run = await controller.start_routine(_routine())
         waiting = await _following(nats, run)
 
         await nats.publish(
@@ -479,11 +472,9 @@ class TestAwaitRun:
         else:
             assert raised.value.failure is None
 
-    async def test_cancelling_the_wait_does_not_stop_the_run(
-        self, nova, nats, motion_group, routines_api
-    ):
+    async def test_cancelling_the_wait_does_not_stop_the_run(self, controller, nats, routines_api):
         routines_api.get_command_routine_run.return_value = _run()
-        run = await _routine().start_run(nova, motion_group)
+        run = await controller.start_routine(_routine())
         waiting = await _following(nats, run)
 
         waiting.cancel()
@@ -493,32 +484,28 @@ class TestAwaitRun:
         routines_api.stop_command_routine_run.assert_not_awaited()
         assert nats.subscriptions[_RUN_SUBJECT] == []
 
-    async def test_needs_a_connected_nats_client(self, nova, nats, motion_group, routines_api):
-        run = await _routine().start_run(nova, motion_group)
+    async def test_needs_a_connected_nats_client(self, controller, nats, routines_api):
+        run = await controller.start_routine(_routine())
         nats.is_connected = False
 
         with pytest.raises(CommandRoutineError, match="NATS"):
             await run
 
-    async def test_runs_can_be_awaited_together_with_asyncio_gather(
-        self, nova, nats, motion_group, routines_api
-    ):
+    async def test_runs_can_be_awaited_together_with_asyncio_gather(self, controller, routines_api):
         routines_api.start_command_routine_run.side_effect = [_run(run="run-1"), _run(run="run-2")]
         routines_api.get_command_routine_run.side_effect = [
             _run(api.models.CommandRoutineRunState.COMPLETED, run="run-1"),
             _run(api.models.CommandRoutineRunState.COMPLETED, run="run-2"),
         ]
-        run1 = await _routine().start_run(nova, motion_group)
-        run2 = await _routine().start_run(nova, motion_group)
+        run1 = await controller.start_routine(_routine())
+        run2 = await controller.start_routine(_routine())
 
         final1, final2 = await asyncio.gather(run1, run2)
 
         assert [final1.run, final2.run] == ["run-1", "run-2"]
 
-    async def test_subscribe_failure_cancels_reconnect_relay(
-        self, nova, nats, motion_group, routines_api
-    ):
-        run = await _routine().start_run(nova, motion_group)
+    async def test_subscribe_failure_cancels_reconnect_relay(self, controller, nats, routines_api):
+        run = await controller.start_routine(_routine())
         tasks_before = set(asyncio.all_tasks())
         nats.subscribe = AsyncMock(side_effect=RuntimeError("subscribe failed"))
 
@@ -529,49 +516,58 @@ class TestAwaitRun:
         assert leaked == []
 
 
-class TestExecute:
+class TestExecuteRoutine:
     async def test_starts_the_run_and_returns_it_once_completed(
-        self, nova, nats, motion_group, routines_api
+        self, controller, nats, routines_api
     ):
         routines_api.get_command_routine_run.return_value = _run()
 
-        waiting = await _following(nats, _routine().execute(nova, motion_group))
+        waiting = await _following(nats, controller.execute_routine(_routine()))
         await nats.publish(_RUN_SUBJECT, _run(api.models.CommandRoutineRunState.COMPLETED))
 
-        # Execute is start_run and an await of the run
+        # execute_routine is start_routine and an await of the run
         run = await waiting
         assert run.state == api.models.CommandRoutineRunState.COMPLETED
         assert "timeout" not in routines_api.start_command_routine_run.await_args.kwargs
         routines_api.stop_command_routine_run.assert_not_awaited()
 
-    async def test_checks_the_plan_like_start_run(self, nova, motion_group, routines_api):
+    async def test_checks_the_plan_like_start_routine(self, controller, routines_api):
         plan = _plan(command_routine="other-routine")
 
         with pytest.raises(CommandRoutineError, match="plan"):
-            await _routine().execute(nova, motion_group, plan)
+            await controller.execute_routine(_routine(), plan)
         routines_api.start_command_routine_run.assert_not_awaited()
 
-    async def test_a_run_that_did_not_complete_raises(self, nova, motion_group, routines_api):
+    async def test_runs_on_a_given_motion_group(self, controller, routines_api):
+        routines_api.get_command_routine_run.return_value = _run(
+            api.models.CommandRoutineRunState.COMPLETED
+        )
+
+        await controller.execute_routine(_routine(motion_group=None), motion_group=_OTHER_MG)
+
+        assert _start_request(routines_api).motion_group.id == _OTHER_MG
+
+    async def test_a_run_that_did_not_complete_raises(self, controller, routines_api):
         routines_api.get_command_routine_run.return_value = _run(
             api.models.CommandRoutineRunState.STOPPED
         )
 
         with pytest.raises(CommandRoutineError, match="run-1.*STOPPED"):
-            await _routine().execute(nova, motion_group)
+            await controller.execute_routine(_routine())
 
-    async def test_a_run_longer_than_the_timeout_is_stopped(self, nova, motion_group, routines_api):
+    async def test_a_run_longer_than_the_timeout_is_stopped(self, controller, routines_api):
         # A run that does not end
         routines_api.get_command_routine_run.return_value = _run()
 
         with pytest.raises(CommandRoutineError, match="run-1.*within the timeout of 0.05 s"):
-            await _routine().execute(nova, motion_group, timeout=0.05)
+            await controller.execute_routine(_routine(), timeout=0.05)
         routines_api.stop_command_routine_run.assert_awaited_once_with(
             cell="test_cell", controller="test-controller", run="run-1"
         )
 
-    async def test_cancelling_execute_stops_the_run(self, nova, nats, motion_group, routines_api):
+    async def test_cancelling_execute_stops_the_run(self, controller, nats, routines_api):
         routines_api.get_command_routine_run.return_value = _run()
-        waiting = await _following(nats, _routine().execute(nova, motion_group))
+        waiting = await _following(nats, controller.execute_routine(_routine()))
 
         waiting.cancel()
 
@@ -582,13 +578,13 @@ class TestExecute:
         )
 
     async def test_cancelling_execute_with_a_failing_stop_still_cancels(
-        self, nova, nats, motion_group, routines_api
+        self, controller, nats, routines_api
     ):
         routines_api.get_command_routine_run.return_value = _run()
         routines_api.stop_command_routine_run.side_effect = api.ApiException(
             status=503, reason="Service Unavailable"
         )
-        waiting = await _following(nats, _routine().execute(nova, motion_group))
+        waiting = await _following(nats, controller.execute_routine(_routine()))
 
         waiting.cancel()
 
@@ -597,9 +593,9 @@ class TestExecute:
             await waiting
         routines_api.stop_command_routine_run.assert_awaited_once()
 
-    @pytest.mark.parametrize("call", ["execute", "start_run"])
+    @pytest.mark.parametrize("call", ["execute_routine", "start_routine"])
     async def test_cancelling_while_nova_starts_the_run_stops_it(
-        self, nova, motion_group, routines_api, call
+        self, controller, routines_api, call
     ):
         # NOVA has started the run, but its answer with the run id is still on its way
         requested, answer = asyncio.Event(), asyncio.Event()
@@ -610,7 +606,7 @@ class TestExecute:
             return _run()
 
         routines_api.start_command_routine_run.side_effect = slow_start
-        calling = asyncio.ensure_future(getattr(_routine(), call)(nova, motion_group))
+        calling = asyncio.ensure_future(getattr(controller, call)(_routine()))
         await requested.wait()
 
         calling.cancel()
@@ -627,7 +623,7 @@ class TestExecute:
         )
 
     async def test_cancelling_a_start_that_nova_refuses_stops_nothing(
-        self, nova, motion_group, routines_api
+        self, controller, routines_api
     ):
         requested, answer = asyncio.Event(), asyncio.Event()
 
@@ -637,7 +633,7 @@ class TestExecute:
             raise api.ApiException(status=409, reason="Conflict")
 
         routines_api.start_command_routine_run.side_effect = refused_start
-        calling = asyncio.ensure_future(_routine().execute(nova, motion_group))
+        calling = asyncio.ensure_future(controller.execute_routine(_routine()))
         await requested.wait()
 
         calling.cancel()
@@ -648,42 +644,42 @@ class TestExecute:
         routines_api.stop_command_routine_run.assert_not_awaited()
 
     async def test_starts_nothing_without_a_connected_nats_client(
-        self, nova, nats, motion_group, routines_api
+        self, controller, nats, routines_api
     ):
         nats.is_connected = False
 
         # The robot would move without anyone waiting for it
         with pytest.raises(CommandRoutineError, match="NATS"):
-            await _routine().execute(nova, motion_group)
+            await controller.execute_routine(_routine())
         routines_api.plan_command_routine.assert_not_awaited()
         routines_api.start_command_routine_run.assert_not_awaited()
 
     async def test_a_read_that_times_out_is_not_reported_as_execute_timeout(
-        self, nova, motion_group, routines_api
+        self, controller, routines_api
     ):
         routines_api.get_command_routine_run.side_effect = TimeoutError("http read timed out")
 
         with pytest.raises(TimeoutError, match="http read timed out"):
-            await _routine().execute(nova, motion_group)
+            await controller.execute_routine(_routine())
         # The run could not be followed, so it is not left running
         routines_api.stop_command_routine_run.assert_awaited_once_with(
             cell="test_cell", controller="test-controller", run="run-1"
         )
 
-    async def test_a_run_that_cannot_be_read_is_stopped(self, nova, motion_group, routines_api):
+    async def test_a_run_that_cannot_be_read_is_stopped(self, controller, routines_api):
         routines_api.get_command_routine_run.side_effect = api.ApiException(
             status=503, reason="Service Unavailable"
         )
 
         with pytest.raises(CommandRoutineError) as raised:
-            await _routine().execute(nova, motion_group)
+            await controller.execute_routine(_routine())
         assert raised.value.status == 503
         routines_api.stop_command_routine_run.assert_awaited_once_with(
             cell="test_cell", controller="test-controller", run="run-1"
         )
 
     async def test_a_failing_stop_does_not_hide_why_the_run_was_stopped(
-        self, nova, motion_group, routines_api
+        self, controller, routines_api
     ):
         routines_api.get_command_routine_run.side_effect = api.ApiException(
             status=503, reason="Service Unavailable"
@@ -693,26 +689,24 @@ class TestExecute:
         )
 
         with pytest.raises(CommandRoutineError) as raised:
-            await _routine().execute(nova, motion_group)
+            await controller.execute_routine(_routine())
         assert raised.value.status == 503
 
     @pytest.mark.parametrize("timeout", [None, 0, -1, math.inf, math.nan])
     async def test_starts_nothing_without_a_finite_positive_timeout(
-        self, nova, motion_group, routines_api, timeout
+        self, controller, routines_api, timeout
     ):
         with pytest.raises(ValueError, match="timeout"):
-            await _routine().execute(nova, motion_group, timeout=timeout)
+            await controller.execute_routine(_routine(), timeout=timeout)
         routines_api.plan_command_routine.assert_not_awaited()
         routines_api.start_command_routine_run.assert_not_awaited()
 
     async def test_waits_one_hour_by_default(self):
-        default = inspect.signature(CommandRoutine.execute).parameters["timeout"].default
+        default = inspect.signature(Controller.execute_routine).parameters["timeout"].default
 
         assert default == 3600.0
 
-    async def test_nats_disconnect_during_start_stops_the_run(
-        self, nova, nats, motion_group, routines_api
-    ):
+    async def test_nats_disconnect_during_start_stops_the_run(self, controller, nats, routines_api):
         async def start_then_disconnect(**_kwargs):
             nats.is_connected = False
             return _run()
@@ -720,18 +714,28 @@ class TestExecute:
         routines_api.start_command_routine_run.side_effect = start_then_disconnect
 
         with pytest.raises(CommandRoutineError, match="NATS"):
-            await _routine().execute(nova, motion_group)
+            await controller.execute_routine(_routine())
         routines_api.stop_command_routine_run.assert_awaited_once_with(
             cell="test_cell", controller="test-controller", run="run-1"
         )
 
 
 class TestStop:
+    async def test_a_started_run_stops_itself(self, controller, routines_api):
+        run = await controller.start_routine(_routine())
+
+        stopped = await run.stop()
+
+        routines_api.stop_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
+        assert stopped.state == api.models.CommandRoutineRunState.STOPPED
+
     @pytest.mark.parametrize("by_id", [False, True])
-    async def test_stops_the_run_given_or_its_id(self, nova, motion_group, routines_api, by_id):
+    async def test_the_controller_stops_a_run_or_its_id(self, controller, routines_api, by_id):
         run = _run()
 
-        stopped = await CommandRoutine.stop(nova, motion_group, run.run if by_id else run)
+        stopped = await controller.stop_routine_run(run.run if by_id else run)
 
         routines_api.stop_command_routine_run.assert_awaited_once_with(
             cell="test_cell", controller="test-controller", run="run-1"
@@ -739,50 +743,95 @@ class TestStop:
         assert stopped.state == api.models.CommandRoutineRunState.STOPPED
 
 
-def _nova_mock(**api_returns) -> Nova:
-    nova = Mock(spec=Nova)
+def _stored_dataset() -> api.models.GetDatasetResponse:
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    return api.models.GetDatasetResponse(
+        dataset="default",
+        revision=7,
+        created_at=now,
+        updated_at=now,
+        poses=[],
+        frames=[],
+        command_routines=[command_routine("pick-and-place", commands=[move_joint_ptp([0.0] * 6)])],
+    )
+
+
+@pytest.fixture
+def datasets_api():
     datasets_api = Mock()
-    for name, value in api_returns.items():
-        mock = (
-            AsyncMock(side_effect=value)
-            if isinstance(value, Exception)
-            else AsyncMock(return_value=value)
-        )
-        setattr(datasets_api, name, mock)
+    datasets_api.get_dataset = AsyncMock(return_value=_stored_dataset())
+    datasets_api.resolve_dataset_command_routine = AsyncMock(
+        return_value=command_routine("pick-and-place", commands=[move_joint_ptp([0.1] * 6)])
+    )
+    return datasets_api
+
+
+@pytest.fixture
+async def fetched(datasets_api) -> ds.Dataset:
+    nova = Mock(spec=Nova)
     nova.api = Mock(datasets_api=datasets_api)
-    return nova
+    return await ds.fetch(nova, "default", cell="cell")
 
 
 class TestResolve:
-    async def test_returns_the_routine_resolved_by_the_instance(self):
-        resolved = command_routine("pick-and-place", commands=[move_joint_ptp([0.0] * 6)])
-        nova = _nova_mock(resolve_dataset_command_routine=resolved)
+    async def test_nova_resolves_the_routine_from_the_revision_fetched(self, fetched, datasets_api):
+        routine = await fetched.command_routines["pick-and-place"].resolve()
 
-        routine = await CommandRoutine.resolve(
-            nova, "default", "pick-and-place", cell="cell", revision=2
+        # Even if the dataset changed on NOVA since, what was inspected is what runs
+        datasets_api.resolve_dataset_command_routine.assert_awaited_once_with(
+            cell="cell", dataset="default", command_routine="pick-and-place", revision=7
         )
+        assert isinstance(routine, CommandRoutine)
+        assert routine.commands == [move_joint_ptp([0.1] * 6)]
 
-        assert routine == resolved
-        nova.api.datasets_api.resolve_dataset_command_routine.assert_awaited_once_with(
-            cell="cell", dataset="default", command_routine="pick-and-place", revision=2
-        )
+    async def test_a_resolved_routine_is_not_resolved_again(self, fetched):
+        routine = await fetched.command_routines["pick-and-place"].resolve()
 
-    async def test_missing_routine_raises_not_found(self):
-        nova = _nova_mock(
-            resolve_dataset_command_routine=api.exceptions.NotFoundException(
-                status=404, reason="not found"
-            )
+        with pytest.raises(DatasetError, match="not a routine of a Dataset fetched from NOVA"):
+            await routine.resolve()
+
+    async def test_a_routine_built_in_code_has_nothing_to_resolve(self):
+        with pytest.raises(DatasetError, match="not a routine of a Dataset fetched from NOVA"):
+            await _routine().resolve()
+
+    async def test_a_routine_of_a_dataset_read_from_a_file_is_not_resolved(self, tmp_path):
+        path = tmp_path / "dataset.json"
+        path.write_text(_stored_dataset().model_dump_json())
+        dataset = await ds.read(path, base_dir=None)
+
+        with pytest.raises(DatasetError, match="not a routine of a Dataset fetched from NOVA"):
+            await dataset.command_routines["pick-and-place"].resolve()
+
+    async def test_a_changed_copy_is_not_resolved(self, fetched, datasets_api):
+        # NOVA would resolve the stored routine and drop the change without a word
+        changed = fetched.command_routines["pick-and-place"].model_copy(update={"tcp": "Gripper"})
+
+        with pytest.raises(DatasetError, match="not a routine of a Dataset fetched from NOVA"):
+            await changed.resolve()
+        datasets_api.resolve_dataset_command_routine.assert_not_awaited()
+
+    async def test_frames_set_locally_are_not_ignored(self, fetched, datasets_api):
+        # NOVA resolves with the frames stored on it, not with one measured at runtime
+        fetched.set_frame("table", Pose((10, 0, 0, 0, 0, 0)))
+
+        with pytest.raises(DatasetError, match=r"frames set locally.*\['table'\]"):
+            await fetched.command_routines["pick-and-place"].resolve()
+        datasets_api.resolve_dataset_command_routine.assert_not_awaited()
+
+    async def test_missing_routine_raises_not_found(self, fetched, datasets_api):
+        datasets_api.resolve_dataset_command_routine.side_effect = api.exceptions.NotFoundException(
+            status=404, reason="not found"
         )
 
         with pytest.raises(DatasetNotFoundError):
-            await CommandRoutine.resolve(nova, "default", "missing")
+            await fetched.command_routines["pick-and-place"].resolve()
 
-    async def test_unresolvable_pose_raises_dataset_error_naming_it(self):
-        nova = _nova_mock(
-            resolve_dataset_command_routine=api.exceptions.UnprocessableEntityException(
+    async def test_unresolvable_pose_raises_dataset_error_naming_it(self, fetched, datasets_api):
+        datasets_api.resolve_dataset_command_routine.side_effect = (
+            api.exceptions.UnprocessableEntityException(
                 status=422, body='{"message": "pose \'slot\' cannot be resolved"}'
             )
         )
 
         with pytest.raises(DatasetError, match="slot"):
-            await CommandRoutine.resolve(nova, "default", "pick-and-place")
+            await fetched.command_routines["pick-and-place"].resolve()
