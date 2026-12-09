@@ -9,6 +9,7 @@ settings onto a group of motion commands that do not define their own.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import warnings
@@ -296,7 +297,8 @@ class CommandRoutine(api.models.CommandRoutine):
                     f"timeout of {timeout} s and was stopped"
                 ) from exc
         except asyncio.CancelledError:
-            await asyncio.shield(self.stop(nova, motion_group, run))
+            # A failing stop is logged: the cancellation must reach the caller as such.
+            await asyncio.shield(self._stop_quietly(nova, motion_group, run))
             raise
         except Exception:
             # The run could not be followed to its end; do not leave the robot moving.
@@ -323,7 +325,8 @@ class CommandRoutine(api.models.CommandRoutine):
         """Start the routine on ``motion_group``; NOVA runs the plan and never plans again.
 
         Returns the run once NOVA has accepted it, not when the robot is done. ``await run`` waits
-        until it has completed, :meth:`stop` stops it.
+        until it has completed, :meth:`stop` stops it. Cancelling the call while NOVA starts the
+        run waits for NOVA's answer and stops the run it started, so nothing is left running.
 
         Args:
             nova: The NOVA instance to run on.
@@ -349,17 +352,44 @@ class CommandRoutine(api.models.CommandRoutine):
                 f"The plan is for motion group '{plan.motion_group.id}', not for "
                 f"'{motion_group.id}'; plan the routine for '{motion_group.id}'"
             )
-        try:
-            run = await nova.api.command_routines_api.start_command_routine_run(
+        # NOVA may start the run before its answer arrives. Shielded, a cancel cannot drop that
+        # answer: it is awaited for the run id, the run is stopped and the cancel goes on.
+        start = asyncio.ensure_future(
+            nova.api.command_routines_api.start_command_routine_run(
                 cell=motion_group.cell,
                 controller=motion_group.controller_id,
                 start_command_routine_run_request=api.models.StartCommandRoutineRunRequest.model_validate(
                     plan.model_dump()
                 ),
             )
+        )
+        try:
+            run = await asyncio.shield(start)
+        except asyncio.CancelledError:
+            await self._stop_once_started(nova, motion_group, start)
+            raise
         except api.ApiException as exc:
             raise error_from_api_exception(exc) from exc
         return CommandRoutineRun._started(nova, motion_group.cell, run)
+
+    @classmethod
+    async def _stop_once_started(
+        cls,
+        nova: Nova,
+        motion_group: MotionGroup,
+        start: asyncio.Future[api.models.CommandRoutineRun],
+    ) -> None:
+        """Wait for the start request of a cancelled call to end and stop the run it started.
+
+        Further cancels while waiting do not end the wait: without the run's id, the robot would
+        move on untracked. A start that fails started nothing to stop.
+        """
+        while not start.done():
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.shield(start)
+        if start.cancelled() or start.exception() is not None:
+            return
+        await asyncio.shield(cls._stop_quietly(nova, motion_group, start.result()))
 
     @staticmethod
     async def stop(
