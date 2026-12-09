@@ -684,7 +684,7 @@ def test_a_one_step_target_stays_a_round_trip_and_the_margin_ahead_of_the_clock(
         _server_now(session) as now,
     ):
         now.return_value = 1_000
-        session._clock.round_trip._samples.append(160.0)
+        session._clock.round_trip._smoothed_ms = 160.0
         pending = PendingChunk(
             steps=[[0.1] * 6], dt_ms=1000 / 30, lead=True, observed_at_ms=ServerMs(990), sequence=1
         )
@@ -694,8 +694,7 @@ def test_a_one_step_target_stays_a_round_trip_and_the_margin_ahead_of_the_clock(
         assert "one-step targets need 237 ms after their observation" in caplog.text
         assert session._late.held_back == 1
         # A quick link leaves the configured latency in charge.
-        session._clock.round_trip._samples.clear()
-        session._clock.round_trip._samples.append(10.0)
+        session._clock.round_trip._smoothed_ms = 10.0
         session._playback = _PlaybackClock()
         assert session._schedule(replace(pending, sequence=2))[1][0] == 990 + 100
 

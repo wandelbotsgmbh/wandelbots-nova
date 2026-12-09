@@ -363,18 +363,34 @@ def test_a_controller_without_state_timestamps_still_calibrates(stamp) -> None:
     assert clock.state_clock_calibrated is True
 
 
-def test_the_round_trip_is_the_quickest_recent_acknowledgement(manual_time):
-    """Request to acknowledgement, oldest request first; queueing only adds, so the smallest
-    recent sample is the network's own round trip."""
+def test_a_steady_link_settles_on_its_lead(manual_time):
+    """Request to acknowledgement, oldest request first; the deviation of a steady link
+    decays, so the estimate settles on the lead itself."""
     round_trip = RoundTrip()
     assert round_trip.ms == 0.0  # nothing acknowledged yet
     round_trip.acknowledged()  # an acknowledgement for nothing in flight is ignored
     assert round_trip.ms == 0.0
-    for delay_s in (0.150, 0.180, 0.140, 0.300):
+    for _ in range(40):
         round_trip.sent()
-        manual_time.advance(delay_s)
+        manual_time.advance(0.100)
         round_trip.acknowledged()
-    assert round_trip.ms == pytest.approx(140.0)
+    assert round_trip.ms == pytest.approx(100.0, abs=1.0)
+
+
+def test_one_slower_sample_lifts_the_estimate_above_it():
+    """A link that slows is covered from its first slow sample on, not a window later."""
+    round_trip = RoundTrip()
+    for _ in range(40):
+        round_trip.add(100.0)
+    round_trip.add(200.0)
+    assert round_trip.ms > 200.0
+
+
+def test_a_jittery_link_is_covered_by_its_spread():
+    round_trip = RoundTrip()
+    for k in range(60):
+        round_trip.add(100.0 if k % 2 else 200.0)
+    assert round_trip.ms > 200.0
 
 
 def test_requests_in_flight_are_matched_to_acknowledgements_in_order(manual_time):
@@ -386,19 +402,42 @@ def test_requests_in_flight_are_matched_to_acknowledgements_in_order(manual_time
     round_trip.acknowledged()  # the first request: 150 ms
     manual_time.advance(0.010)
     round_trip.acknowledged()  # the second: 130 ms
-    assert round_trip.ms == pytest.approx(130.0)
+    assert round_trip._smoothed_ms == pytest.approx(150.0 + (130.0 - 150.0) / 8)
 
 
-def test_the_initialize_answer_gives_the_first_round_trip(manual_time):
+def test_the_initialize_answer_gives_the_first_sample(manual_time):
     """Kept apart from the chunk requests, so a server that does not answer it cannot shift
-    every later acknowledgement onto the wrong request."""
+    every later acknowledgement onto the wrong request. One sample is all the estimate knows:
+    it covers three times it, as RFC 6298 starts."""
     round_trip = RoundTrip()
     round_trip.initialize_sent()
     manual_time.advance(0.170)
     round_trip.initialize_acknowledged()
     round_trip.initialize_acknowledged()  # a second answer is ignored
-    assert round_trip.ms == pytest.approx(170.0)
-    round_trip.sent()
-    manual_time.advance(0.120)
-    round_trip.acknowledged()
-    assert round_trip.ms == pytest.approx(120.0)
+    assert round_trip.ms == pytest.approx(3 * 170.0)
+
+
+def test_nova_s_receive_time_measures_the_lead_directly(manual_time):
+    """With NOVA's session time at receipt in the acknowledgement, a sample is how far after
+    "now" the request arrived; the way back and the acknowledgement's own delay drop out."""
+    round_trip = RoundTrip()
+    round_trip.sent(now_ms=1_000.0)
+    manual_time.advance(0.300)  # a slow way back does not count
+    round_trip.acknowledged(received_ms=1_090)
+    assert round_trip._smoothed_ms == pytest.approx(90.0)
+
+
+def test_a_request_sent_before_now_was_synced_is_timed_by_the_wall_clock(manual_time):
+    """Before the first jogger timestamp, "now" counts from the first send while NOVA's clock
+    starts when that request arrives: their difference is about zero and would pull the
+    estimate down. Such a request, and one to a NOVA that does not report its receive time,
+    is timed request to acknowledgement instead."""
+    round_trip = RoundTrip()
+    round_trip.sent(now_ms=None)
+    manual_time.advance(0.160)
+    round_trip.acknowledged(received_ms=40)
+    assert round_trip._smoothed_ms == pytest.approx(160.0)
+    round_trip.sent(now_ms=2_000.0)
+    manual_time.advance(0.160)
+    round_trip.acknowledged(received_ms=None)
+    assert round_trip._smoothed_ms == pytest.approx(160.0)
