@@ -159,8 +159,12 @@ class FakeController:
         self.feed(standing(START))
 
     def feed(self, *frames: api.models.MotionGroupState) -> None:
+        """Report ``frames``. A robot that stands is reported twice, as a controller repeats it:
+        the default policy takes a standstill only once it is confirmed."""
         for state in frames:
             self._frames.put_nowait(state)
+            if state.standstill:
+                self._frames.put_nowait(state)
 
     def report(self, response: object) -> None:
         self._responses.put_nowait(response)
