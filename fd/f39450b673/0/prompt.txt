@@ -1,0 +1,5 @@
+Can you work on that worktree?
+
+---
+
+Okay read ~/0code/nova-developer-tools-v0-feature-complete/apps/routines/docs/v0-cursor-handover.md we want to do the work in this session here.
