@@ -5,12 +5,11 @@ The program's preconditions load the Dataset `default` from the NOVA instance. N
 routine `pick-and-place`: the routine's references to the dataset's poses and frames become inline
 poses in the world frame, so it runs without the dataset. NOVA plans and runs the whole routine
 with its own context. The program runs it twice: with `execute`, which returns once the run has
-completed, and with `start_run`, which returns once NOVA has accepted the run.
+completed, and with `start_run`, which returns once NOVA has accepted the run and gives a run to
+await.
 
 See `docs/command_routines.md` for what is supported.
 """
-
-import asyncio
 
 import nova
 from nova import api, run_program
@@ -47,18 +46,20 @@ async def start(ctx: nova.ProgramContext):
     routine = await CommandRoutine.resolve(ctx.nova, ctx.dataset.id, ROUTINE)
 
     # `execute` runs the routine and returns once the run has completed, like
-    # `MotionGroup.execute`. A run that fails, is stopped or exceeds `timeout` raises
-    # `CommandRoutineError`; cancelling the call stops the robot.
+    # `MotionGroup.execute`. A run that fails or is stopped raises `CommandRoutineError`, as does
+    # one that exceeds `timeout`, which is stopped; cancelling the call stops the robot.
     print("Running routine...")
     run = await routine.execute(ctx.nova, motion_group)
     print(f"Run {run.run} is {run.state.value}.")
 
     # `start_run` returns as soon as NOVA has accepted the run, while the robot still moves, so
-    # the program can do something else meanwhile. `CommandRoutine.stop` stops the run.
+    # the program can do something else meanwhile. `await run` waits until the run has ended;
+    # `CommandRoutine.stop` would stop it earlier.
     print("Starting routine...")
     run = await routine.start_run(ctx.nova, motion_group)
     print(f"Run {run.run} is {run.state.value}.")
-    await asyncio.sleep(1)  # e.g. watch a sensor while the routine runs
+    final = await run
+    print(f"Run {final.run} is {final.state.value}.")
 
 
 if __name__ == "__main__":
