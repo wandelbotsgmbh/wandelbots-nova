@@ -2,7 +2,7 @@
 
 The cursor plans nothing (ADR 004). Whoever planned the routine hands over the trajectory and
 a schedule of what happens where on it. Locations count the routine's motions: motion *i*
-spans ``[i, i + 1]``.
+spans ``[i, i + 1]``, across all legs.
 """
 
 from __future__ import annotations
@@ -48,10 +48,17 @@ class Stop(pydantic.BaseModel, frozen=True):
 
 
 class Leg(pydantic.BaseModel, frozen=True):
-    """A part of the routine that runs with one TCP."""
+    """A part of the routine that runs with one TCP. The robot stands where two legs meet.
+
+    The first leg starts at the first location of its trajectory. Every other leg starts where
+    the one before ends, whether its own trajectory counts on from there or from 0 again.
+    """
 
     joint_trajectory: api.models.JointTrajectory
     tcp: str | None = None
+    payload: str | None = None
+    """The payload the leg was planned with. The cursor does not use it: the controller takes
+    no payload with a trajectory or an execution."""
 
 
 class PlannedCommandRoutine(pydantic.BaseModel, frozen=True):
@@ -64,5 +71,6 @@ class PlannedCommandRoutine(pydantic.BaseModel, frozen=True):
     """Outputs the controller writes as the robot passes them forward."""
     passing: list[PlannedCommand]
     """The commands the robot passes without stopping, in the order of their locations: an
-    output of ``set_outputs`` or a marker. The cursor reports each as the robot passes it."""
+    output of ``set_outputs`` or a marker. The cursor reports each as the robot passes it.
+    With ``OutputMode.AT_STANDSTILL`` the robot stops at each and the cursor carries it out."""
     pauses_on_io: list[PlannedPauseOnIO] = []
