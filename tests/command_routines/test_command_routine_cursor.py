@@ -164,6 +164,8 @@ class FakeController:
         self.refused: dict[str, str] = {}
         """Per trajectory id, the message its initialization is refused with."""
         self.initialize_gate: asyncio.Event | None = None
+        self.speed_gate: asyncio.Event | None = None
+        """While set to an event that is not set, the cursor's send of a speed does not return."""
         """While set to an event that is not set, an initialization is not answered."""
         self.feed(standing(START))
 
@@ -205,6 +207,9 @@ class FakeController:
                     # A motion group reports its state all the time, also to a new reader.
                     if self._frames.empty() and self._last is not None:
                         self.feed(self._last)
+                elif isinstance(request, api.models.PlaybackSpeedRequest):
+                    if self.speed_gate is not None:
+                        await self.speed_gate.wait()
                 elif isinstance(request, api.models.StartMovementRequest):
                     self.report(api.models.StartMovementResponse(message=self.start_message))
                 elif isinstance(request, api.models.PauseMovementRequest):
@@ -1323,6 +1328,25 @@ async def test_an_arrival_that_is_not_seen_in_time_fails_the_travel(monkeypatch)
 
         with pytest.raises(ArrivalNotSeen, match="2.000"):
             await result_of(travel)
+        # Nobody follows the robot any more: closing the connection stops it.
+        await result_of(session.controller.closed.wait())
+
+
+async def test_a_slower_speed_gives_the_arrival_more_time(monkeypatch):
+    monkeypatch.setattr(cursor_module, "ARRIVAL_DEADLINE_FACTOR", 1.0)
+    monkeypatch.setattr(cursor_module, "ARRIVAL_DEADLINE_MARGIN", 0.05)
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        monkeypatch.setattr(session.cursor._current(), "_planned_time", lambda start, target: 0.05)
+        session.cursor.set_speed(10)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4))
+
+        await asyncio.sleep(0.2)  # the planned time and the margin have passed
+        assert not travel.done()
+        session.controller.feed(ended(2.0))
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
 
 
 # -- Stop ----------------------------------------------------------------------------------------
@@ -1932,3 +1956,195 @@ def test_a_routine_needs_a_trajectory_id_for_every_leg():
 
     with pytest.raises(ValueError, match="2 legs"):
         asyncio.run(construct())
+
+
+# -- Pause and stop at the wrong moment ----------------------------------------------------------
+
+
+async def test_a_pause_right_after_a_travel_was_asked_for_lets_nothing_move():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        travel = asyncio.create_task(session.cursor.forward())
+        pausing = asyncio.create_task(session.cursor.pause())
+
+        await result_of(pausing)
+        assert (await result_of(travel)).outcome is TravelOutcome.PAUSED
+        await asyncio.sleep(0.05)
+        assert session.controller.starts == []
+
+
+async def test_a_pause_while_a_pause_on_io_is_read_lets_nothing_move(monkeypatch):
+    async with Session(planned(pauses_on_io=[pause_on_io(0, 0.0)])) as session:
+        reading = asyncio.Event()
+        read = asyncio.Event()
+
+        async def holds(condition) -> bool:
+            reading.set()
+            await read.wait()
+            return False
+
+        monkeypatch.setattr(session.io, "holds", holds)
+        travel = asyncio.create_task(session.cursor.forward())
+        await result_of(reading.wait())
+
+        pausing = asyncio.create_task(session.cursor.pause())
+        await asyncio.sleep(0)
+        read.set()
+        await result_of(pausing)
+
+        assert (await result_of(travel)).outcome is TravelOutcome.PAUSED
+        await asyncio.sleep(0.05)
+        assert session.controller.starts == []
+
+
+async def test_a_start_taken_back_while_its_speed_is_sent_does_not_go_out():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        session.cursor.set_speed(50)
+        await session.controller.received(api.models.PlaybackSpeedRequest)
+        session.controller.speed_gate = asyncio.Event()
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.controller.received(api.models.PlaybackSpeedRequest, 2)
+
+        await result_of(session.cursor.pause())
+        assert (await result_of(travel)).outcome is TravelOutcome.PAUSED
+        session.controller.speed_gate.set()
+        await asyncio.sleep(0.05)
+
+        assert session.controller.starts == []
+
+
+async def test_a_travel_that_is_cancelled_pauses_the_robot():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(0.4))
+        await result_of(session.cursor.reached(0.4))
+
+        travel.cancel()
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(paused(0.5))
+        with pytest.raises(asyncio.CancelledError):
+            await result_of(travel)
+
+        again = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0, starts=2)
+        session.controller.feed(running(1.0), ended(2.0))
+        assert (await result_of(again)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_a_stop_before_the_initialization_is_answered_lets_no_command_run():
+    stops = [
+        Stop(location=0.0, commands=[PlannedCommand(index=0, location=0.0, command=set_io("A"))])
+    ]
+    controller = FakeController()
+    controller.initialize_gate = asyncio.Event()
+    async with Session(planned(stops=stops), controller) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await controller.received(api.models.InitializeMovementRequest)
+
+        await result_of(session.cursor.stop(standstill_timeout=0.05))
+        controller.initialize_gate.set()
+
+        with pytest.raises(ErrorDuringMovement):
+            await result_of(travel)
+        assert session.io.done == []
+
+
+async def test_a_second_travel_before_the_initialization_is_answered_is_refused():
+    controller = FakeController()
+    controller.initialize_gate = asyncio.Event()
+    async with Session(planned(), controller) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await controller.received(api.models.InitializeMovementRequest)
+
+        with pytest.raises(RuntimeError, match="already travelling"):
+            await session.cursor.forward()
+
+        controller.initialize_gate.set()
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.0), ended(2.0))
+        assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+async def test_an_error_of_the_controller_during_a_wait_ends_the_wait_and_runs_nothing_more():
+    stops = [
+        Stop(
+            location=0.0,
+            commands=[
+                PlannedCommand(index=0, location=0.0, command=wait_for_io()),
+                PlannedCommand(index=1, location=0.0, command=set_io("A")),
+            ],
+        )
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        async with asyncio.timeout(2):
+            while session.io.done != ["wait"]:
+                await asyncio.sleep(0)
+
+        session.controller.report(api.models.MovementErrorResponse(message="Emergency stop"))
+
+        with pytest.raises(ErrorDuringMovement, match="Emergency stop"):
+            await result_of(travel)
+        assert session.io.done == ["wait"]
+
+
+async def test_an_error_of_the_controller_where_two_legs_meet_keeps_the_next_leg_closed():
+    stops = [
+        Stop(location=1.0, commands=[PlannedCommand(index=1, location=1.0, command=wait_for_io())])
+    ]
+    async with Session(two_legs(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(1.0)
+        session.controller.feed(running(0.5), ended(1.0))
+        async with asyncio.timeout(2):
+            while session.io.done != ["wait"]:
+                await asyncio.sleep(0)
+
+        session.controller.report(api.models.MovementErrorResponse(message="Emergency stop"))
+
+        with pytest.raises(ErrorDuringMovement, match="Emergency stop"):
+            await result_of(travel)
+        assert len(initializations(session)) == 1
+
+
+# -- Just before a location ----------------------------------------------------------------------
+
+
+async def test_a_stop_just_ahead_of_where_the_robot_was_paused_is_not_skipped():
+    stops = [
+        Stop(location=1.0, commands=[PlannedCommand(index=1, location=1.0, command=set_io("A"))])
+    ]
+    async with Session(planned(stops=stops)) as session:
+        await session.gone_forward_to(0.999)
+
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(1.0, starts=2)
+        session.controller.feed(running(0.9995), paused(1.0))
+        await session.moving_to(2.0, starts=3)
+        assert session.io.done == ["write A"]
+        session.controller.feed(running(1.5), ended(2.0))
+        await result_of(travel)
+
+
+async def test_a_robot_paused_just_before_two_legs_meet_goes_there_before_the_next_leg():
+    async with Session(two_legs()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(1.0)
+        session.controller.feed(running(0.9))
+        await result_of(session.cursor.reached(0.9))
+        pausing = asyncio.create_task(session.cursor.pause())
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(paused(0.9995))
+        await result_of(pausing)
+        await result_of(travel)
+
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(1.0, starts=2)
+        session.controller.feed(running(0.9997), ended(1.0))
+        await session.moving_to(1.0, starts=3)
+        session.controller.feed(running(0.5, SECOND), ended(1.0, SECOND))
+
+        assert (await result_of(travel)).location == 2.0
+        assert initializations(session) == [(TRAJECTORY, 0.0), (SECOND, 0.0)]
