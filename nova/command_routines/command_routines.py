@@ -8,6 +8,9 @@ settings onto a group of motion commands that do not define their own.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import math
 import warnings
 from typing import TYPE_CHECKING
 
@@ -19,15 +22,19 @@ from nova.command_routines.exceptions import (
     UnsupportedRoutineCommand,
     error_from_api_exception,
 )
+from nova.command_routines.run import CommandRoutineRun, completed_or_raise, require_nats
 from nova.config import CELL_NAME
 
 if TYPE_CHECKING:
     from nova.cell.motion_group import MotionGroup
     from nova.core.nova import Nova
 
+logger = logging.getLogger(__name__)
+
 _MOTION_COMMANDS = (api.models.ExplicitPathMotionCommand, api.models.GeneratedPathMotionCommand)
-_MAX_RUN_SECONDS = 3540.0  # NOVA waits at most 59 minutes for a run in a synchronous start
-_RESPONSE_MARGIN_SECONDS = 60.0  # the client waits this much longer than NOVA, for the answer
+
+DEFAULT_EXECUTE_TIMEOUT = 3600.0
+"""Seconds a run of :meth:`CommandRoutine.execute` may take unless its ``timeout`` says otherwise."""
 
 
 def command_routine(
@@ -238,52 +245,85 @@ class CommandRoutine(api.models.CommandRoutine):
         motion_group: MotionGroup,
         plan: api.models.PlanCommandRoutineResponse | None = None,
         *,
-        timeout: float = _MAX_RUN_SECONDS,
+        timeout: float = DEFAULT_EXECUTE_TIMEOUT,
     ) -> api.models.CommandRoutineRun:
         """Run the routine on ``motion_group`` and return once the run has completed.
 
-        NOVA runs the plan and never plans again. Like ``MotionGroup.execute``, the call waits
-        until the robot is done; cancelling it stops the run, since NOVA ends a run whose caller
-        disconnects. Use :meth:`start_run` to go on while the routine runs.
+        :meth:`start_run` and an ``await`` of the run it returns, in one call: NOVA runs the plan and
+        never plans again and, like ``MotionGroup.execute``, the call waits until the robot is done.
+        Cancelling the call stops the run. When the call raises, the run is not left running: it
+        has ended, or ``execute`` stopped it.
 
         Args:
-            nova: The NOVA instance to run on.
+            nova: The NOVA instance to run on. Its NATS client must be connected.
             motion_group: The motion group to run on. It must be at the start of the plan's trajectory.
             plan: The plan to run, as returned by :meth:`plan` for this routine and ``motion_group``.
                 When omitted, the routine is planned for ``motion_group`` first.
-            timeout: Seconds the run may take, at most 3540 (59 minutes, NOVA's limit). When it
-                expires, NOVA stops the run and it fails.
+            timeout: Seconds the run may take, a positive finite number; one hour by default. When
+                they have passed, the run is stopped; a run that turns out to have completed or
+                failed just before is reported as such. For a run without a limit, use
+                :meth:`start_run` and ``await`` the run.
 
         Raises:
+            ValueError: ``timeout`` is not a positive finite number; nothing is started.
             CommandRoutineError: The run failed (``failure`` holds NOVA's cause and the command it
-                failed at), was stopped, or timed out; or :meth:`start_run` raised it.
+                failed at), was stopped, or did not end within ``timeout``; or :meth:`start_run`
+                raised it. Without a connected NATS client, nothing is started.
             UnsupportedRoutineCommand: See :meth:`start_run`.
         """
-        run = await self._start(
-            nova,
-            motion_group,
-            plan,
-            timeout_ms=round(timeout * 1000),
-            request_timeout=timeout + _RESPONSE_MARGIN_SECONDS,
-        )
-        if run.state != api.models.CommandRoutineRunState.COMPLETED:
-            cause = f": {run.error.message}" if run.error is not None else ""
-            raise CommandRoutineError(
-                f"Run '{run.run}' of routine '{self.command_routine}' ended "
-                f"{run.state.value}{cause}",
-                failure=run.error,
+        if timeout is None or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(
+                f"timeout must be a positive finite number of seconds, not {timeout!r}"
             )
-        return run
+        require_nats(nova)
+        run = await self.start_run(nova, motion_group, plan)
+        try:
+            async with asyncio.timeout(timeout) as deadline:
+                ended = await run._ended()
+        except TimeoutError as exc:
+            if not deadline.expired():
+                await self._stop_quietly(nova, motion_group, run)
+                raise
+            ended = await self.stop(nova, motion_group, run)
+            # The run may have ended just before the deadline, its end not yet seen: NOVA then
+            # answers the stop with that end, which is the outcome, not the timeout.
+            if ended.state not in (
+                api.models.CommandRoutineRunState.COMPLETED,
+                api.models.CommandRoutineRunState.FAILED,
+            ):
+                raise CommandRoutineError(
+                    f"Run '{run.run}' of routine '{self.command_routine}' did not end within the "
+                    f"timeout of {timeout} s and was stopped"
+                ) from exc
+        except asyncio.CancelledError:
+            await asyncio.shield(self.stop(nova, motion_group, run))
+            raise
+        except Exception:
+            # The run could not be followed to its end; do not leave the robot moving.
+            await self._stop_quietly(nova, motion_group, run)
+            raise
+        return completed_or_raise(ended)
+
+    @classmethod
+    async def _stop_quietly(
+        cls, nova: Nova, motion_group: MotionGroup, run: api.models.CommandRoutineRun
+    ) -> None:
+        """Stop ``run`` on the way out of a failure; a failing stop does not hide that failure."""
+        try:
+            await cls.stop(nova, motion_group, run)
+        except Exception as error:  # noqa: BLE001 - the original failure is raised instead
+            logger.warning(f"Could not stop run '{run.run}': {error!r}")
 
     async def start_run(
         self,
         nova: Nova,
         motion_group: MotionGroup,
         plan: api.models.PlanCommandRoutineResponse | None = None,
-    ) -> api.models.CommandRoutineRun:
+    ) -> CommandRoutineRun:
         """Start the routine on ``motion_group``; NOVA runs the plan and never plans again.
 
-        Returns the run once NOVA has accepted it, not when the robot is done. :meth:`stop` stops it.
+        Returns the run once NOVA has accepted it, not when the robot is done. ``await run`` waits
+        until it has completed, :meth:`stop` stops it.
 
         Args:
             nova: The NOVA instance to run on.
@@ -297,18 +337,6 @@ class CommandRoutine(api.models.CommandRoutine):
             UnsupportedRoutineCommand: The routine uses a feature NOVA does not implement yet, or is
                 I/O-only (``motion_group_setup`` is ``None``), which cannot be sent yet.
         """
-        return await self._start(nova, motion_group, plan)
-
-    async def _start(
-        self,
-        nova: Nova,
-        motion_group: MotionGroup,
-        plan: api.models.PlanCommandRoutineResponse | None,
-        *,
-        timeout_ms: int | None = None,
-        request_timeout: float | None = None,
-    ) -> api.models.CommandRoutineRun:
-        """Start the plan; with ``timeout_ms``, NOVA answers once the run has ended."""
         self._check_supported()
         if plan is None:
             plan = await self.plan(nova, motion_group)
@@ -322,17 +350,16 @@ class CommandRoutine(api.models.CommandRoutine):
                 f"'{motion_group.id}'; plan the routine for '{motion_group.id}'"
             )
         try:
-            return await nova.api.command_routines_api.start_command_routine_run(
+            run = await nova.api.command_routines_api.start_command_routine_run(
                 cell=motion_group.cell,
                 controller=motion_group.controller_id,
                 start_command_routine_run_request=api.models.StartCommandRoutineRunRequest.model_validate(
                     plan.model_dump()
                 ),
-                timeout=timeout_ms,
-                _request_timeout=request_timeout,
             )
         except api.ApiException as exc:
             raise error_from_api_exception(exc) from exc
+        return CommandRoutineRun._started(nova, motion_group.cell, run)
 
     @staticmethod
     async def stop(
