@@ -87,28 +87,34 @@ Do **not** call `MotionGroup.stop()`. With a `TrajectoryCursor` movement control
 ### MOT-001 / SAF-003 · Command routines
 
 ```python
-from nova.command_routines import CommandRoutine, CommandRoutineError
+from nova import datasets
+from nova.command_routines import CommandRoutineError
 
 ROUTINE_TIMEOUT_S = 120.0
 
-routine = await CommandRoutine.resolve(nova, "my-dataset", "my-routine")
-plan = await routine.plan(nova, mg)  # nothing moves
+dataset = await datasets.fetch(nova, "my-dataset")
+routine = await dataset.command_routines["my-routine"].resolve()
+controller = await cell.controller("kuka")
+plan = await controller.plan_routine(routine)  # nothing moves
 try:
     # returns once the run completed
-    await routine.execute(nova, mg, plan, timeout=ROUTINE_TIMEOUT_S)
+    await controller.execute_routine(routine, plan, timeout=ROUTINE_TIMEOUT_S)
 except CommandRoutineError as e:
     logger.error("routine failed: %s (command %s)", e, e.failure and e.failure.command_index)
     raise
 ```
 
-NOVA plans and runs the whole routine; it is not an action list. `execute` waits like
-`MotionGroup.execute` (it follows the run on NATS, so `Nova` must be open): cancelling the task that
-awaits it stops the run, and a run that fails or is stopped raises `CommandRoutineError`, as does
-one that exceeds `timeout` (seconds, one hour by default, never unbounded), which `execute` stops. `start_run` returns as soon as NOVA
-accepted the run; `await run` waits for it to complete but does not stop it when cancelled, so the
-fault path must call `CommandRoutine.stop(nova, mg, run)`. Build routines in code with `command_routine(...)` and the command
-helpers in `nova.command_routines`. Symbols: `CommandRoutine.resolve`, `.plan`, `.execute`,
-`.start_run`, `.stop` (`nova/command_routines/command_routines.py`), `CommandRoutineRun`
+NOVA plans and runs the whole routine; it is not an action list. The routine runs on the motion
+group it names; `motion_group=` runs it on another motion group of the controller.
+`execute_routine` waits like `MotionGroup.execute` (it follows the run on NATS, so `Nova` must be
+open): cancelling the task that awaits it stops the run, and a run that fails or is stopped raises
+`CommandRoutineError`, as does one that exceeds `timeout` (seconds, one hour by default, never
+unbounded), which `execute_routine` stops. `start_routine` returns as soon as NOVA accepted the
+run; `await run` waits for it to complete but does not stop it when cancelled, so the fault path
+must call `await run.stop()`. Build routines in code with `command_routine(...)` and the command
+helpers in `nova.command_routines`. Symbols: `Controller.plan_routine`, `.execute_routine`,
+`.start_routine`, `.stop_routine_run` (`nova/cell/controller.py`), `CommandRoutine.resolve`
+(`nova/command_routines/command_routines.py`), `CommandRoutineRun.stop`
 (`nova/command_routines/run.py`). Example: `examples/command_routine.py`.
 
 ### MOT-002 · TCP validation

@@ -1,5 +1,6 @@
+import dataclasses
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import ConfigDict, Field, PrivateAttr
 from pydantic.dataclasses import dataclass
@@ -83,6 +84,14 @@ class DatasetFrame(api.models.DatasetFrame):
         return self._tree.world_transform(self.frame)
 
 
+@dataclasses.dataclass(frozen=True)
+class DatasetOrigin:
+    """The NOVA cell a Dataset was fetched from, and the gateway to reach it."""
+
+    api: Any  # ApiGateway
+    cell: str
+
+
 class Dataset(api.models.Dataset):
     """A Dataset with its persisted poses, frames and command routines.
 
@@ -97,6 +106,10 @@ class Dataset(api.models.Dataset):
     frames: dict[api.models.FrameId, DatasetFrame] = Field(default_factory=dict)
 
     _tree: FrameTree | None = PrivateAttr(default=None)
+    _origin: DatasetOrigin | None = PrivateAttr(default=None)
+    """Set by `nova.datasets.fetch`; `None` for a Dataset read from a file or built in code."""
+    _unsaved_frames: set[api.models.FrameId] = PrivateAttr(default_factory=set)
+    """Frames set with `set_frame`, which NOVA does not know."""
 
     @classmethod
     def from_api_model(cls, api_dataset: api.models.GetDatasetResponse) -> "Dataset":
@@ -118,10 +131,13 @@ class Dataset(api.models.Dataset):
         return dataset
 
     def attach_frame_tree(self) -> None:
-        """Let the poses and frames of this dataset resolve themselves to world coordinates."""
+        """Let the poses and frames of this dataset resolve themselves to world coordinates,
+        and its command routines resolve themselves through NOVA."""
         self._tree = FrameTree(self)
         for entry in (*self.poses.values(), *self.frames.values()):
             entry._tree = self._tree
+        for routine in self.command_routines.values():
+            routine._dataset = self
 
     def set_frame(
         self,
@@ -133,7 +149,8 @@ class Dataset(api.models.Dataset):
         """Add or replace a frame, for example one measured at runtime by a camera.
 
         Everything taught on the frame follows it: `as_world()` on any pose below `frame`
-        returns a new result from the next call on.
+        returns a new result from the next call on. The frame is set locally only: NOVA does
+        not know it, so `CommandRoutine.resolve()` refuses to resolve a routine of this dataset.
 
         Args:
             frame: Identifier of the frame to add or replace.
@@ -147,6 +164,7 @@ class Dataset(api.models.Dataset):
         )
         entry._tree = self._tree
         self.frames[frame] = entry
+        self._unsaved_frames.add(frame)
         return entry
 
     @property

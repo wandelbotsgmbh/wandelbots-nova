@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pydantic import PrivateAttr
@@ -14,7 +15,7 @@ from nova.command_routines.exceptions import CommandRoutineError, error_from_api
 from nova.core.nats_state import ReconnectSignal, nats_usable
 
 if TYPE_CHECKING:
-    from nova.core.nova import Nova
+    from nova.core.gateway import ApiGateway
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +41,18 @@ def completed_or_raise(run: api.models.CommandRoutineRun) -> api.models.CommandR
     return run
 
 
-def require_nats(nova: Nova) -> Any:
-    """The NATS client of ``nova``; waiting for a run needs one that is connected."""
-    nats_client = getattr(nova, "nats", None)
+@dataclass(frozen=True)
+class ControllerScope:
+    """Where NOVA keeps a controller's command routines: its cell and controller, and how to reach them."""
+
+    api: ApiGateway
+    nats: Any
+    cell: str
+    controller: str
+
+
+def require_nats(nats_client: Any) -> Any:
+    """``nats_client``; waiting for a run needs one that is connected."""
     if not nats_usable(nats_client):
         raise CommandRoutineError(
             "Waiting for a command routine run needs a connected NATS client; open Nova first "
@@ -51,27 +61,46 @@ def require_nats(nova: Nova) -> Any:
     return nats_client
 
 
+async def stop_run(
+    scope: ControllerScope, run: api.models.CommandRoutineRun | str
+) -> api.models.CommandRoutineRun:
+    """Stop ``run`` (a run or its id) on the controller of ``scope``."""
+    run_id = run if isinstance(run, str) else run.run
+    try:
+        return await scope.api.command_routines_api.stop_command_routine_run(
+            cell=scope.cell, controller=scope.controller, run=run_id
+        )
+    except api.ApiException as exc:
+        raise error_from_api_exception(exc) from exc
+
+
 class CommandRoutineRun(api.models.CommandRoutineRun):
-    """A run returned by :meth:`CommandRoutine.start_run`; await it to wait until it has ended.
+    """A run returned by :meth:`Controller.start_routine`; await it to wait until it has ended.
 
     Its fields are the run as NOVA accepted it. ``await run`` follows the run on NATS, reading it
     again when no message has come for a few seconds, and returns the run once it has completed,
     or raises :class:`CommandRoutineError` when it failed or was stopped. It has no timeout of its
     own; wrap it in ``asyncio.timeout`` to bound the wait.
-    Cancelling the ``await`` only stops waiting: the run goes on until :meth:`CommandRoutine.stop`.
+    Cancelling the ``await`` only stops waiting: the run goes on until :meth:`stop`.
     """
 
-    _nova: Any = PrivateAttr()  # Nova
-    _cell: str = PrivateAttr()
+    _scope: ControllerScope = PrivateAttr()
 
     @classmethod
     def _started(
-        cls, nova: Nova, cell: str, run: api.models.CommandRoutineRun
+        cls, scope: ControllerScope, run: api.models.CommandRoutineRun
     ) -> CommandRoutineRun:
         started = cls.model_validate(run.model_dump())
-        started._nova = nova
-        started._cell = cell
+        started._scope = scope
         return started
+
+    async def stop(self) -> api.models.CommandRoutineRun:
+        """Stop the run: the robot stops and no further outputs of the run are written.
+
+        Returns the run as NOVA stopped it. Stopping a run that already ended succeeds and
+        leaves its state unchanged.
+        """
+        return await stop_run(self._scope, self)
 
     def __hash__(self) -> int:
         # Pydantic models are unhashable by default; asyncio.gather keys its internal dict by awaitable.
@@ -97,9 +126,9 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
             CommandRoutineError: There is no connected NATS client, or NOVA did not answer a read
                 of the run.
         """
-        nats_client = require_nats(self._nova)
+        nats_client = require_nats(self._scope.nats)
         subject = (
-            f"nova.v2.cells.{self._cell}.controllers.{self.controller}"
+            f"nova.v2.cells.{self._scope.cell}.controllers.{self.controller}"
             f".command-routines.runs.{self.run}"
         )
         updates: asyncio.Queue[api.models.CommandRoutineRun | object] = asyncio.Queue()
@@ -140,8 +169,8 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
 
     async def _read(self) -> api.models.CommandRoutineRun:
         try:
-            return await self._nova.api.command_routines_api.get_command_routine_run(
-                cell=self._cell, controller=self.controller, run=self.run
+            return await self._scope.api.command_routines_api.get_command_routine_run(
+                cell=self._scope.cell, controller=self.controller, run=self.run
             )
         except api.ApiException as exc:
             raise error_from_api_exception(exc) from exc
