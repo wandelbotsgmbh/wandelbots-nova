@@ -456,11 +456,15 @@ async def test_backward_is_motion_only_no_command_runs_and_none_is_reported():
             session.cursor.events.get_nowait()
 
         travel = asyncio.create_task(session.cursor.backward())
-        await session.moving_to(0.0, starts=3, backward=True)
-        session.controller.feed(running(1.2), running(0.4), paused(0.0))
+        await session.moving_to(1.0, starts=3, backward=True)
+        session.controller.feed(running(1.2), paused(1.0))
+        await result_of(travel)
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(0.0, starts=4, backward=True)
+        session.controller.feed(running(0.4), paused(0.0))
         await result_of(travel)
 
-        assert len(session.controller.starts) == 3
+        assert len(session.controller.starts) == 4
         assert session.io.done == done
         assert session.cursor.events.empty()
 
@@ -476,15 +480,16 @@ async def test_forward_after_backward_carries_the_outputs_ahead_and_reports_them
         await session.moving_to(2.0)
         session.controller.feed(running(1.7), ended(2.0))
         await result_of(travel)
-        travel = asyncio.create_task(session.cursor.backward(to=1.0))
-        await session.moving_to(1.0, starts=2, backward=True)
-        session.controller.feed(running(1.4), paused(1.0))
-        await result_of(travel)
+        for target, starts in ((1.5, 2), (1.0, 3)):
+            travel = asyncio.create_task(session.cursor.backward(to=1.0))
+            await session.moving_to(target, starts=starts, backward=True)
+            session.controller.feed(running(target + 0.2), paused(target))
+            await result_of(travel)
         while not session.cursor.events.empty():
             session.cursor.events.get_nowait()
 
         travel = asyncio.create_task(session.cursor.forward())
-        start = await session.moving_to(2.0, starts=3)
+        start = await session.moving_to(2.0, starts=4)
         session.controller.feed(running(1.7), ended(2.0))
         await result_of(travel)
 
@@ -551,6 +556,279 @@ async def test_a_condition_holds_a_backward_travel_only_behind_its_location():
         session.controller.feed(paused(0.0))
 
         assert (await result_of(travel)).outcome is TravelOutcome.ARRIVED
+
+
+# -- Backward: inputs and outputs on the way -----------------------------------------------------
+
+
+def io_points() -> PlannedCommandRoutine:
+    """An output in passing at 0.5, a wait at 1.0, a marker in passing at 1.5."""
+    return planned(
+        stops=[
+            Stop(
+                location=1.0,
+                commands=[PlannedCommand(index=2, location=1.0, command=wait_for_io())],
+            )
+        ],
+        outputs=[output("OUT#1", 0.5)],
+        passing=[
+            PlannedCommand(index=1, location=0.5, command=set_io("OUT#1")),
+            PlannedCommand(index=3, location=1.5, command=api.models.MarkerCommand(name="M")),
+        ],
+    )
+
+
+async def at_the_end_of_io_points(session: Session) -> None:
+    session.io.released.set()
+    travel = asyncio.create_task(session.cursor.forward())
+    await session.moving_to(1.0)
+    session.controller.feed(running(0.7), paused(1.0))
+    await session.moving_to(2.0, starts=2)
+    session.controller.feed(running(1.7), ended(2.0))
+    await result_of(travel)
+    session.io.done.clear()
+    while not session.cursor.events.empty():
+        session.cursor.events.get_nowait()
+
+
+async def test_backward_stops_at_the_nearest_input_or_output_behind_and_names_it():
+    routine = io_points()
+    async with Session(routine) as session:
+        await at_the_end_of_io_points(session)
+
+        travel = asyncio.create_task(session.cursor.backward())
+        # The marker at 1.5 does not stop it.
+        await session.moving_to(1.0, starts=3, backward=True)
+        session.controller.feed(running(1.4), paused(1.0))
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.AT_IO
+        assert result.location == 1.0
+        assert result.pending == (routine.stops[0].commands[0],)
+        assert session.io.done == []
+
+
+async def test_backward_from_an_input_or_output_passes_it_and_stops_at_the_next():
+    routine = io_points()
+    async with Session(routine) as session:
+        await at_the_end_of_io_points(session)
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(1.0, starts=3, backward=True)
+        session.controller.feed(running(1.4), paused(1.0))
+        await result_of(travel)
+
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(0.5, starts=4, backward=True)
+        session.controller.feed(running(0.8), paused(0.5))
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.AT_IO
+        assert result.pending == (routine.passing[0],)
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(0.0, starts=5, backward=True)
+        session.controller.feed(running(0.2), paused(0.0))
+        result = await result_of(travel)
+        assert result.outcome is TravelOutcome.ARRIVED
+        assert result.pending == ()
+
+
+async def test_backward_to_an_input_or_output_names_it_on_arrival():
+    routine = io_points()
+    async with Session(routine) as session:
+        await at_the_end_of_io_points(session)
+
+        travel = asyncio.create_task(session.cursor.backward(to=1.0))
+        await session.moving_to(1.0, starts=3, backward=True)
+        session.controller.feed(running(1.4), paused(1.0))
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.AT_IO
+        assert result.pending == (routine.stops[0].commands[0],)
+
+
+async def test_backward_where_the_robot_stands_names_nothing():
+    async with Session(io_points()) as session:
+        session.io.released.set()
+        travel = asyncio.create_task(session.cursor.forward(to=1.0))
+        await session.moving_to(1.0)
+        session.controller.feed(running(0.7), paused(1.0))
+        await result_of(travel)
+
+        result = await result_of(session.cursor.backward(to=1.0))
+
+        assert result.outcome is TravelOutcome.ARRIVED
+        assert result.pending == ()
+        assert len(session.controller.starts) == 1
+
+
+async def test_a_pause_that_stops_a_backward_travel_at_an_input_or_output_names_it():
+    routine = io_points()
+    async with Session(routine) as session:
+        await at_the_end_of_io_points(session)
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(1.0, starts=3, backward=True)
+        session.controller.feed(running(1.4))
+        await result_of(session.cursor.progressed())
+
+        pausing = asyncio.create_task(session.cursor.pause())
+        await session.controller.received(api.models.PauseMovementRequest)
+        session.controller.feed(paused(1.0))
+        await result_of(pausing)
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.AT_IO
+        assert result.pending == (routine.stops[0].commands[0],)
+
+
+async def test_forward_from_where_a_backward_travel_stopped_runs_the_commands_there_again():
+    routine = io_points()
+    async with Session(routine) as session:
+        await at_the_end_of_io_points(session)
+        for target, starts in ((1.0, 3), (0.5, 4)):
+            travel = asyncio.create_task(session.cursor.backward())
+            await session.moving_to(target, starts=starts, backward=True)
+            session.controller.feed(running(target + 0.2), paused(target))
+            await result_of(travel)
+
+        travel = asyncio.create_task(session.cursor.forward(to=1.0))
+        start = await session.moving_to(1.0, starts=5)
+        # The robot stands on the output: the controller does not write it, the cursor does.
+        assert session.io.done == ["write OUT#1"]
+        assert not start.set_outputs
+        session.controller.feed(running(0.8), paused(1.0))
+        await result_of(travel)
+
+        assert session.io.done == ["write OUT#1", "wait"]
+        events = [session.cursor.events.get_nowait() for _ in range(session.cursor.events.qsize())]
+        assert events == [CommandStarted(1, 0.5), CommandStarted(2, 1.0)]
+
+
+# -- Step and run to a location ------------------------------------------------------------------
+
+
+async def test_a_step_forward_goes_to_the_next_whole_location_and_runs_the_commands_there():
+    stops = [
+        Stop(location=1.0, commands=[PlannedCommand(index=1, location=1.0, command=set_io("A"))])
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.step())
+        await session.moving_to(1.0)
+        session.controller.feed(running(0.5), paused(1.0))
+        result = await result_of(travel)
+
+        assert (result.outcome, result.location) == (TravelOutcome.ARRIVED, 1.0)
+        assert session.io.done == ["write A"]
+        travel = asyncio.create_task(session.cursor.step())
+        await session.moving_to(2.0, starts=2)
+        session.controller.feed(running(1.5), ended(2.0))
+        assert (await result_of(travel)).location == 2.0
+        assert session.io.done == ["write A"]
+
+
+async def test_a_step_from_between_two_whole_locations_ends_at_the_next_one():
+    async with Session(planned()) as session:
+        await session.gone_forward_to(0.4)
+
+        travel = asyncio.create_task(session.cursor.step())
+        await session.moving_to(1.0, starts=2)
+        session.controller.feed(running(0.7), paused(1.0))
+        await result_of(travel)
+        await session.gone_forward_to(1.6)
+
+        travel = asyncio.create_task(session.cursor.step(backward=True))
+        await session.moving_to(1.0, starts=4, backward=True)
+        session.controller.feed(running(1.3), paused(1.0))
+        assert (await result_of(travel)).location == 1.0
+
+
+async def test_a_step_backward_from_a_whole_location_goes_to_the_one_before():
+    async with Session(planned()) as session:
+        await session.gone_forward_to(2.0)
+
+        travel = asyncio.create_task(session.cursor.step(backward=True))
+        await session.moving_to(1.0, starts=2, backward=True)
+        session.controller.feed(running(1.5), paused(1.0))
+
+        assert (await result_of(travel)).location == 1.0
+
+
+async def test_a_step_stops_at_a_wait_on_its_way_and_goes_on_after_it():
+    stops = [
+        Stop(location=0.5, commands=[PlannedCommand(index=1, location=0.5, command=wait_for_io())])
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.step())
+        await session.moving_to(0.5)
+        session.controller.feed(running(0.3), paused(0.5))
+        async with asyncio.timeout(2):
+            while session.io.done != ["wait"]:
+                await asyncio.sleep(0)
+
+        session.io.released.set()
+        await session.moving_to(1.0, starts=2)
+        session.controller.feed(running(0.8), paused(1.0))
+        assert (await result_of(travel)).location == 1.0
+
+
+async def test_a_step_beyond_the_end_or_the_start_is_refused():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        with pytest.raises(ValueError, match="start"):
+            await session.cursor.step(backward=True)
+        await session.gone_forward_to(2.0)
+        with pytest.raises(ValueError, match="end"):
+            await session.cursor.step()
+        assert len(session.controller.starts) == 1
+
+
+async def test_run_to_a_location_ahead_is_a_forward_travel_with_every_command_on_the_way():
+    stops = [
+        Stop(location=1.0, commands=[PlannedCommand(index=1, location=1.0, command=set_io("A"))])
+    ]
+    async with Session(planned(stops=stops)) as session:
+        travel = asyncio.create_task(session.cursor.run_to(1.5))
+        await session.moving_to(1.0)
+        session.controller.feed(running(0.5), paused(1.0))
+        await session.moving_to(1.5, starts=2)
+        session.controller.feed(running(1.2), paused(1.5))
+
+        assert (await result_of(travel)).location == 1.5
+        assert session.io.done == ["write A"]
+
+
+async def test_run_to_a_location_behind_is_a_backward_travel():
+    routine = io_points()
+    async with Session(routine) as session:
+        await at_the_end_of_io_points(session)
+
+        travel = asyncio.create_task(session.cursor.run_to(0.0))
+        await session.moving_to(1.0, starts=3, backward=True)
+        session.controller.feed(running(1.4), paused(1.0))
+        result = await result_of(travel)
+
+        assert result.outcome is TravelOutcome.AT_IO
+        assert session.io.done == []
+
+
+async def test_run_to_where_the_robot_stands_moves_nothing_and_runs_nothing():
+    stops = [
+        Stop(location=0.0, commands=[PlannedCommand(index=0, location=0.0, command=set_io("A"))])
+    ]
+    async with Session(planned(stops=stops)) as session:
+        result = await result_of(session.cursor.run_to(0.0))
+
+        assert (result.outcome, result.location) == (TravelOutcome.ARRIVED, 0.0)
+        assert session.controller.starts == []
+        assert session.io.done == []
+
+
+async def test_run_to_a_location_outside_the_trajectory_is_refused():
+    async with Session(planned()) as session:
+        await result_of(session.cursor.initialized())
+        for location in (-0.5, 2.5):
+            with pytest.raises(ValueError):
+                await session.cursor.run_to(location)
+        assert session.controller.starts == []
 
 
 # -- Stops ---------------------------------------------------------------------------------------

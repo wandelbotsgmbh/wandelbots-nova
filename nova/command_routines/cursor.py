@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from bisect import bisect_left
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Sequence
@@ -36,7 +37,7 @@ from nova.cell.movement_controller.trajectory_cursor import (
     init_movement_gen,
 )
 from nova.cell.movement_controller.trajectory_state_machine import TrajectoryExecutionMachine
-from nova.command_routines.planned import PlannedCommandRoutine, PlannedPauseOnIO, Stop
+from nova.command_routines.planned import PlannedCommand, PlannedCommandRoutine, PlannedPauseOnIO
 from nova.exceptions import ErrorDuringMovement, UnexpectedTrajectoryState
 from nova.types import ExecuteTrajectoryRequestStream, ExecuteTrajectoryResponseStream
 
@@ -111,14 +112,20 @@ class TravelOutcome(Enum):
     """The robot stands at the target, and the commands there have run."""
     PAUSED = auto()
     """A pause stopped the travel; the robot stands at ``location``."""
+    AT_IO = auto()
+    """A backward travel brought the robot to the location of a ``set_io`` or ``wait_for_io``
+    and ended there, at its target or before it. ``pending`` names the commands."""
 
 
 @dataclass(frozen=True)
 class Travel:
-    """How a ``forward`` ended."""
+    """How a travel ended."""
 
     outcome: TravelOutcome
     location: float
+    pending: tuple[PlannedCommand, ...] = ()
+    """With ``AT_IO``: the ``set_io`` and ``wait_for_io`` commands at ``location``, in the
+    routine's order. Nothing was done about them; the next ``forward`` runs them again."""
 
 
 @dataclass(frozen=True)
@@ -247,8 +254,23 @@ class CommandRoutineCursor:
         self._speed_changed = False
         self._outputs_done_to: float | None = None
         """Up to where the controller has written the outputs on the path; ``None`` before any."""
-        self._commands_done: tuple[int, int] | None = None
-        """The stop the robot stands at and how many of its commands have run."""
+        self._commands_done = 0
+        """How many of the commands due where the robot stands have run."""
+        self._came_backward = False
+        """The robot came to where it stands going backward: what it passes there is due."""
+        self._io_points = sorted(
+            (
+                command
+                for command in [
+                    *(command for stop in planned.stops for command in stop.commands),
+                    *planned.passing,
+                ]
+                if isinstance(
+                    command.command, api.models.SetIOCommand | api.models.WaitForIOCommand
+                )
+            ),
+            key=lambda command: (command.location, command.index),
+        )
 
         self.events: asyncio.Queue[CommandRoutineEvent] = asyncio.Queue()
 
@@ -318,7 +340,13 @@ class CommandRoutineCursor:
 
         No output is set, no wait is honoured and no command is reported. A ``pause_on_io``
         still holds the robot while it is behind the command's location. The next ``forward``
-        carries the outputs ahead of the robot again and runs the commands of the stops there.
+        carries the outputs ahead of the robot again and runs the commands again, also those
+        at the location the robot came back to.
+
+        The travel ends at the first location of a ``set_io`` or ``wait_for_io`` behind the
+        robot, and names the commands there: outcome ``AT_IO``, also when that location is the
+        target or a pause stopped the robot there. What is done about them is the caller's
+        decision. A backward travel that starts at such a location passes it.
 
         Raises:
             MotionInterrupted: The robot stopped before its target without a pause.
@@ -333,6 +361,47 @@ class CommandRoutineCursor:
                 f"on a trajectory that starts at {self.start_location}"
             )
         return await self._travelling(lambda: self._backward(target))
+
+    async def step(self, backward: bool = False) -> Travel:
+        """Move the robot to the next whole location: the end of the motion it is in or at the
+        start of, or backward to the start of that motion.
+
+        A step forward is a :meth:`forward` to there, a step backward a :meth:`backward`.
+
+        Raises:
+            ValueError: The robot stands at the end (the start, going backward).
+        """
+        if backward:
+            target = max(float(math.ceil(self._location - AT_LOCATION) - 1), self.start_location)
+            if self._location <= self.start_location + AT_LOCATION:
+                raise ValueError("The robot stands at the start of the trajectory")
+            return await self.backward(to=target)
+        target = min(float(math.floor(self._location + AT_LOCATION) + 1), self.end_location)
+        if self._location >= self.end_location - AT_LOCATION:
+            raise ValueError("The robot stands at the end of the trajectory")
+        return await self.forward(to=target)
+
+    async def run_to(self, location: float) -> Travel:
+        """Move the robot along the trajectory to ``location``; nothing is skipped.
+
+        Ahead of the robot this is a :meth:`forward` to there, behind it a :meth:`backward`.
+        Where the robot stands, nothing moves and no command runs.
+
+        Raises:
+            ValueError: ``location`` is not on the trajectory.
+        """
+        if not self.start_location - AT_LOCATION <= location <= self.end_location + AT_LOCATION:
+            raise ValueError(
+                f"Location {location} is not on a trajectory from {self.start_location} "
+                f"to {self.end_location}"
+            )
+        if abs(location - self._location) <= AT_LOCATION:
+            self._raise_if_failed()
+            await self.initialized()
+            return Travel(TravelOutcome.ARRIVED, self._location)
+        if location > self._location:
+            return await self.forward(to=location)
+        return await self.backward(to=location)
 
     async def _travelling(self, travel: Callable[[], Awaitable[Travel]]) -> Travel:
         if self._travel is not None:
@@ -400,8 +469,7 @@ class CommandRoutineCursor:
 
     async def _forward(self, target: float) -> Travel:
         while True:
-            stop = self._stop_here()
-            if stop is not None and not await self._run_commands(*stop):
+            if not await self._run_commands(self._due_here()):
                 return Travel(TravelOutcome.PAUSED, self._location)
             if self._location >= target - AT_LOCATION:
                 return Travel(TravelOutcome.ARRIVED, self._location)
@@ -414,31 +482,51 @@ class CommandRoutineCursor:
                 return Travel(TravelOutcome.PAUSED, self._location)
 
     async def _backward(self, target: float) -> Travel:
-        if self._location <= target + AT_LOCATION:
-            return Travel(TravelOutcome.ARRIVED, self._location)
-        if not await self._move_to(target, backward=True):
-            return Travel(TravelOutcome.PAUSED, self._location)
-        return Travel(TravelOutcome.ARRIVED, self._location)
+        start = self._location
+        if start <= target + AT_LOCATION:
+            return Travel(TravelOutcome.ARRIVED, start)
+        behind = [
+            point.location
+            for point in self._io_points
+            if target + AT_LOCATION < point.location < start - AT_LOCATION
+        ]
+        arrived = await self._move_to(max(behind, default=target), backward=True)
+        pending = tuple(
+            point
+            for point in self._io_points
+            if self._location < start - AT_LOCATION
+            and abs(point.location - self._location) <= AT_LOCATION
+        )
+        if pending:
+            return Travel(TravelOutcome.AT_IO, self._location, pending)
+        outcome = TravelOutcome.ARRIVED if arrived else TravelOutcome.PAUSED
+        return Travel(outcome, self._location)
 
-    def _stop_here(self) -> tuple[int, Stop] | None:
-        """The stop the robot stands at, unless all its commands have run."""
-        for number, stop in enumerate(self._planned.stops):
-            if abs(stop.location - self._location) <= AT_LOCATION:
-                done = self._commands_done
-                if done is not None and done == (number, len(stop.commands)):
-                    return None
-                return number, stop
-        return None
+    def _due_here(self) -> list[PlannedCommand]:
+        """The commands that run where the robot stands, in the routine's order.
 
-    async def _run_commands(self, number: int, stop: Stop) -> bool:
-        """Run the commands of the stop that have not run; ``False`` when a pause ended a wait."""
-        done = self._commands_done
-        first = done[1] if done is not None and done[0] == number else 0
-        self._commands_done = (number, first)
-        for position in range(first, len(stop.commands)):
+        Those of a stop here, and for a robot that came backward also what it otherwise
+        passes here: the controller does not write an output at the location a start begins.
+        """
+        due = [
+            command
+            for stop in self._planned.stops
+            if abs(stop.location - self._location) <= AT_LOCATION
+            for command in stop.commands
+        ]
+        if self._came_backward:
+            due += [
+                command
+                for command in self._planned.passing
+                if abs(command.location - self._location) <= AT_LOCATION
+            ]
+        return sorted(due, key=lambda command: command.index)
+
+    async def _run_commands(self, due: list[PlannedCommand]) -> bool:
+        """Run the commands of ``due`` that have not run; ``False`` when a pause ended a wait."""
+        for planned in due[self._commands_done :]:
             if self._pausing:
                 return False
-            planned = stop.commands[position]
             self.events.put_nowait(CommandStarted(planned.index, self._location))
             try:
                 finished = await self._run_command(planned.command)
@@ -448,7 +536,7 @@ class CommandRoutineCursor:
                 ) from error
             if not finished:
                 return False
-            self._commands_done = (number, position + 1)
+            self._commands_done += 1
         return True
 
     async def _run_command(self, command: object) -> bool:
@@ -660,7 +748,8 @@ class CommandRoutineCursor:
         finally:
             arrival, self._arrival = self._arrival, None
             if self._start_sent:
-                self._commands_done = None
+                self._commands_done = 0
+                self._came_backward = backward
                 self._outputs_done_to = self._location
 
         arrived = (
