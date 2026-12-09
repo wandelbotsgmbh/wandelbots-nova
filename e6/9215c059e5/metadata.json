@@ -1,0 +1,45 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "e69215c059e5",
+  "strategy": "manual-commit",
+  "branch": "feat/NDX-1066-interlock-ownership",
+  "checkpoints_count": 3,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/e6/9215c059e5/0/metadata.json",
+      "transcript": "/e6/9215c059e5/0/full.jsonl",
+      "compact_transcript": "/e6/9215c059e5/0/transcript.jsonl",
+      "content_hash": "/e6/9215c059e5/0/content_hash.txt",
+      "prompt": "/e6/9215c059e5/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 159247,
+    "cache_read_tokens": 2581630,
+    "output_tokens": 6782,
+    "api_call_count": 17,
+    "subagent_tokens": {
+      "input_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "output_tokens": 0,
+      "api_call_count": 0
+    }
+  },
+  "redaction": {
+    "replacements": 123,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 36,
+      "credentialed_uri": 6,
+      "entropy": 79,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
