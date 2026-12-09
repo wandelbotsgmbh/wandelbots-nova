@@ -31,7 +31,12 @@ from novapolicy.transport.action_chunks import (
     anchor_timestamp_ms,
     make_action_chunk_request,
 )
-from novapolicy.transport.clock import SINGLE_STEP_MARGIN_MS, JoggingTimeClock, ServerMs
+from novapolicy.transport.clock import (
+    SINGLE_STEP_MARGIN_MS,
+    JoggingTimeClock,
+    RoundTrip,
+    ServerMs,
+)
 from novapolicy.transport.io import IOWriter
 from novapolicy.transport.state import (
     JoggingStateTracker,
@@ -155,6 +160,8 @@ class _LateSteps:
 
     late: int = 0
     arrived_late: int = 0
+    held_back: int = 0
+    """One-step targets dated later than ``max_expected_latency_ms`` so they could still run."""
     total: int = 0
     _in_flight: deque[list[int]] = field(default_factory=deque)
 
@@ -199,16 +206,34 @@ class _LateSteps:
             )
         self.arrived_late += late
 
+    def hold_back(self, group: str, lead_ms: float, needed_ms: float, round_trip_ms: float) -> None:
+        """A one-step target was dated ``needed_ms`` after its observation instead of
+        ``lead_ms``: the round trip to NOVA plus the controller's margin left no less."""
+        if not self.held_back:
+            logger.warning(
+                "%s: one-step targets need %.0f ms after their observation (round trip to NOVA "
+                "%.0f ms plus the controller's %.0f ms) but max_expected_latency_ms is %.0f ms; "
+                "they run that much later than configured. Raise max_expected_latency_ms, or run "
+                "the policy closer to NOVA.",
+                group,
+                needed_ms,
+                round_trip_ms,
+                SINGLE_STEP_MARGIN_MS,
+                lead_ms,
+            )
+        self.held_back += 1
+
     def report(self, group: str, lead_ms: float) -> None:
         """At the stop: how many of the caller's steps were late."""
-        if self.late or self.arrived_late:
+        if self.late or self.arrived_late or self.held_back:
             logger.warning(
-                "%s: of %d steps, %d were already due when sent and %d when NOVA acknowledged "
-                "them (max_expected_latency_ms %.0f ms).",
+                "%s: of %d steps, %d were already due when sent, %d when NOVA acknowledged "
+                "them, and %d one-step targets ran later than max_expected_latency_ms (%.0f ms).",
                 group,
                 self.total,
                 self.late,
                 self.arrived_late,
+                self.held_back,
                 lead_ms,
             )
 
@@ -551,6 +576,7 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
         self._running = True
         self._lead_window = []
         self._playback = _PlaybackClock()
+        self._clock.round_trip = RoundTrip()
         self._timestamps.on_grid([], 0.0, None)  # forgets the grid's path
         self._pending_request_event.clear()
         # A session can be started again after stop(); the last stop is over.
@@ -829,7 +855,10 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
                 return
             if not self._ready.is_set():
                 self._ready.set()
+            if isinstance(response, api.models.InitializeActionChunksResponse):
+                self._clock.round_trip.initialize_acknowledged()
             if isinstance(response, api.models.ActionChunkResponse):
+                self._clock.round_trip.acknowledged()
                 self._late.acknowledged(
                     self._clock.estimated_server_timestamp_ms,
                     self.motion_group_id,
@@ -902,6 +931,7 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
             self._record(pending, stamps, request, skipped)
             if request is None:
                 continue
+            self._clock.round_trip.sent()
             yield request
 
         if self._stop_requested:
@@ -1000,8 +1030,7 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
             observed_ms = now_ms if pending.observed_at_ms is None else pending.observed_at_ms
             first_ms = observed_ms + self._config.max_expected_latency_ms
             if count == 1:
-                # A lagging clock may not eat the controller's planning margin.
-                first_ms = self._playback.due_ms(first_ms, dt_ms, now_ms + SINGLE_STEP_MARGIN_MS)
+                first_ms = self._one_step_due_ms(observed_ms, first_ms, now_ms, dt_ms)
             else:
                 self._playback = _PlaybackClock()
             stamps = [int(first_ms + k * dt_ms) for k in range(count)]
@@ -1072,6 +1101,28 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
             kept[0],
         )
 
+    def _one_step_due_ms(
+        self, observed_ms: float, target_ms: float, now_ms: float, dt_ms: float
+    ) -> float:
+        """When a one-step target is due: ``target_ms`` (observation + lead) on the playback
+        clock, but no earlier than a round trip plus the controller's planning margin after
+        "now". The clock lags the server by one way and the waypoint needs the other to get
+        there; a target due sooner reaches NOVA too late and is skipped, and the arm stands
+        still. A longer latency than configured delays the arm instead, with a warning."""
+        round_trip_ms = self._clock.round_trip.ms
+        earliest_ms = now_ms + round_trip_ms + SINGLE_STEP_MARGIN_MS
+        if earliest_ms > target_ms:
+            self._late.hold_back(
+                self.motion_group_id,
+                self._config.max_expected_latency_ms,
+                earliest_ms - observed_ms,
+                round_trip_ms,
+            )
+            # One step above the floor: the clock's jitter then nudges the playback clock
+            # instead of resetting it at every sample.
+            target_ms = earliest_ms + dt_ms
+        return self._playback.due_ms(target_ms, dt_ms, earliest_ms)
+
     def _filtered(
         self, stamps: list[int], pending: PendingChunk, context: ModuleContext
     ) -> list[int]:
@@ -1125,7 +1176,9 @@ class ActionChunkSession:  # ruff: ignore[too-many-public-methods]
         async def client_request_generator(
             response_stream: AsyncGenerator[api.models.ExecuteActionChunksResponse, None],
         ) -> AsyncGenerator[api.models.ExecuteActionChunksRequest, None]:
-            # The session clock starts with the first waypoint request, not with this one.
+            # The session clock starts with the first waypoint request, not with this one. Its
+            # answer is the first round trip, before the first target is dated.
+            self._clock.round_trip.initialize_sent()
             yield api.models.InitializeActionChunksRequest(
                 motion_group=self._motion_group.id, tcp=tcp
             )

@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -50,6 +51,8 @@ class _Clock:
         self.now_ms = now_ms
         self.last_sample_wall = None
         self.state_clock_calibrated = True
+        # No network in the capture: the round trip stays zero.
+        self.round_trip = SimpleNamespace(ms=0.0, sent=lambda: None, acknowledged=lambda: None)
 
     @property
     def estimated_server_timestamp_ms(self) -> float:
