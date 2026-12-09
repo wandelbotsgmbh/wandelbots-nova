@@ -83,16 +83,17 @@ class TestDataset:
         assert dataset.frames["fixture"].pose == nova.types.Pose((0, 0, 0, 0, 0, 0))
 
     def test_accepts_api_command_routines_as_sdk_command_routines(self):
-        # A routine as the generated API client models it
+        # GIVEN a routine as the generated API client models it
         routine = api.models.CommandRoutine(
             command_routine="pick",
             motion_group_setup=None,
             commands=[api.models.MarkerCommand(name="start")],
         )
 
+        # WHEN
         dataset = _dataset(command_routines={"pick": routine})
 
-        # It can be planned and executed like any routine of the SDK
+        # THEN it can be planned and executed like any routine of the SDK
         assert isinstance(dataset.command_routines["pick"], CommandRoutine)
         assert dataset.command_routines["pick"].model_dump() == routine.model_dump()
 

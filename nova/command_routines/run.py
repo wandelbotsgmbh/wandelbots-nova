@@ -23,6 +23,7 @@ _ENDED = {
     api.models.CommandRoutineRunState.FAILED,
     api.models.CommandRoutineRunState.STOPPED,
 }
+_RECONNECTED = object()
 
 
 def require_nats(nova: Nova) -> Any:
@@ -81,7 +82,7 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
             f"nova.v2.cells.{self._cell}.controllers.{self.controller}"
             f".command-routines.runs.{self.run}"
         )
-        updates: asyncio.Queue[api.models.CommandRoutineRun | None] = asyncio.Queue()
+        updates: asyncio.Queue[api.models.CommandRoutineRun | object] = asyncio.Queue()
 
         async def on_message(message) -> None:
             try:
@@ -89,25 +90,29 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
             except ValueError as error:
                 logger.debug(f"Unparseable command routine run message: {error!r}")
 
-        reconnects = _relay_reconnects(nats_client, updates)
-        subscription = await nats_client.subscribe(subject, cb=on_message)
+        reconnects: asyncio.Task | None = None
+        subscription = None
         try:
+            reconnects = _relay_reconnects(nats_client, updates)
+            subscription = await nats_client.subscribe(subject, cb=on_message)
             run = await self._read()
             while run.state not in _ENDED:
                 update = await updates.get()
-                if update is None:  # reconnected: Nova's reopen starts without subscriptions
+                if update is _RECONNECTED:
+                    # Nova's reopen starts without subscriptions
                     with contextlib.suppress(Exception):
                         await subscription.unsubscribe()
                     subscription = await nats_client.subscribe(subject, cb=on_message)
                     run = await self._read()
-                elif update.run == self.run:
+                elif isinstance(update, api.models.CommandRoutineRun) and update.run == self.run:
                     run = update
             return run
         finally:
             if reconnects is not None:
                 reconnects.cancel()
-            with contextlib.suppress(Exception):
-                await subscription.unsubscribe()
+            if subscription is not None:
+                with contextlib.suppress(Exception):
+                    await subscription.unsubscribe()
 
     async def _read(self) -> api.models.CommandRoutineRun:
         try:
@@ -119,7 +124,7 @@ class CommandRoutineRun(api.models.CommandRoutineRun):
 
 
 def _relay_reconnects(nats_client, queue: asyncio.Queue) -> asyncio.Task | None:
-    """Put ``None`` on ``queue`` after every NATS reconnect from now on.
+    """Put ``_RECONNECTED`` on ``queue`` after every NATS reconnect from now on.
 
     Clients without a ``reconnected`` signal (plain ``nats.NATS``, test doubles) get no relay.
     """
@@ -133,6 +138,6 @@ def _relay_reconnects(nats_client, queue: asyncio.Queue) -> asyncio.Task | None:
         while True:
             await signal.wait(since)
             since = signal.generation
-            await queue.put(None)
+            await queue.put(_RECONNECTED)
 
     return asyncio.create_task(relay())

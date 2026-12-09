@@ -108,8 +108,8 @@ one that exceeds `timeout` (seconds), which `execute` stops. `start_run` returns
 accepted the run; `await run` waits for it to complete but does not stop it when cancelled, so the
 fault path must call `CommandRoutine.stop(nova, mg, run)`. Build routines in code with `command_routine(...)` and the command
 helpers in `nova.command_routines`. Symbols: `CommandRoutine.resolve`, `.plan`, `.execute`,
-`.start_run`, `.stop` (`nova/command_routines/command_routines.py`). Example:
-`examples/command_routine.py`.
+`.start_run`, `.stop` (`nova/command_routines/command_routines.py`), `CommandRoutineRun`
+(`nova/command_routines/run.py`). Example: `examples/command_routine.py`.
 
 ### MOT-002 · TCP validation
 

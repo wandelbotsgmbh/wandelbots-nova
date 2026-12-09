@@ -462,6 +462,19 @@ class TestAwaitRun:
         with pytest.raises(CommandRoutineError, match="NATS"):
             await run
 
+    async def test_subscribe_failure_cancels_reconnect_relay(
+        self, nova, nats, motion_group, routines_api
+    ):
+        run = await _routine().start_run(nova, motion_group)
+        tasks_before = set(asyncio.all_tasks())
+        nats.subscribe = AsyncMock(side_effect=RuntimeError("subscribe failed"))
+
+        with pytest.raises(RuntimeError, match="subscribe failed"):
+            await run
+        await asyncio.sleep(0)
+        leaked = [t for t in asyncio.all_tasks() - tasks_before if not t.done()]
+        assert leaked == []
+
 
 class TestExecute:
     async def test_starts_the_run_and_returns_it_once_completed(
@@ -525,6 +538,30 @@ class TestExecute:
             await _routine().execute(nova, motion_group)
         routines_api.plan_command_routine.assert_not_awaited()
         routines_api.start_command_routine_run.assert_not_awaited()
+
+    async def test_inner_timeout_error_is_not_reported_as_execute_timeout(
+        self, nova, motion_group, routines_api
+    ):
+        routines_api.get_command_routine_run.side_effect = TimeoutError("http read timed out")
+
+        with pytest.raises(TimeoutError, match="http read timed out"):
+            await _routine().execute(nova, motion_group, timeout=None)
+        routines_api.stop_command_routine_run.assert_not_awaited()
+
+    async def test_nats_disconnect_during_start_stops_the_run(
+        self, nova, nats, motion_group, routines_api
+    ):
+        async def start_then_disconnect(**_kwargs):
+            nats.is_connected = False
+            return _run()
+
+        routines_api.start_command_routine_run.side_effect = start_then_disconnect
+
+        with pytest.raises(CommandRoutineError, match="NATS"):
+            await _routine().execute(nova, motion_group)
+        routines_api.stop_command_routine_run.assert_awaited_once_with(
+            cell="test_cell", controller="test-controller", run="run-1"
+        )
 
 
 class TestStop:

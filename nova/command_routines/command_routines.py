@@ -9,6 +9,7 @@ settings onto a group of motion commands that do not define their own.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import warnings
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,7 @@ from nova.command_routines.exceptions import (
 )
 from nova.command_routines.run import CommandRoutineRun, require_nats
 from nova.config import CELL_NAME
+from nova.core.nats_state import nats_usable
 
 if TYPE_CHECKING:
     from nova.cell.motion_group import MotionGroup
@@ -263,14 +265,21 @@ class CommandRoutine(api.models.CommandRoutine):
         require_nats(nova)
         run = await self.start_run(nova, motion_group, plan)
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(timeout) as deadline:
                 return await run
         except TimeoutError as exc:
+            if not deadline.expired():
+                raise
             await self.stop(nova, motion_group, run)
             raise CommandRoutineError(
                 f"Run '{run.run}' of routine '{self.command_routine}' did not end within the "
                 f"timeout of {timeout} s and was stopped"
             ) from exc
+        except CommandRoutineError:
+            if not nats_usable(getattr(nova, "nats", None)):
+                with contextlib.suppress(Exception):
+                    await self.stop(nova, motion_group, run)
+            raise
         except asyncio.CancelledError:
             await asyncio.shield(self.stop(nova, motion_group, run))
             raise
