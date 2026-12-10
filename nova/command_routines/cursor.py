@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Itera
 from dataclasses import dataclass
 from enum import Enum, auto
 from functools import partial
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from nova import api
 from nova.cell.movement_controller.policy import ExecutionPolicy, default_execution_policy
@@ -231,11 +231,11 @@ class _Arrival:
     by_joints: bool = False
 
 
-RequestGenerator = Callable[[ExecuteTrajectoryResponseStream], ExecuteTrajectoryRequestStream]
-ExecuteTrajectory = Callable[[RequestGenerator], Awaitable[object]]
+ExecuteTrajectory = Callable[[Callable[..., Any]], Awaitable[object]]
 """Runs one ``executeTrajectory`` connection with the requests of the given generator and returns
 when the connection has closed, as ``TrajectoryExecutionApi.execute_trajectory`` with its cell
-and controller bound."""
+and controller bound. It is handed a function from the stream of the controller's responses to
+the stream of requests."""
 
 
 class _Connection:
@@ -620,8 +620,10 @@ class _Connection:
         if at_target and (has_run or paused):
             arrival.by_joints = True
             self._moved_to(arrival.target)
+            self._conclude_at_rest()
             self._operations.complete(final_location=self.location)
         elif paused:
+            self._conclude_at_rest()
             self._operations.complete(final_location=self.location)
         elif arrival.running:
             self._operations.complete(
@@ -629,6 +631,13 @@ class _Connection:
                 error=MotionInterrupted("The robot stopped before the target"),
             )
         # Otherwise it was not seen moving and is not at the target: it has not started yet.
+
+    def _conclude_at_rest(self) -> None:
+        """Tell the state machine that the robot stands, as no report of the controller did."""
+        locations = self._trajectory.locations
+        local = self.location - self._offset
+        at_an_end = min(abs(local - locations[0]), abs(local - locations[-1])) <= AT_LOCATION
+        self._machine.conclude_at_rest(local, ended=at_an_end)
 
     def _moved_to(self, location: float) -> None:
         if location != self.location:
@@ -660,6 +669,7 @@ class CommandRoutineCursor:
         prismatic_joints: Sequence[bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
         output_mode: OutputMode = OutputMode.IN_PASSING,
+        start_location: float | None = None,
     ) -> None:
         """
         Args:
@@ -675,6 +685,11 @@ class CommandRoutineCursor:
                 :class:`~nova.cell.movement_controller.trajectory_cursor.TrajectoryCursor`.
             clock: A monotonic clock.
             output_mode: Where the outputs and markers of ``planned.passing`` are carried out.
+            start_location: Where on the routine the robot stands; without it, at the start.
+                The session begins there, on the leg the location lies on (where two legs
+                meet, on the one that ends). What lies behind counts as done: no output
+                behind or at the location is written. The commands of a stop at the
+                location run with the first travel forward, as at the start.
         """
         if not planned.legs:
             raise ValueError("The routine has no leg")
@@ -702,14 +717,21 @@ class CommandRoutineCursor:
         self._policy = policy if policy is not None else default_execution_policy()
         self._prismatic_joints = prismatic_joints
 
-        self._leg = 0
+        first, last = self._spans[0][0], self._spans[-1][1]
+        begin = first if start_location is None else start_location
+        if not first - AT_LOCATION <= begin <= last + AT_LOCATION:
+            raise ValueError(f"Location {begin} is not on a trajectory from {first} to {last}")
+        begin = min(max(begin, first), last)
+        self._leg = next(
+            number for number, (_, end) in enumerate(self._spans) if begin <= end + SAME_LOCATION
+        )
         self._connection: _Connection | None = None
         self._released: _Connection | None = None
         """The connection the cursor has closed itself, to enter another leg or to end."""
         self._execution: asyncio.Task[object] | None = None
         self._closed = False
 
-        self._location = self._spans[0][0]
+        self._location = begin
         self._change: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._passed = self._location + AT_LOCATION
 
@@ -721,7 +743,7 @@ class CommandRoutineCursor:
         self._backward_motion = False
         """The motion in progress, or the last one, went backward."""
         self._speed: int | None = None
-        self._outputs_done_to: float | None = None
+        self._outputs_done_to: float | None = None if begin - first <= AT_LOCATION else begin
         """Up to where the controller has written the outputs on the path; ``None`` before any."""
         self._commands_done = 0
         """How many of the commands due where the robot stands have run."""
@@ -1184,7 +1206,10 @@ class CommandRoutineCursor:
                             )
                         )
                     if await moving:
-                        return True  # it arrived while the pause was on its way
+                        # It arrived while the pause was on its way. A watch that failed
+                        # is still raised: the condition was not watched to the end.
+                        watching.result()
+                        return True
                     held = watching.result()
                 finally:
                     self._holding = False
@@ -1395,8 +1420,11 @@ async def attach_command_routine(
     *,
     policy: ExecutionPolicy | None = None,
     output_mode: OutputMode = OutputMode.IN_PASSING,
+    start_location: float | None = None,
 ) -> AsyncIterator[CommandRoutineCursor]:
-    """Hold ``planned`` on the controller of ``motion_group`` from its start; nothing moves yet.
+    """Hold ``planned`` on the controller of ``motion_group``; nothing moves yet.
+
+    The robot has to stand at the start of the routine, or at ``start_location`` on it.
 
     Loads the trajectory of every leg with the leg's TCP, opens the execution of the first and
     initializes it. Leaving the context stops the robot in a controlled way
@@ -1417,7 +1445,7 @@ async def attach_command_routine(
         cursor = CommandRoutineCursor(
             planned,
             trajectory_ids=trajectory_ids,
-            execute=partial(  # ty: ignore[invalid-argument-type]
+            execute=partial(
                 client.trajectory_execution_api.execute_trajectory,
                 motion_group._cell,
                 motion_group._controller_id,
@@ -1427,6 +1455,7 @@ async def attach_command_routine(
             policy=policy,
             prismatic_joints=await motion_group._prismatic_joints(),
             output_mode=output_mode,
+            start_location=start_location,
         )
         cursor.open()
         try:

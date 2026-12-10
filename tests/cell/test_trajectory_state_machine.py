@@ -1118,3 +1118,44 @@ class TestRecordedStreamReplay:
         for state in thinned:
             machine.process_motion_state(state)
         assert machine.is_paused
+
+
+class TestConcludedByTheOwner:
+    """A controller that reports no trajectory at standstill: the owner concludes the operation."""
+
+    def test_an_executing_machine_is_paused_where_the_owner_saw_the_robot_stand(self):
+        machine = _executing()
+        machine.conclude_at_rest(1.0, ended=False)
+        assert machine.is_paused
+        assert machine.pause_reason is PauseReason.USER
+        assert machine.location == 1.0
+
+    def test_an_executing_machine_is_ended_at_the_end_of_the_trajectory(self):
+        machine = _executing()
+        machine.conclude_at_rest(2.0, ended=True)
+        assert machine.is_ended
+
+    def test_an_armed_machine_is_concluded_as_well(self):
+        machine = _armed()
+        machine.conclude_at_rest(1.0, ended=False)
+        assert machine.is_paused
+
+    def test_a_late_report_of_the_concluded_stop_does_not_conclude_the_next_start(self):
+        machine = _executing()
+        machine.conclude_at_rest(1.0, ended=False)
+        machine.arm()
+        machine.process_motion_state(_paused_by_user(1.0))
+        machine.process_motion_state(_paused_by_user(1.0))
+        assert machine.is_armed
+        machine.process_motion_state(_running(1.5))
+        assert machine.is_executing
+        assert not machine.is_error
+
+    def test_a_machine_at_rest_is_left_as_it_is(self):
+        machine = _executing()
+        machine.process_motion_state(_ended(2.0))
+        machine.process_motion_state(_ended(2.0))
+        assert machine.is_ended
+        machine.conclude_at_rest(1.0, ended=False)
+        assert machine.is_ended
+        assert machine.location == 2.0

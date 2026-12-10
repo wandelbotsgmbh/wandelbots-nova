@@ -288,6 +288,7 @@ class Session:
         routine: PlannedCommandRoutine,
         controller: FakeController | None = None,
         output_mode: OutputMode = OutputMode.IN_PASSING,
+        start_location: float | None = None,
     ):
         self.controller = controller or FakeController()
         self.io = FakeIO()
@@ -298,6 +299,7 @@ class Session:
             motion_group_state_stream=self.controller.states,
             io=self.io,
             output_mode=output_mode,
+            start_location=start_location,
         )
 
     def events(self) -> list:
@@ -2148,3 +2150,140 @@ async def test_a_robot_paused_just_before_two_legs_meet_goes_there_before_the_ne
 
         assert (await result_of(travel)).location == 2.0
         assert initializations(session) == [(TRAJECTORY, 0.0), (SECOND, 0.0)]
+
+
+# -- A controller that reports no trajectory at standstill ---------------------------------------
+
+
+async def test_after_an_arrival_by_joints_a_late_report_of_that_stop_does_not_end_the_next_motion():
+    """The controller drops the execution at standstill, and after the next start it first
+    reports the stop the robot left once more."""
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward(to=1.0))
+        await session.moving_to(1.0)
+        session.controller.feed(running(0.5), standing(MIDDLE))
+        assert (await result_of(travel)).location == 1.0
+
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0, starts=2)
+        session.controller.feed(paused(1.0), running(1.5), standing(END))
+
+        result = await result_of(travel)
+        assert (result.outcome, result.location) == (TravelOutcome.ARRIVED, 2.0)
+
+
+async def test_after_an_arrival_never_reported_a_late_report_of_the_stop_does_not_end_the_next():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward(to=1.0))
+        await session.moving_to(1.0)
+        session.controller.feed(standing(START), standing(MIDDLE))
+        assert (await result_of(travel)).location == 1.0
+
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0, starts=2)
+        session.controller.feed(paused(1.0), running(1.5), ended(2.0))
+
+        assert (await result_of(travel)).location == 2.0
+
+
+async def test_after_an_arrival_by_joints_at_the_end_a_late_report_of_it_does_not_end_the_way_back():
+    async with Session(planned()) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.5), standing(END))
+        await result_of(travel)
+
+        travel = asyncio.create_task(session.cursor.backward(to=1.0))
+        await session.moving_to(1.0, starts=2, backward=True)
+        session.controller.feed(ended(2.0), running(1.5), paused(1.0))
+
+        assert (await result_of(travel)).location == 1.0
+
+
+async def test_a_pause_on_io_that_fails_just_as_the_robot_arrives_is_not_lost():
+    async with Session(planned(pauses_on_io=[pause_on_io(3, 0.5)])) as session:
+        session.io.set_input("GUARD", False)
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.9))
+        await result_of(session.cursor.reached(1.9))
+
+        session.io.fail_inputs(RuntimeError("the input stream is gone"))
+        session.controller.feed(ended(2.0))
+
+        with pytest.raises(CommandFailed, match="input stream is gone") as failure:
+            await result_of(travel)
+        assert failure.value.index == 3
+        assert session.cursor.location == 2.0
+
+
+# -- A session that begins on the way ------------------------------------------------------------
+
+
+async def test_a_session_begins_where_the_robot_stands_and_what_lies_behind_counts_as_done():
+    stops = [
+        Stop(location=0.0, commands=[PlannedCommand(index=0, location=0.0, command=set_io("A"))])
+    ]
+    outputs = [output("OUT#1", 0.5), output("OUT#2", 1.0), output("OUT#3", 1.5)]
+    passing = [
+        PlannedCommand(index=1, location=0.5, command=set_io("OUT#1")),
+        PlannedCommand(index=2, location=1.0, command=set_io("OUT#2")),
+        PlannedCommand(index=3, location=1.5, command=set_io("OUT#3")),
+    ]
+    routine = planned(stops=stops, outputs=outputs, passing=passing)
+    async with Session(routine, start_location=1.0) as session:
+        await result_of(session.cursor.initialized())
+        assert session.cursor.location == 1.0
+        assert initializations(session) == [(TRAJECTORY, 1.0)]
+
+        travel = asyncio.create_task(session.cursor.forward())
+        start = await session.moving_to(2.0)
+        session.controller.feed(running(1.7), ended(2.0))
+        await result_of(travel)
+
+        assert start.set_outputs == [outputs[2]]
+        assert session.io.done == []
+        assert session.events() == [CommandPassed(index=3, location=1.7)]
+
+
+async def test_a_session_that_begins_at_a_stop_runs_the_commands_there():
+    stops = [
+        Stop(location=1.0, commands=[PlannedCommand(index=1, location=1.0, command=set_io("A"))])
+    ]
+    async with Session(planned(stops=stops), start_location=1.0) as session:
+        travel = asyncio.create_task(session.cursor.forward())
+        await session.moving_to(2.0)
+        session.controller.feed(running(1.7), ended(2.0))
+        await result_of(travel)
+
+        assert session.io.done == ["write A"]
+
+
+async def test_a_session_can_go_backward_from_where_it_began():
+    async with Session(planned(), start_location=1.5) as session:
+        travel = asyncio.create_task(session.cursor.backward())
+        await session.moving_to(0.0, backward=True)
+        session.controller.feed(running(0.7), paused(0.0))
+
+        assert (await result_of(travel)).location == 0.0
+
+
+async def test_a_session_begins_on_the_leg_the_location_lies_on():
+    async with Session(two_legs(), start_location=1.5) as session:
+        await result_of(session.cursor.initialized())
+        assert session.cursor.leg == 1
+        assert initializations(session) == [(SECOND, 0.5)]
+
+    async with Session(two_legs(), start_location=1.0) as session:
+        await result_of(session.cursor.initialized())
+        # Where two legs meet, the commands there are still due on the leg that ends.
+        assert session.cursor.leg == 0
+        assert initializations(session) == [(TRAJECTORY, 1.0)]
+
+
+def test_a_session_cannot_begin_off_the_trajectory():
+    async def construct() -> None:
+        Session(planned(), start_location=2.5)
+
+    with pytest.raises(ValueError, match="2.5"):
+        asyncio.run(construct())

@@ -446,6 +446,44 @@ class TrajectoryExecutionMachine(StateMachine):
         self.pause_reason = PauseReason.IO
         self._start_not_taken_up()
 
+    def conclude_at_rest(self, location: float, *, ended: bool) -> None:
+        """The owner saw the robot stand at ``location`` and concludes the operation itself.
+
+        For a controller that reports no trajectory once the robot stands: no frame brings
+        the machine to rest then, and it would read the next start as part of the motion
+        that is over. A frame that reports this stop late, after the next start, would
+        conclude that start where it began.
+
+        The machine takes the rest state the controller would have reported, ``ended``
+        or paused by user, and remembers it as the terminal state the next start leaves.
+        Without an operation in progress nothing happens.
+        """
+        state = self.current_state
+        if state not in (self.armed, self.executing, self.ending, self.pausing):
+            return
+        # ``ending`` has seen the end of the trajectory already.
+        ended = ended or state == self.ending
+        self.location = location
+        if ended:
+            self._last_terminal = (api.models.TrajectoryEnded, location)
+            if state == self.armed:
+                self._end_while_armed()
+            elif state == self.executing:
+                self._end_immediately()
+            elif state == self.ending:
+                self._end_after_standstill()
+            else:
+                self._end_from_pausing()
+            return
+        self._last_terminal = (api.models.TrajectoryPausedByUser, location)
+        self.pause_reason = PauseReason.USER
+        if state == self.armed:
+            self._pause_while_armed()
+        elif state == self.executing:
+            self._pause_immediately()
+        else:
+            self._pause_after_standstill()
+
     def request_pause(self) -> None:
         """Record that the owner sent a pause request.
 
