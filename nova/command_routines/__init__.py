@@ -3,9 +3,15 @@
 Build a routine by passing an ordered list of commands to :func:`command_routine`.
 The command, pose, path and trigger factories in :mod:`nova.command_routines.commands`
 construct the individual pieces; :func:`with_settings` shares motion settings across a
-group of motions.
+group of motions. A routine of a Dataset fetched from NOVA is resolved with
+:meth:`CommandRoutine.resolve`. A controller plans and runs routines
+(``Controller.plan_routine``, ``execute_routine``, ``start_routine``); ``start_routine`` returns a
+:class:`CommandRoutineRun` to await or stop. NOVA's rejections are raised as
+:class:`CommandRoutineError`, or :class:`UnsupportedRoutineCommand` for a feature it does not
+implement yet.
 """
 
+from nova.command_routines.command_routines import CommandRoutine, command_routine, with_settings
 from nova.command_routines.commands import (
     at_distance,
     at_path_fraction,
@@ -29,9 +35,14 @@ from nova.command_routines.commands import (
     wait_for_io,
     wait_for_time,
 )
-from nova.command_routines.routine import command_routine, with_settings
+from nova.command_routines.exceptions import CommandRoutineError, UnsupportedRoutineCommand
+from nova.command_routines.run import CommandRoutineRun
 
 __all__ = [
+    "CommandRoutine",
+    "CommandRoutineError",
+    "CommandRoutineRun",
+    "UnsupportedRoutineCommand",
     "command_routine",
     "with_settings",
     "motion",
