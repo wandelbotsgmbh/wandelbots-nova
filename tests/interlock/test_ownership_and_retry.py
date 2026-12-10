@@ -11,11 +11,17 @@ from nova.interlock import (
     OwnerRecord,
     OwnershipConflict,
     OwnershipLost,
-    OwnershipRequired,
     OwnershipUnanswerable,
     RobotOwnership,
 )
-from tests.interlock.test_interlock import TRIO, FakeKV, FakeNats, make_client, make_owner
+from tests.interlock.test_interlock import (
+    TRIO,
+    FakeKV,
+    FakeNats,
+    make_client,
+    make_operator,
+    make_owner,
+)
 
 SET = [TRIO["r01_r02"], TRIO["r01_r03"]]
 
@@ -72,7 +78,7 @@ async def test_retry_detects_a_grant_lost_behind_its_back():
     kv = FakeKV()
     r01 = make_client(kv, "robot-a")
     await r01.acquire(SET, request_id="P42")
-    operator = make_client(kv, "operator")
+    operator = make_operator(kv)
     await operator.force_release(TRIO["r01_r02"].key, reason="test")
     r02 = make_client(kv, "robot-b")
     await r02.acquire([TRIO["r01_r02"]])
@@ -127,13 +133,12 @@ async def test_second_process_cannot_free_the_first_ones_locks():
     in_zone = make_client(locks_kv, "robot-a", owner=cell_app)
     await in_zone.acquire(SET)
 
-    dev_pc = make_client(locks_kv, "robot-a")
-    dev_pc._run_id = "run-dev-pc"
-    with pytest.raises(OwnershipRequired):
-        await dev_pc.release_all(include_previous_runs=True)
+    # The dev PC can only get a client through a claim, and the claim is refused.
     dev_owner = make_owner(owners_kv, nats, "robot-a")
     with pytest.raises(OwnershipConflict):
         await dev_owner.claim()
+    with pytest.raises(OwnershipLost):
+        await dev_owner.client().release_all(include_previous_runs=True)
     assert len(locks_kv._data) == 2
 
 
@@ -251,7 +256,7 @@ async def test_lock_records_carry_the_owner_session():
     owner = make_owner(owners_kv, nats, "robot-a")
     await owner.claim()
     await make_client(locks_kv, "robot-a", owner=owner).acquire(SET)
-    records = await make_client(locks_kv, "operator").inspect()
+    records = await make_operator(locks_kv).inspect()
     assert {r.owner for r in records.values()} == {owner.session}
 
 
@@ -262,10 +267,9 @@ async def test_unreadable_owner_record_blocks_the_claim():
         await make_owner(owners_kv, nats, "robot-a").claim()
 
 
-async def test_owner_must_match_the_client_robot():
-    owner = make_owner(FakeKV(), FakeNats(), "robot-a")
-    with pytest.raises(ValueError):
-        make_client(FakeKV(), "robot-b", owner=owner)
+def test_the_client_acts_for_its_owner_robot_and_cell():
+    client = make_owner(FakeKV(), FakeNats(), "robot-a").client()
+    assert (client.robot, client.cell) == ("robot-a", "testcell")
 
 
 async def test_unclaimed_owner_refuses_to_act():

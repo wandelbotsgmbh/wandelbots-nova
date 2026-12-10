@@ -23,9 +23,11 @@ from nova.interlock import (
     ForeignRelease,
     Grant,
     InterlockClient,
+    InterlockOperator,
     InterlockTimeout,
     LockId,
     LockRecord,
+    OwnerRecord,
     RobotOwnership,
 )
 
@@ -206,12 +208,29 @@ def make_owner(kv: FakeKV, nats: FakeNats, robot: str) -> RobotOwnership:
     return owner
 
 
+def held_owner(robot: str) -> RobotOwnership:
+    """An owner whose claim is already in its (own, fresh) owners bucket."""
+    owners_kv = FakeKV()
+    owner = make_owner(owners_kv, FakeNats(), robot)
+    record = OwnerRecord(robot=robot, session=owner.session)
+    owner._revision = owners_kv.put(owner._key, record.model_dump_json().encode())
+    return owner
+
+
 def make_client(kv: FakeKV, robot: str, owner: RobotOwnership | None = None) -> InterlockClient:
-    client = InterlockClient(None, cell="testcell", robot=robot, create_bucket=False, owner=owner)
+    """A client for *robot*; without *owner* it acts under a claim nobody contests."""
+    client = InterlockClient(owner or held_owner(robot), create_bucket=False)
     client._run_id = f"run-{robot}"
     client._kv = kv  # ty: ignore[invalid-assignment]
     client._keys = kv.keys  # ty: ignore[invalid-assignment]
     return client
+
+
+def make_operator(kv: FakeKV) -> InterlockOperator:
+    operator = InterlockOperator(None, cell="testcell", create_bucket=False)
+    operator._kv = kv  # ty: ignore[invalid-assignment]
+    operator._keys = kv.keys  # ty: ignore[invalid-assignment]
+    return operator
 
 
 async def claimed_owner(robot: str, owners_kv: FakeKV | None = None) -> RobotOwnership:
@@ -464,7 +483,7 @@ async def test_force_release_recovers_a_stale_lock():
     r01 = make_client(kv, "robot-a")
     await r01.acquire([TRIO["r01_r02"]])
 
-    admin = make_client(kv, "operator")
+    admin = make_operator(kv)
     assert await admin.force_release(TRIO["r01_r02"].key, reason="robot confirmed clear")
 
     r02 = make_client(kv, "robot-b")
@@ -602,7 +621,7 @@ async def test_corrupt_record_blocks_and_is_visible():
     state = await r02.inspect()
     assert state[key].holder == CORRUPT_HOLDER
 
-    assert await r02.force_release(key, reason="confirmed clear")
+    assert await make_operator(kv).force_release(key, reason="confirmed clear")
     grant = await asyncio.wait_for(r02.acquire([TRIO["r01_r02"]], timeout=2), timeout=3)
     assert grant.holder == "robot-b"
 
@@ -732,7 +751,7 @@ async def test_force_release_returns_false_when_the_lock_changes_hands():
         kv.put(key, partner.model_dump_json().encode())
 
     kv.before_delete = hand_over
-    admin = make_client(kv, "operator")
+    admin = make_operator(kv)
     assert await admin.force_release(TRIO["r01_r02"].key, reason="test") is False
     assert TRIO["r01_r02"].key in kv._data
 

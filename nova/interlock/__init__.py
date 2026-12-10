@@ -26,12 +26,21 @@ Typical use from a robot program::
         # on an exception or cancellation the locks stay held — the robot may have
         # stopped inside the zone.  Recover with release_all() once confirmed clear.
 
+Locks are taken only under a claim: :class:`InterlockClient` is created from a
+:class:`RobotOwnership`.  Operator tools that list the locks or clear a stale one
+use :class:`InterlockOperator`, which needs no claim::
+
+    operator = InterlockOperator(nova.nats, cell="cell")
+    for key, record in (await operator.inspect()).items():
+        print(key, record.holder, record.label)
+    await operator.force_release(key, reason="robot-a confirmed at home")
+
 A step that a fault handler retries passes ``request_id`` to ``hold`` or ``acquire``:
 a retry after the grant was already taken gets the same grant back instead of
 ``AlreadyHeldError``.
 """
 
-from nova.interlock.client import CORRUPT_HOLDER, InterlockClient
+from nova.interlock.client import CORRUPT_HOLDER, InterlockClient, InterlockOperator
 from nova.interlock.models import (
     BUCKET_TEMPLATE,
     OWNERS_BUCKET_TEMPLATE,
@@ -45,7 +54,6 @@ from nova.interlock.models import (
     LockRecord,
     OwnershipConflict,
     OwnershipLost,
-    OwnershipRequired,
     OwnershipUnanswerable,
 )
 from nova.interlock.ownership import OwnerRecord, RobotOwnership
@@ -60,13 +68,13 @@ __all__ = [
     "GrantLost",
     "InterlockClient",
     "InterlockError",
+    "InterlockOperator",
     "InterlockTimeout",
     "LockId",
     "LockRecord",
     "OwnerRecord",
     "OwnershipConflict",
     "OwnershipLost",
-    "OwnershipRequired",
     "OwnershipUnanswerable",
     "RobotOwnership",
 ]

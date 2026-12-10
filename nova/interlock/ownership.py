@@ -6,8 +6,10 @@ other's locks are their own: the one that reaches home calls
 ``release_all(include_previous_runs=True)`` and frees locks the other process may
 still be standing inside.
 
-:class:`RobotOwnership` closes that gap.  Before a process may recover a previous
-run's locks, it claims the robot id:
+:class:`RobotOwnership` closes that gap.  A process claims the robot id before it
+can take any lock: :class:`InterlockClient` is only created from a claim.
+
+The claim works like this:
 
 - The claim is a KV ``create`` of ``owners/<robot>`` in a separate bucket, so it is
   atomic: only one claimant wins.
@@ -136,6 +138,10 @@ class RobotOwnership:
         return self._cell
 
     @property
+    def nats_client(self) -> nats.NATS:
+        return self._nats
+
+    @property
     def session(self) -> str:
         return self._session
 
@@ -150,9 +156,7 @@ class RobotOwnership:
         Call it once per stage when a program uses several clients for one robot;
         they all share the claim.
         """
-        return InterlockClient(
-            self._nats, cell=self._cell, robot=self._robot, create_bucket=create_bucket, owner=self
-        )
+        return InterlockClient(self, create_bucket=create_bucket)
 
     # ------------------------------------------------------------------ claim
 

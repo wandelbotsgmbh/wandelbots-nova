@@ -36,6 +36,7 @@ from nova.interlock import (
     OWNERS_BUCKET_TEMPLATE,
     ForeignRelease,
     InterlockClient,
+    InterlockOperator,
     InterlockTimeout,
     LockId,
     OwnershipConflict,
@@ -154,8 +155,15 @@ async def nc(connect) -> nats.NATS:
     return await connect()
 
 
+async def owned(nc: nats.NATS, cell: str, robot: str) -> InterlockClient:
+    """A client for *robot* under a fresh claim — one robot process."""
+    owner = RobotOwnership(nc, cell=cell, robot=robot)
+    await owner.claim()
+    return owner.client()
+
+
 async def test_roundtrip_against_jetstream(nc, cell):
-    r01 = InterlockClient(nc, cell=cell, robot="robot-a")
+    r01 = await owned(nc, cell, "robot-a")
     lock = LockId.of("robot-a", "robot-b", 9)
 
     grant = await r01.acquire([lock], label="live roundtrip")
@@ -168,8 +176,8 @@ async def test_roundtrip_against_jetstream(nc, cell):
 
 
 async def test_mutual_exclusion_and_watch_wakeup(nc, cell):
-    r01 = InterlockClient(nc, cell=cell, robot="robot-a")
-    r02 = InterlockClient(nc, cell=cell, robot="robot-b")
+    r01 = await owned(nc, cell, "robot-a")
+    r02 = await owned(nc, cell, "robot-b")
     lock = LockId.of("robot-a", "robot-b", 9)
 
     grant = await r01.acquire([lock])
@@ -188,7 +196,7 @@ async def test_mutual_exclusion_and_watch_wakeup(nc, cell):
 async def test_recreate_after_delete_tombstone(nc, cell):
     """JetStream delete leaves a tombstone in the stream; create must keep
     working across repeated hold/release cycles."""
-    r01 = InterlockClient(nc, cell=cell, robot="robot-a")
+    r01 = await owned(nc, cell, "robot-a")
     lock = LockId.of("robot-a", "robot-b", 9)
     for _ in range(5):
         grant = await r01.acquire([lock])
@@ -199,9 +207,9 @@ async def test_lock_changing_hands_mid_release_is_foreign(nc, cell, monkeypatch)
     """Against a real server a revision-guarded delete on a changed key raises
     nats-py's untranslated BadRequestError (err_code 10071), not
     KeyWrongLastSequenceError; release() must still report ForeignRelease."""
-    r01 = InterlockClient(nc, cell=cell, robot="robot-a")
-    r02 = InterlockClient(nc, cell=cell, robot="robot-b")
-    operator = InterlockClient(nc, cell=cell, robot="operator")
+    r01 = await owned(nc, cell, "robot-a")
+    r02 = await owned(nc, cell, "robot-b")
+    operator = InterlockOperator(nc, cell=cell)
     lock = LockId.of("robot-a", "robot-b", 9)
     grant = await r01.acquire([lock])
 
@@ -225,7 +233,7 @@ async def test_bucket_creation_race(connect, cell):
     must not crash on 'stream name already in use'."""
 
     async def first_use(robot: str) -> None:
-        locks = InterlockClient(await connect(), cell=cell, robot=robot)
+        locks = await owned(await connect(), cell, robot)
         grant = await locks.acquire([LockId.of(robot, "partner", 1)])
         await locks.release(grant)
 
@@ -245,7 +253,7 @@ async def test_crashed_holder_lock_survives_disconnect(connect, cell):
     await connect.die(nc1)  # process dies without releasing
 
     nc2 = await connect()
-    r02 = InterlockClient(nc2, cell=cell, robot="robot-b")
+    r02 = await owned(nc2, cell, "robot-b")
     with pytest.raises(InterlockTimeout):
         await r02.acquire([lock], timeout=1.0, poll_interval=0.05)
 

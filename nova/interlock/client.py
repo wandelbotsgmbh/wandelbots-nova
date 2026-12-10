@@ -24,9 +24,9 @@ operation.
     The cost is that a crashed holder leaves the lock held.  That is deliberate:
     a stuck lock stops a robot (safe), whereas a lock that expires while a robot
     is physically still in the zone is a collision (unsafe).  There is therefore
-    **no TTL by default**.  Use :meth:`InterlockClient.inspect` to find stale
-    locks and :meth:`force_release` to clear one, after confirming the robot is
-    physically clear.
+    **no TTL by default**.  Use :meth:`InterlockOperator.inspect` to find stale
+    locks and :meth:`InterlockOperator.force_release` to clear one, after
+    confirming the robot is physically clear.
 
     The same fail-to-wait rule governs program failures: :meth:`hold` releases
     only on a **clean** exit of the guarded block.  On an exception or a
@@ -34,7 +34,14 @@ operation.
     the locks are kept.  Recovery is :meth:`release_all` once the robot is back
     in a position known to be clear (e.g. at home, where a robot program
     typically releases everything at its start), or an operator
-    :meth:`force_release`.
+    :meth:`InterlockOperator.force_release`.
+
+**Who may do what.**  A robot program acts through an :class:`InterlockClient`,
+which exists only under a :class:`~nova.interlock.RobotOwnership` claim: every
+lock in the bucket then belongs to a session that answers liveness pings, and a
+process that recovers its robot's locks knows no other live process holds them.
+Operator tools that only look at the bucket or clear a stale lock use
+:class:`InterlockOperator`, which needs no claim and acquires nothing.
 
 **Atomicity.**  A robot typically needs several zones at once (in a cell where
 three robots share zones pairwise, each robot takes its full set in one call).
@@ -88,7 +95,6 @@ from nova.interlock.models import (
     InterlockTimeout,
     LockId,
     LockRecord,
-    OwnershipRequired,
 )
 
 if TYPE_CHECKING:
@@ -105,7 +111,7 @@ _WATCH_WAIT_CAP = 5.0
 
 #: Placeholder holder id for KV entries whose payload does not parse.  Such an
 #: entry blocks acquisition (treated as held) and is surfaced by
-#: :meth:`InterlockClient.inspect` so an operator can ``force_release`` it.
+#: :meth:`InterlockOperator.inspect` so an operator can ``force_release`` it.
 CORRUPT_HOLDER = "<unparseable>"
 
 #: JetStream "wrong last sequence" error codes.  nats-py translates them to
@@ -123,70 +129,20 @@ def _is_wrong_last_sequence(exc: BaseException) -> bool:
     return "wrong last sequence" in str(exc).lower()
 
 
-class InterlockClient:
-    """Per-robot client for the cell's interlock bucket.
+class _LockBucket:
+    """Access to a cell's interlock bucket, shared by the client and the operator."""
 
-    One instance per robot process.  Cheap to construct; the bucket handle is
-    resolved lazily on first use.
-
-    Args:
-        nats_client: a connected ``nats.NATS`` — typically ``ctx.nova.nats``.
-        cell: cell id, e.g. ``"cell"``.
-        robot: this robot's id, e.g. ``"robot-a"``.  Used as the holder identity.
-        create_bucket: create the bucket if missing.  Safe for every process to
-            set (creation is idempotent), but one owner is tidier.
-        owner: this process's claim on *robot* (see :class:`RobotOwnership`).
-            With it, every acquire first checks the claim still holds, and
-            ``release_all(include_previous_runs=True)`` is allowed.  Usually
-            obtained through :meth:`RobotOwnership.client`.
-    """
-
-    def __init__(
-        self,
-        nats_client: nats.NATS,
-        *,
-        cell: str,
-        robot: str,
-        create_bucket: bool = True,
-        owner: RobotOwnership | None = None,
-    ):
-        if owner is not None and (owner.robot, owner.cell) != (robot, cell):
-            raise ValueError(
-                f"owner claims {owner.robot} in {owner.cell}, client is for {robot} in {cell}"
-            )
+    def __init__(self, nats_client: nats.NATS, *, cell: str, create_bucket: bool):
         self._nats = nats_client
-        self._owner = owner
         self._cell = cell
-        self._robot = robot
-        self._run_id = uuid.uuid4().hex[:12]
         self._bucket_name = BUCKET_TEMPLATE.format(cell=cell)
         self._create_bucket = create_bucket
         self._kv: KeyValue | None = None
         self._kv_lock = asyncio.Lock()
-        # Serialises acquire() so the "nothing held" check and the creates are one step
-        # for tasks sharing this client; otherwise a second task would adopt the first
-        # task's fresh lock as "our own" and both would get a grant.
-        self._acquire_lock = asyncio.Lock()
-        self._held: dict[str, int] = {}
-        # The grant of the last successful acquire, for request_id retries.
-        self._grant: Grant | None = None
 
     @property
-    def robot(self) -> str:
-        return self._robot
-
-    @property
-    def owner(self) -> RobotOwnership | None:
-        return self._owner
-
-    @property
-    def run_id(self) -> str:
-        return self._run_id
-
-    @property
-    def held(self) -> list[str]:
-        """Keys currently held by this client, for diagnostics."""
-        return sorted(self._held)
+    def cell(self) -> str:
+        return self._cell
 
     async def _bucket(self) -> KeyValue:
         async with self._kv_lock:
@@ -259,6 +215,113 @@ class InterlockClient:
             )
             return corrupt, entry.revision or 0
 
+    async def inspect(self) -> dict[str, LockRecord]:
+        """Every currently-held lock in the cell.  For diagnostics and tooling."""
+        kv = await self._bucket()
+        out: dict[str, LockRecord] = {}
+        for key in await self._keys():
+            record, _ = await self._read(kv, key)
+            if record is not None:
+                out[key] = record
+        return out
+
+
+class InterlockOperator(_LockBucket):
+    """Operator access to a cell's interlocks: look at every lock, clear a stale one.
+
+    For tools and people, not robot programs: it needs no
+    :class:`~nova.interlock.RobotOwnership` and cannot acquire.  Use it to wipe the
+    locks of a crashed process or of an older SDK, after a human has confirmed the
+    robots concerned are physically clear of the zones.
+
+    Args:
+        nats_client: a connected ``nats.NATS``.
+        cell: cell id, e.g. ``"cell"``.
+        create_bucket: create the bucket if missing.
+    """
+
+    def __init__(self, nats_client: nats.NATS, *, cell: str, create_bucket: bool = True):
+        super().__init__(nats_client, cell=cell, create_bucket=create_bucket)
+
+    async def force_release(self, key: str, *, reason: str) -> bool:
+        """Clear a lock regardless of holder.
+
+        Only for stale locks left by a crashed process, **after a human has
+        confirmed the robot is physically clear of the zone**.  Loudly logged.
+
+        Returns ``False`` if the key was already free, or if the lock changed
+        hands between inspection and delete — in that case the operator's
+        confirmation no longer describes the current holder, so nothing is
+        touched; inspect again.
+        """
+        kv = await self._bucket()
+        record, revision = await self._read(kv, key)
+        if record is None and revision == 0:
+            return False
+        logger.warning(
+            "FORCE RELEASE %s (was: %s) reason=%s",
+            key,
+            record.holder if record else "<free>",
+            reason,
+        )
+        try:
+            await kv.delete(key, last=revision)
+        except Exception as exc:
+            if not (isinstance(exc, KeyNotFoundError) or _is_wrong_last_sequence(exc)):
+                raise
+            logger.warning("force release of %s aborted: lock changed hands", key)
+            return False
+        return True
+
+
+class InterlockClient(_LockBucket):
+    """A robot program's access to the cell's interlocks, under a claim on its robot id.
+
+    One instance per robot program (or one per stage, all sharing the claim);
+    usually obtained through :meth:`RobotOwnership.client`.  Cheap to construct; the
+    bucket handle is resolved lazily on first use.
+
+    Every lock it takes records the owner's session, and every acquire first checks
+    that the claim still holds.  So a process that recovers its robot's locks with
+    ``release_all(include_previous_runs=True)`` knows that no other live process for
+    the same robot holds them.
+
+    Args:
+        owner: this process's claim on its robot id.  Cell and robot come from it.
+        create_bucket: create the bucket if missing.  Safe for every process to
+            set (creation is idempotent), but one owner is tidier.
+    """
+
+    def __init__(self, owner: RobotOwnership, *, create_bucket: bool = True):
+        super().__init__(owner.nats_client, cell=owner.cell, create_bucket=create_bucket)
+        self._owner = owner
+        self._robot = owner.robot
+        self._run_id = uuid.uuid4().hex[:12]
+        # Serialises acquire() so the "nothing held" check and the creates are one step
+        # for tasks sharing this client; otherwise a second task would adopt the first
+        # task's fresh lock as "our own" and both would get a grant.
+        self._acquire_lock = asyncio.Lock()
+        self._held: dict[str, int] = {}
+        # The grant of the last successful acquire, for request_id retries.
+        self._grant: Grant | None = None
+
+    @property
+    def robot(self) -> str:
+        return self._robot
+
+    @property
+    def owner(self) -> RobotOwnership:
+        return self._owner
+
+    @property
+    def run_id(self) -> str:
+        return self._run_id
+
+    @property
+    def held(self) -> list[str]:
+        """Keys currently held by this client, for diagnostics."""
+        return sorted(self._held)
+
     # ------------------------------------------------------------------ acquire
 
     async def acquire(
@@ -297,7 +360,7 @@ class InterlockClient:
                 acquire (other than a retry of the same ``request_id``).
                 Release them first.
             GrantLost: a retry's grant is no longer held as granted.
-            OwnershipLost: the client has an owner and its claim is gone.
+            OwnershipLost: the owner's claim is gone.
         """
         if not locks:
             return Grant(
@@ -322,8 +385,7 @@ class InterlockClient:
         request_id: str | None,
     ) -> Grant:
         by_key = {lock.key: lock for lock in locks}
-        if self._owner is not None:
-            await self._owner.verify()
+        await self._owner.verify()
         if self._held:
             grant = self._grant
             if (
@@ -338,7 +400,6 @@ class InterlockClient:
 
         kv = await self._bucket()
         ordered = sorted(by_key)
-        owner_session = self._owner.session if self._owner is not None else ""
         deadline = asyncio.get_running_loop().time() + timeout
         attempt = 0
 
@@ -354,7 +415,7 @@ class InterlockClient:
                         run_id=self._run_id,
                         slot=by_key[key].slot,
                         label=label,
-                        owner=owner_session,
+                        owner=self._owner.session,
                     )
                     payload = record.model_dump_json().encode()
                     try:
@@ -426,9 +487,8 @@ class InterlockClient:
             )
             # Jitter breaks livelock between two robots contending for the same set.
             await asyncio.sleep(random.random() * poll_interval)
-            if self._owner is not None:
-                # A long wait must not outlive the claim: a successor may have taken over.
-                await self._owner.verify()
+            # A long wait must not outlive the claim: a successor may have taken over.
+            await self._owner.verify()
 
     async def _confirm_retry(self, grant: Grant) -> Grant:
         """Return *grant* for a retried request, after checking the bucket still agrees."""
@@ -663,21 +723,16 @@ class InterlockClient:
                 a fresh ``run_id``, so by default its locks are untouchable).
                 This is the programmatic recovery for the routine restart case:
                 by calling it the program asserts the robot is physically clear.
-                Cross-robot cleanup remains an operator :meth:`force_release`.
-                Requires an ``owner`` (:class:`RobotOwnership`): only a process
-                that owns the robot id knows that no other live process for the
-                same robot is standing in a zone under these locks.  That holds
-                only among processes that claim the robot id: locks taken by a
-                client without an ``owner`` are released here like any other
-                lock of an earlier run.
+                Cross-robot cleanup remains an operator
+                :meth:`InterlockOperator.force_release`.  Safe because every
+                lock is taken under a claim: the process that owns the robot id
+                knows no other live process for the same robot is standing in a
+                zone under these locks.
 
         Raises:
-            OwnershipRequired: ``include_previous_runs`` without an ``owner``.
             OwnershipLost: the owner's claim is gone.
         """
         if include_previous_runs:
-            if self._owner is None:
-                raise OwnershipRequired(self._robot)
             await self._owner.verify()
         kv = await self._bucket()
         keys = set(self._held)
@@ -737,7 +792,7 @@ class InterlockClient:
 
         Recovery after an abnormal exit: move/confirm the robot clear (e.g. at
         home), then :meth:`release_all` — or ``release_all(include_previous_runs=True)``
-        from the restarted process — or an operator :meth:`force_release`.
+        from the restarted process — or an operator :meth:`InterlockOperator.force_release`.
 
         Args:
             request_id: names the step, as for :meth:`acquire`.  A step that failed
@@ -764,50 +819,6 @@ class InterlockClient:
             if self._is_live(grant):
                 await self.release(grant)
 
-    # ---------------------------------------------------------------- admin
-
-    async def inspect(self) -> dict[str, LockRecord]:
-        """Every currently-held lock in the cell.  For diagnostics and tooling."""
-        kv = await self._bucket()
-        out: dict[str, LockRecord] = {}
-        for key in await self._keys():
-            record, _ = await self._read(kv, key)
-            if record is not None:
-                out[key] = record
-        return out
-
-    async def force_release(self, key: str, *, reason: str) -> bool:
-        """Clear a lock regardless of holder.
-
-        Only for stale locks left by a crashed process, **after a human has
-        confirmed the robot is physically clear of the zone**.  Loudly logged.
-
-        Returns ``False`` if the key was already free, or if the lock changed
-        hands between inspection and delete — in that case the operator's
-        confirmation no longer describes the current holder, so nothing is
-        touched; inspect again.
-        """
-        kv = await self._bucket()
-        record, revision = await self._read(kv, key)
-        if record is None and revision == 0:
-            return False
-        logger.warning(
-            "[%s] FORCE RELEASE %s (was: %s) reason=%s",
-            self._robot,
-            key,
-            record.holder if record else "<free>",
-            reason,
-        )
-        try:
-            await kv.delete(key, last=revision)
-        except Exception as exc:
-            if not (isinstance(exc, KeyNotFoundError) or _is_wrong_last_sequence(exc)):
-                raise
-            logger.warning("[%s] force release of %s aborted: lock changed hands", self._robot, key)
-            return False
-        self._held.pop(key, None)
-        return True
-
 
 __all__ = [
     "CORRUPT_HOLDER",
@@ -815,6 +826,7 @@ __all__ = [
     "ForeignRelease",
     "Grant",
     "InterlockClient",
+    "InterlockOperator",
     "InterlockTimeout",
     "LockId",
     "LockRecord",

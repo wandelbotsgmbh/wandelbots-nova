@@ -94,7 +94,8 @@ class LockRecord(pydantic.BaseModel):
 
     owner: str = ""
     """Session of the :class:`~nova.interlock.RobotOwnership` claim the lock was taken
-    under; empty for a client without one."""
+    under.  Empty only in records written by an SDK from before claims were required;
+    clear those with :class:`~nova.interlock.InterlockOperator` once the robots are clear."""
 
     acquired_at: datetime.datetime = pydantic.Field(
         default_factory=lambda: datetime.datetime.now(datetime.timezone.utc)
@@ -254,20 +255,4 @@ class OwnershipUnanswerable(InterlockError):
         super().__init__(
             f"{robot}: liveness pings on {subject} are not answered by this process; "
             "check that the NATS user may subscribe to and publish on nova.interlock.>"
-        )
-
-
-class OwnershipRequired(InterlockError):
-    """``release_all(include_previous_runs=True)`` needs a claimed robot id.
-
-    Recovering a previous run's locks is only safe when no other process acts for
-    the same robot.  Create the client with ``RobotOwnership(...).client()`` or pass
-    ``owner=`` after claiming.
-    """
-
-    def __init__(self, robot: str):
-        self.robot = robot
-        super().__init__(
-            f"{robot}: release_all(include_previous_runs=True) requires a RobotOwnership claim, "
-            "so another live process for the same robot cannot lose its locks"
         )
