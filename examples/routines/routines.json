@@ -1,0 +1,40 @@
+{
+  "dataset": "routines-test",
+  "name": "Super krasser Test",
+  "revision": 0,
+  "description": "Das ist ein mega krasser Test",
+  "created_at": "2026-11-26T08:07:42.193534Z",
+  "updated_at": "2026-11-26T08:07:42.193534Z",
+  "poses": [ {
+      "pose": {
+        "position": [
+          1020,
+          0,
+          1500
+        ],
+        "orientation": [
+          3.1416,
+          0,
+          0
+        ]
+      },
+      "kinematic_configuration": {
+        "type": "unspecified"
+      },
+      "dataset_pose": "home",
+      "dataset": "routines-test",
+      "name": "home",
+      "description": "Seed pose: home",
+      "created_at": "2026-11-26T08:07:42.193534Z",
+      "updated_at": "2026-11-26T08:07:42.193534Z",
+      "metadata": {
+        "seeded": "true"
+      },
+      "frame": {
+        "type": "world"
+      },
+      "tcp": "tool0"
+    }],
+  "command_routines": [],
+  "frames": []
+}
