@@ -23,9 +23,12 @@ from nova.interlock import (
     ForeignRelease,
     Grant,
     InterlockClient,
+    InterlockOperator,
     InterlockTimeout,
     LockId,
     LockRecord,
+    OwnerRecord,
+    RobotOwnership,
 )
 
 TRIO = {
@@ -104,6 +107,13 @@ class FakeKV:
             raise KeyWrongLastSequenceError()
         return self.put(key, value)
 
+    async def update(self, key: str, value: bytes, last: int | None = None, **_) -> int:
+        await asyncio.sleep(0)
+        entry = self._data.get(key)
+        if last is not None and (entry is None or entry.revision != last):
+            raise KeyWrongLastSequenceError()
+        return self.put(key, value)
+
     async def delete(self, key: str, last: int | None = None, **_) -> bool:
         if self.fail_delete is not None:
             raise self.fail_delete
@@ -131,12 +141,102 @@ class FakeKV:
         return watcher
 
 
-def make_client(kv: FakeKV, robot: str) -> InterlockClient:
-    client = InterlockClient(None, cell="testcell", robot=robot, create_bucket=False)
+class _FakeSubscription:
+    def __init__(self, nats: "FakeNats", subject: str):
+        self._nats = nats
+        self.subject = subject
+
+    async def unsubscribe(self) -> None:
+        self._nats.handlers.pop(self.subject, None)
+
+
+class _FakeMsg:
+    def __init__(self):
+        self.reply: bytes | None = None
+
+    async def respond(self, data: bytes) -> None:
+        self.reply = data
+
+
+class FakeNats:
+    """Request/reply only: what the ownership liveness ping needs.
+
+    ``frozen`` simulates a live owner that cannot answer (blocked loop, NATS gap):
+    requests to it time out instead of reaching its handler. ``denied`` simulates a
+    server that refuses the subscription: ``subscribe`` returns, as in nats-py, but no
+    request ever reaches the handler. ``fail_subscribe`` makes the next subscriptions
+    raise.
+    """
+
+    def __init__(self):
+        self.handlers: dict[str, Callable] = {}
+        self.frozen: set[str] = set()
+        self.denied = False
+        self.fail_subscribe = 0
+        self.requests = 0
+        self.pinged: list[str] = []
+
+    async def subscribe(self, subject: str, cb: Callable) -> _FakeSubscription:
+        if self.fail_subscribe:
+            self.fail_subscribe -= 1
+            raise ConnectionError("subscribe failed")
+        if not self.denied:
+            self.handlers[subject] = cb
+        return _FakeSubscription(self, subject)
+
+    async def request(self, subject: str, payload: bytes = b"", timeout: float = 1.0):
+        import nats.errors
+
+        self.requests += 1
+        self.pinged.append(subject)
+        handler = self.handlers.get(subject)
+        if handler is None:
+            raise nats.errors.NoRespondersError()
+        if subject in self.frozen:
+            await asyncio.sleep(timeout)
+            raise nats.errors.TimeoutError()
+        msg = _FakeMsg()
+        await handler(msg)
+        return msg
+
+
+def make_owner(kv: FakeKV, nats: FakeNats, robot: str) -> RobotOwnership:
+    owner = RobotOwnership(
+        nats, cell="testcell", robot=robot, create_bucket=False, liveness_timeout=0.01
+    )
+    owner._kv = kv  # ty: ignore[invalid-assignment]
+    return owner
+
+
+def held_owner(robot: str) -> RobotOwnership:
+    """An owner whose claim is already in its (own, fresh) owners bucket."""
+    owners_kv = FakeKV()
+    owner = make_owner(owners_kv, FakeNats(), robot)
+    record = OwnerRecord(robot=robot, session=owner.session)
+    owner._revision = owners_kv.put(owner._key, record.model_dump_json().encode())
+    return owner
+
+
+def make_client(kv: FakeKV, robot: str, owner: RobotOwnership | None = None) -> InterlockClient:
+    """A client for *robot*; without *owner* it acts under a claim nobody contests."""
+    client = InterlockClient(owner or held_owner(robot), create_bucket=False)
     client._run_id = f"run-{robot}"
     client._kv = kv  # ty: ignore[invalid-assignment]
     client._keys = kv.keys  # ty: ignore[invalid-assignment]
     return client
+
+
+def make_operator(kv: FakeKV) -> InterlockOperator:
+    operator = InterlockOperator(None, cell="testcell", create_bucket=False)
+    operator._kv = kv  # ty: ignore[invalid-assignment]
+    operator._keys = kv.keys  # ty: ignore[invalid-assignment]
+    return operator
+
+
+async def claimed_owner(robot: str, owners_kv: FakeKV | None = None) -> RobotOwnership:
+    owner = make_owner(owners_kv or FakeKV(), FakeNats(), robot)
+    await owner.claim()
+    return owner
 
 
 # ---------------------------------------------------------------- lock identity
@@ -383,7 +483,7 @@ async def test_force_release_recovers_a_stale_lock():
     r01 = make_client(kv, "robot-a")
     await r01.acquire([TRIO["r01_r02"]])
 
-    admin = make_client(kv, "operator")
+    admin = make_operator(kv)
     assert await admin.force_release(TRIO["r01_r02"].key, reason="robot confirmed clear")
 
     r02 = make_client(kv, "robot-b")
@@ -486,7 +586,8 @@ async def test_release_all_recovers_locks_from_a_previous_run():
     await crashed.acquire([TRIO["r01_r02"], TRIO["r01_r03"]])
     del crashed
 
-    restarted = make_client(kv, "robot-a")  # fresh run_id, empty _held
+    # fresh run_id, empty _held
+    restarted = make_client(kv, "robot-a", owner=await claimed_owner("robot-a"))
     assert await restarted.release_all() == [], "default must not touch a foreign run"
     assert len(kv._data) == 2
 
@@ -500,7 +601,7 @@ async def test_release_all_previous_runs_spares_other_robots():
     r02 = make_client(kv, "robot-b")
     await r02.acquire([TRIO["r02_r03"]])
 
-    r01 = make_client(kv, "robot-a")
+    r01 = make_client(kv, "robot-a", owner=await claimed_owner("robot-a"))
     await r01.release_all(include_previous_runs=True)
     assert TRIO["r02_r03"].key in kv._data, "another robot's lock must be untouched"
 
@@ -520,7 +621,7 @@ async def test_corrupt_record_blocks_and_is_visible():
     state = await r02.inspect()
     assert state[key].holder == CORRUPT_HOLDER
 
-    assert await r02.force_release(key, reason="confirmed clear")
+    assert await make_operator(kv).force_release(key, reason="confirmed clear")
     grant = await asyncio.wait_for(r02.acquire([TRIO["r01_r02"]], timeout=2), timeout=3)
     assert grant.holder == "robot-b"
 
@@ -650,7 +751,7 @@ async def test_force_release_returns_false_when_the_lock_changes_hands():
         kv.put(key, partner.model_dump_json().encode())
 
     kv.before_delete = hand_over
-    admin = make_client(kv, "operator")
+    admin = make_operator(kv)
     assert await admin.force_release(TRIO["r01_r02"].key, reason="test") is False
     assert TRIO["r01_r02"].key in kv._data
 
