@@ -192,8 +192,12 @@ class GrantLost(InterlockError):
     """A retried ``acquire`` found its grant no longer held as granted.
 
     Some key of the grant was released or changed hands behind this client's back,
-    typically an operator ``force_release``.  Nothing was changed.  Treat as a
-    program abort: this robot's view of the cell has diverged.
+    typically an operator ``force_release``.  Nothing was changed in the bucket.
+    Treat as a program abort: this robot's view of the cell has diverged.
+
+    The client stops tracking the lost keys.  Keys of the grant that are still held
+    stay held, so a further ``acquire`` raises :class:`AlreadyHeldError` until they
+    are released: :meth:`InterlockClient.release_all` once the robot is clear.
     """
 
     def __init__(self, holder: str, records: dict[str, LockRecord | None]):

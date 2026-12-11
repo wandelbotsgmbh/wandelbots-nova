@@ -503,6 +503,12 @@ class InterlockClient(_LockBucket):
             ):
                 lost[key] = record
         if lost:
+            # Stop tracking what is no longer ours, or the next acquire would refuse
+            # with AlreadyHeldError over locks this client does not hold.  Keys of the
+            # grant that are still held stay tracked: they are still ours.
+            for key in lost:
+                self._held.pop(key, None)
+            self._grant = None
             raise GrantLost(self._robot, lost)
         logger.info(
             "[%s] interlock retry of request %s: already holding %s",
@@ -727,7 +733,9 @@ class InterlockClient(_LockBucket):
                 :meth:`InterlockOperator.force_release`.  Safe because every
                 lock is taken under a claim: the process that owns the robot id
                 knows no other live process for the same robot is standing in a
-                zone under these locks.
+                zone under these locks.  Locks without an owner session (taken by
+                an SDK from before claims were required) are left held and logged:
+                clear them with :meth:`InterlockOperator.force_release`.
 
         Raises:
             OwnershipLost: the owner's claim is gone.
@@ -748,6 +756,18 @@ class InterlockClient(_LockBucket):
             if record.holder != self._robot:
                 continue
             if not include_previous_runs and record.run_id != self._run_id:
+                continue
+            if record.run_id != self._run_id and not record.owner:
+                # Taken by an SDK from before claims were required: nothing says that
+                # process is gone, and it may be standing in the zone.  Waiting is the
+                # safe side; an operator clears it once the robot is confirmed clear.
+                logger.warning(
+                    "[%s] release_all left %s held: taken without an ownership claim "
+                    "(run %s); InterlockOperator.force_release it once the robot is clear",
+                    self._robot,
+                    key,
+                    record.run_id,
+                )
                 continue
             try:
                 await kv.delete(key, last=revision)

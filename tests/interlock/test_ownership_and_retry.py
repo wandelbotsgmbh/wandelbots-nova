@@ -8,6 +8,7 @@ from nova.core.nats_state import ReconnectSignal
 from nova.interlock import (
     AlreadyHeldError,
     GrantLost,
+    LockRecord,
     OwnerRecord,
     OwnershipConflict,
     OwnershipLost,
@@ -87,6 +88,49 @@ async def test_retry_detects_a_grant_lost_behind_its_back():
         await r01.acquire(SET, request_id="P42")
     assert info.value.records[TRIO["r01_r02"].key].holder == "robot-b"
     assert kv._data[TRIO["r01_r02"].key] is not None, "the partner's lock is untouched"
+
+
+async def test_a_lost_grant_is_no_longer_tracked_as_held():
+    """After GrantLost the client must not refuse the next step over locks it lost;
+    keys of the grant it still holds stay tracked."""
+    kv = FakeKV()
+    r01 = make_client(kv, "robot-a")
+    await r01.acquire(SET, request_id="P42")
+    await make_operator(kv).force_release(TRIO["r01_r02"].key, reason="test")
+
+    with pytest.raises(GrantLost):
+        await r01.acquire(SET, request_id="P42")
+    assert r01.held == [TRIO["r01_r03"].key], "only the key it still holds"
+    with pytest.raises(AlreadyHeldError):
+        await r01.acquire([TRIO["r01_r02"]])
+
+
+async def test_after_losing_the_whole_grant_the_next_step_can_acquire():
+    kv = FakeKV()
+    r01 = make_client(kv, "robot-a")
+    await r01.acquire(SET, request_id="P42")
+    for lock in SET:
+        await make_operator(kv).force_release(lock.key, reason="test")
+
+    with pytest.raises(GrantLost):
+        await r01.acquire(SET, request_id="P42")
+    assert r01.held == []
+    grant = await r01.acquire([TRIO["r01_r02"]], request_id="P43")
+    assert grant.keys == [TRIO["r01_r02"].key]
+
+
+async def test_release_all_leaves_locks_without_an_owner_session_to_the_operator():
+    """A lock written by an SDK from before claims were required may belong to a
+    process that is still running in the zone: recovery must not free it."""
+    kv = FakeKV()
+    old_sdk = LockRecord(holder="robot-a", run_id="old-sdk-run", slot=TRIO["r01_r02"].slot)
+    kv.put(TRIO["r01_r02"].key, old_sdk.model_dump_json().encode())
+    r01 = make_client(kv, "robot-a")
+
+    assert await r01.release_all(include_previous_runs=True) == []
+    assert TRIO["r01_r02"].key in kv._data
+    assert await make_operator(kv).force_release(TRIO["r01_r02"].key, reason="robot clear")
+    assert kv._data == {}
 
 
 async def test_same_request_id_after_release_acquires_afresh():
