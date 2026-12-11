@@ -26,6 +26,7 @@ from nova.actions.motions import multi_collision_free
 from nova.cell.multi_motion_group import MultiMotionGroup
 from nova.cell.session_monitor import SyncDriftError
 from nova.cell.trajectory_executor import GroupArgs, TrajectoryExecutor
+from nova.exceptions import ErrorDuringMovement
 from tests.cell.multi_group_doubles import (
     IOGateway,
     ended_state,
@@ -57,6 +58,8 @@ class _FakeGateway(IOGateway):
 
         self.trajectory_execution_api = MagicMock()
         self.trajectory_execution_api.execute_trajectory = self._execute_trajectory
+        # trajectory id -> controller message a start is rejected with
+        self.reject_start: dict[str, str] = {}
 
     async def _record_write(self, cell, controller, io_value):
         await super()._record_write(cell, controller, io_value)
@@ -91,7 +94,12 @@ class _FakeGateway(IOGateway):
             elif isinstance(request, api.models.StartMovementRequest):
                 self.start_requests.setdefault(trajectory_id, []).append(request)
                 self._reach("start")
-                responses.put_nowait(api.models.StartMovementResponse())
+                if trajectory_id in self.reject_start:
+                    responses.put_nowait(
+                        api.models.MovementErrorResponse(message=self.reject_start[trajectory_id])
+                    )
+                else:
+                    responses.put_nowait(api.models.StartMovementResponse())
             elif isinstance(request, api.models.PauseMovementRequest):
                 self._reach("pause")
                 responses.put_nowait(api.models.PauseMovementResponse())
@@ -280,6 +288,25 @@ class TestSynchronizedExecution:
             await asyncio.wait_for(resume, timeout=5)
             with pytest.raises(asyncio.CancelledError):
                 await operation
+
+    @pytest.mark.parametrize("rejected", [("traj-b",), ("traj-a", "traj-b")])
+    async def test_execute__controller_rejects_the_start__raises_the_controllers_error(
+        self, rejected
+    ):
+        # Arrange: the controllers refuse the start-on-IO trigger, as RAE does for
+        # a bus IO it has not seen announced yet
+        gateway = _FakeGateway()
+        for trajectory_id in rejected:
+            gateway.reject_start[trajectory_id] = (
+                "Following I/O IDs are not found on bus-io: 'sync-io'"
+            )
+        executor, _ = _two_group_executor(gateway)
+
+        # Act / Assert: the caller sees the controller's reason, not a generic
+        # "state stream ended before arming"; the trigger is never released
+        with pytest.raises(ErrorDuringMovement, match="not found on bus-io: 'sync-io'"):
+            await asyncio.wait_for(executor.execute(multi_trajectory("a", "b")), timeout=5)
+        assert gateway.trigger_writes == [False]
 
     async def test_execute__drift_beyond_max_drift__aborts_with_sync_drift_error(self):
         # Arrange
