@@ -19,8 +19,9 @@ as FANUC Stream Motion does and as Isaac ROS spaces steps by `step_dt`:
   starting from the policy's step: a clock stepping by the nominal step while the loop runs slower
   falls behind and uses up the lead.
 - More than `_PLAYBACK_RESYNC_MS` (100 ms) from "observation + lead" (a stall, a burst), or too
-  close to now for the controller to plan (`SINGLE_STEP_MARGIN_MS`), the clock starts again from
-  the observation, at least half a step after the previous waypoint so timestamps keep increasing.
+  close to now for the controller to plan (a measured round trip plus `SINGLE_STEP_MARGIN_MS`,
+  ADR 0002 update 2026-12-07), the clock starts again from the observation, at least half a step
+  after the previous waypoint so timestamps keep increasing.
 - A multi-step chunk carries its own spacing and resets the clock.
 
 **Consequences.** State-stream jitter no longer reaches the follower as speed jumps: the commanded
