@@ -108,6 +108,7 @@ class TestRerunViewer:
             show_collision_tool=True,
             show_safety_link_chain=False,
             wall_clock=False,
+            recording=None,
         )
         assert viewer._bridge is mock_bridge
 
