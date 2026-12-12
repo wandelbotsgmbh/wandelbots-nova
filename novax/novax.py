@@ -317,24 +317,53 @@ class Novax:
                 omitted the instance's configured directory is used; pass ``None`` to
                 disable scanning.
             static_dir: Optional directory served under ``/static`` (e.g. for an app
-                icon). Ignored when the directory does not exist.
+                icon). Its ``app_icon.png``, if any, is also served at ``/app_icon.png``,
+                where NOVA looks for the home-screen icon. Ignored when the directory
+                does not exist.
         """
         import uvicorn
-        from fastapi.middleware.cors import CORSMiddleware
 
         if programs_dir is not _UNSET:
             self._programs_dir = programs_dir
+
+        app = self.build_app(
+            title=title, version=version, root_path=root_path, static_dir=static_dir
+        )
+        uvicorn.run(
+            app, host=host, port=port, log_level="info", proxy_headers=True, forwarded_allow_ips="*"
+        )
+
+    def build_app(
+        self,
+        *,
+        title: str = "Novax API",
+        version: str = "1.0.0",
+        root_path: str = "",
+        static_dir: str | Path | None = None,
+    ) -> FastAPI:
+        """Build the app `serve()` runs, without running it (e.g. for an ASGI server of your own).
+
+        See `serve()` for the arguments.
+        """
+        from fastapi.middleware.cors import CORSMiddleware
 
         app = self.create_app(title=title, version=version, root_path=root_path)
         self.include_programs_router(app)
         self.scan_programs()
 
         if static_dir is not None:
+            from fastapi.responses import FileResponse
             from fastapi.staticfiles import StaticFiles
 
             static_path = Path(static_dir)
             if static_path.is_dir():
                 app.mount("/static", StaticFiles(directory=str(static_path)), name="static")
+            app_icon = static_path / "app_icon.png"
+            if app_icon.is_file():
+
+                @app.get("/app_icon.png", include_in_schema=False)
+                async def get_app_icon():
+                    return FileResponse(app_icon, media_type="image/png")
 
         app.add_middleware(
             CORSMiddleware,
@@ -343,9 +372,7 @@ class Novax:
             allow_methods=["*"],
             allow_headers=["*"],
         )
-        uvicorn.run(
-            app, host=host, port=port, log_level="info", proxy_headers=True, forwarded_allow_ips="*"
-        )
+        return app
 
 
 def _import_module(module: str, name: str | None = None) -> ModuleType:
