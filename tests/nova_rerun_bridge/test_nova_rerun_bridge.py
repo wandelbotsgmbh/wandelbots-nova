@@ -155,6 +155,32 @@ class TestSetupBlueprint:
             # Should send blueprint with all motion groups
             mock_send.assert_called_once_with(["group1", "group2", "group3"], True)
 
+    @pytest.mark.asyncio
+    async def test_a_controller_that_cannot_be_read_is_left_out(self):
+        """A controller restarting or being removed does not keep the others from the layout."""
+        mock_nova = Mock()
+        mock_cell = Mock()
+        gone = Mock(id="gone")
+        gone.motion_groups = AsyncMock(side_effect=Exception("(404) ControllerNotFound"))
+        here = Mock(id="here")
+        group = Mock()
+        group.id = "0@here"
+        here.motion_groups = AsyncMock(return_value=[group])
+        mock_nova.cell.return_value = mock_cell
+        mock_cell.controllers = AsyncMock(return_value=[gone, here])
+
+        with (
+            patch("nova_rerun_bridge.nova_rerun_bridge.rr"),
+            patch("nova_rerun_bridge.nova_rerun_bridge.logger") as mock_logger,
+            patch("nova_rerun_bridge.nova_rerun_bridge.send_blueprint") as mock_send,
+            patch.object(NovaRerunBridge, "log_coordinate_system"),
+        ):
+            bridge = NovaRerunBridge(mock_nova, spawn=False)
+            await bridge.setup_blueprint()
+
+            mock_send.assert_called_once_with(["0@here"], True)
+            mock_logger.warning.assert_called_once()
+
 
 class TestStateStreaming:
     @pytest.mark.asyncio

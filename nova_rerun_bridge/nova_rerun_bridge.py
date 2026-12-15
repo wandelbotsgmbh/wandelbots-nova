@@ -162,8 +162,14 @@ class NovaRerunBridge:
 
         motion_groups = []
         for controller in controllers:
-            for motion_group in await controller.motion_groups():
-                motion_groups.append(motion_group.id)
+            # A controller of the cell that is restarting or being removed cannot be read; the
+            # layout goes without it rather than the viewer without the plan it is set up for.
+            try:
+                groups = await controller.motion_groups()
+            except Exception as exc:  # noqa: BLE001  # a blueprint is not worth a run
+                logger.warning("Leaving controller {} out of the layout: {}", controller.id, exc)
+                continue
+            motion_groups.extend(motion_group.id for motion_group in groups)
 
         rr.reset_time()
         rr.set_time(TIME_INTERVAL_NAME, duration=0)
