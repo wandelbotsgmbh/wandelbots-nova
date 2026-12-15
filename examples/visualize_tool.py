@@ -49,16 +49,18 @@ async def test(ctx: nova.ProgramContext):
             robot_tcp_data=robot_tcp_data,
         )
 
+        # Adding a TCP restarts the virtual robot: until it is back, NOVA rejects requests for
+        # the motion group or reports its state without the new TCP. Wait for the TCP.
+        async with asyncio.timeout(120):
+            while True:
+                try:
+                    await motion_group.tcp_pose(tcp_id)
+                    break
+                except (api.ApiException, KeyError):
+                    await asyncio.sleep(0.5)
+
         tcps = await motion_group.tcps()
         print(tcps)
-
-        # Wait for tcp configuration to be applied
-        while True:
-            try:
-                await motion_group.tcp_pose(tcp_id)
-                break
-            except api.exceptions.NotFoundException:
-                await asyncio.sleep(0.5)
 
         # Get current TCP pose and offset it slightly along the x-axis
         current_pose = await motion_group.tcp_pose(tcp_id)
