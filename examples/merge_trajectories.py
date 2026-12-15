@@ -13,9 +13,19 @@ Prerequisites:
 
 import nova
 from nova import api, run_program
-from nova.actions import joint_ptp, linear
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_joint_ptp, move_linear
 from nova.types import Pose
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
 
 
 @nova.program(
@@ -41,33 +51,40 @@ async def merge_trajectories(ctx: nova.ProgramContext):
     tcp = tcp_names[0]
 
     # Fixed start joints for deterministic behavior
-    start_joints = (1.169, -1.57, 1.36, 1.029, 1.289, 1.279)
+    start_joints = [1.169, -1.57, 1.36, 1.029, 1.289, 1.279]
 
     # Absolute target poses known to be reachable from start_joints
     pose_1 = Pose((400, 0, 100, 0, 0, 0))
     pose_2 = Pose((400, 300, 100, 0, 0, 0))
     pose_3 = Pose((300, 200, 200, 0, 0, 0))
 
-    # Get motion group setup from controller and adjust TCP velocity to match
-    # the SDK's default tcp_velocity_limit (50 mm/s) for consistent merge behavior
+    # Get motion group setup from controller and limit the TCP velocity to 50 mm/s,
+    # the same setup for planning and merging gives consistent merge behavior
     setup = await motion_group.get_setup(tcp)
     if setup.global_limits and setup.global_limits.tcp:
         setup.global_limits.tcp.velocity = 50.0
 
+    async def plan_segment(
+        name: str, start: list[float], target: Pose
+    ) -> api.models.JointTrajectory:
+        """Let NOVA plan one linear segment from ``start`` without moving the robot."""
+        plan = await controller.plan_routine(
+            command_routine(
+                name,
+                motion_group=motion_group.id,
+                tcp=tcp,
+                motion_group_setup=setup,
+                start_joint_position=start,
+                commands=[move_linear(at(target, tcp))],
+            )
+        )
+        assert plan.joint_trajectory is not None
+        return plan.joint_trajectory
+
     # Plan 3 separate trajectories using the same setup as merge
-    traj_1 = await motion_group.plan(
-        [linear(pose_1)], tcp, start_joint_position=start_joints, motion_group_setup=setup
-    )
-
-    end_joints_1 = tuple(traj_1.joint_positions[-1])
-    traj_2 = await motion_group.plan(
-        [linear(pose_2)], tcp, start_joint_position=end_joints_1, motion_group_setup=setup
-    )
-
-    end_joints_2 = tuple(traj_2.joint_positions[-1])
-    traj_3 = await motion_group.plan(
-        [linear(pose_3)], tcp, start_joint_position=end_joints_2, motion_group_setup=setup
-    )
+    traj_1 = await plan_segment("segment-1", start_joints, pose_1)
+    traj_2 = await plan_segment("segment-2", list(traj_1.joint_positions[-1]), pose_2)
+    traj_3 = await plan_segment("segment-3", list(traj_2.joint_positions[-1]), pose_3)
 
     # Build merge request with blending between segments
     # Blending on a segment means: blend end of this segment into start of next segment
@@ -100,10 +117,15 @@ async def merge_trajectories(ctx: nova.ProgramContext):
             print(f"  Feedback: {fb}")
 
     # Move to start configuration before executing merged trajectory
-    await motion_group.execute(
-        await motion_group.plan([joint_ptp(start_joints)], tcp),
-        tcp,
-        actions=[joint_ptp(start_joints)],
+    await controller.execute_routine(
+        command_routine(
+            "to-start",
+            motion_group=motion_group.id,
+            tcp=tcp,
+            motion_group_setup=await motion_group.get_setup(tcp),
+            start_joint_position=list(await motion_group.joints()),
+            commands=[move_joint_ptp(start_joints)],
+        )
     )
 
     # Execute the merged trajectory

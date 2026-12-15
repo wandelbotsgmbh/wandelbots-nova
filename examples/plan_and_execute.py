@@ -1,5 +1,5 @@
 """
-Example: Perform relative movements with a robot.
+Example: Plan a command routine, then execute the plan.
 
 Prerequisites:
 - Create an NOVA instance
@@ -10,9 +10,35 @@ Prerequisites:
 
 import nova
 from nova import api, run_program, viewers
-from nova.actions import TrajectoryBuilder, cartesian_ptp, io_write, joint_ptp
 from nova.cell import virtual_controller
-from nova.types import MotionSettings, Pose
+from nova.command_routines import (
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+    set_io,
+    with_settings,
+)
+from nova.types import Pose
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
+
+
+def speed(
+    tcp_velocity: float, blending: api.models.BlendingPosition | None = None
+) -> api.models.MotionSettings:
+    """Motion settings that limit the TCP velocity, in mm/s, and optionally blend."""
+    return api.models.MotionSettings(
+        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity),
+        blending=blending,
+    )
 
 
 @nova.program(
@@ -36,7 +62,7 @@ async def plan_and_execute(ctx: nova.ProgramContext):
 
     # Connect to the controller and activate motion groups
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp_names = await motion_group.tcp_names()
     tcp = tcp_names[0]
 
@@ -44,48 +70,57 @@ async def plan_and_execute(ctx: nova.ProgramContext):
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((1, 0, 0, 0, 0, 0))
 
-    slow = MotionSettings(tcp_velocity_limit=50)
-    normal = MotionSettings(tcp_velocity_limit=250)
-    fast = MotionSettings(
-        tcp_velocity_limit=500, blending=api.models.BlendingPosition(position_zone_radius=10)
+    slow = speed(50)
+    normal = speed(250)
+    fast = speed(500, blending=api.models.BlendingPosition(position_zone_radius=10))
+
+    routine = command_routine(
+        "plan-and-execute",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        # The routine's default settings apply to every motion without its own
+        default_motion_settings=normal,
+        commands=[
+            # First move to the home position; the "slow" settings of the motion override the
+            # routine's default settings
+            move_joint_ptp(home_joints, settings=slow),
+            move_cartesian_ptp(at(target_pose, tcp)),
+            move_joint_ptp(home_joints),
+            move_cartesian_ptp(at(target_pose @ Pose((0, 100, 100, 0, 0, 0)), tcp)),
+            move_cartesian_ptp(
+                at(
+                    target_pose @ Pose.from_euler((0, 100, 200), (0, 45, 0), "xyz", degrees=True),
+                    tcp,
+                )
+            ),  # used from_euler util function to specify orientation in euler angles
+            set_io("tool_out[0]", False),
+            # with_settings gives a group of motions the same settings, except for motions
+            # that have their own
+            *with_settings(
+                fast,
+                [
+                    move_cartesian_ptp(
+                        at(
+                            target_pose
+                            @ Pose.from_euler((0, 0, 200), (0, 45, 0), "xyz", degrees=True),
+                            tcp,
+                        ),
+                        settings=slow,
+                    ),  # moving with slow setting
+                    move_joint_ptp(home_joints),
+                    move_cartesian_ptp(at(target_pose @ Pose((0, 50, 0, 0, 0, 0)), tcp)),
+                ],
+            ),
+            move_joint_ptp(home_joints, settings=slow),
+        ],
     )
 
-    # The trajectory builder is a context manager that can be used to build a trajectory with fine-grained control over the settings
-    t = TrajectoryBuilder(settings=normal)
-
-    # First move to the home position, since we passed "slow" settings to the motion it will override the one from the trajectory builder
-    t.move(joint_ptp(home_joints, settings=slow))
-
-    # It's possible to use the sequence method to add multiple actions to the trajectory. Since no settings are specified it takes
-    #   the settings from the trajectory builder
-    t.sequence(
-        cartesian_ptp(target_pose),
-        joint_ptp(home_joints),
-        cartesian_ptp(target_pose @ Pose((0, 100, 100, 0, 0, 0))),
-        cartesian_ptp(
-            target_pose @ Pose.from_euler((0, 100, 200), (0, 45, 0), "xyz", degrees=True)
-        ),  # used from_euler util function to specify orientation in euler angles
-        io_write(key="tool_out[0]", value=False),
-    )
-
-    # You can use the set(...) context manager to set settings for a block of actions
-    with t.set(settings=fast):
-        t.move(
-            cartesian_ptp(
-                target_pose @ Pose.from_euler((0, 0, 200), (0, 45, 0), "xyz", degrees=True),
-                settings=slow,
-            )
-        )  # moving with slow setting
-        t.move(joint_ptp(home_joints))
-        t.move(cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))))
-
-    t.move(joint_ptp(home_joints, settings=slow))
-
-    joint_trajectory = await motion_group.plan(t.actions, tcp)
-    motion_iter = motion_group.stream_execute(joint_trajectory, tcp, actions=t.actions)
-    async for motion_state in motion_iter:
-        pass
-        # print(motion_state)
+    # NOVA plans the whole routine; the plan holds the joint trajectory, e.g. to inspect it
+    plan = await controller.plan_routine(routine)
+    # NOVA runs the plan without planning again; the call returns once the run has completed
+    await controller.execute_routine(routine, plan)
 
     # Read and write IO values
     io_value = await controller.read("tool_out[0]")

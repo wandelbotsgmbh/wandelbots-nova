@@ -11,8 +11,8 @@ from pathlib import Path
 
 import nova
 from nova import api, run_program
-from nova.actions import jnt
 from nova.cell import MultiMotionGroup, virtual_controller
+from nova.command_routines import command_routine, move_joint_ptp
 
 CONTROLLER = "kuka"
 ROBOT, POSITIONER = f"0@{CONTROLLER}", f"1@{CONTROLLER}"
@@ -59,8 +59,18 @@ async def multi_motion_group_trajectory(ctx: nova.ProgramContext):
     trajectory = load_trajectory()
     samples = trajectory.joint_positions_by_motion_group_key
     for name, group in groups.items():
-        # A trajectory can only be executed from its own first sample.
-        await group.plan_and_execute([jnt(samples[name][0])], tcp=TCPS[name])
+        # A trajectory can only be executed from its own first sample: a routine for each
+        # motion group moves it there.
+        await controller.execute_routine(
+            command_routine(
+                "to-first-sample",
+                motion_group=name,
+                tcp=TCPS[name],
+                motion_group_setup=await group.get_setup(TCPS[name]),
+                start_joint_position=list(await group.joints()),
+                commands=[move_joint_ptp(list(samples[name][0]))],
+            )
+        )
 
     ensemble = (
         MultiMotionGroup.builder(groups).sync_on_io(SYNC_IO_ID, controller=CONTROLLER).build()

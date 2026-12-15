@@ -13,8 +13,9 @@ import numpy as np
 
 import nova
 from nova import Controller, api, run_program
-from nova.actions import Action, cartesian_ptp, joint_ptp
-from nova.cell import virtual_controller
+from nova.cell import MotionGroup, virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
+from nova.types import Pose
 
 
 @dataclass
@@ -74,6 +75,34 @@ ROBOT_POSITIONS = {
 }
 
 
+def at(pose: tuple[float, ...], tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=Pose(pose).to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
+
+
+async def run_routine(
+    controller: Controller, motion_group: MotionGroup, tcp: str, commands: list[api.models.Command]
+) -> None:
+    """Run ``commands`` on ``motion_group``, starting where the robot is now."""
+    routine = command_routine(
+        "robocore",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=list(await motion_group.joints()),
+        default_motion_settings=api.models.MotionSettings(
+            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
+        ),
+        commands=commands,
+    )
+    await controller.execute_routine(routine)
+
+
 async def pick_and_pass_cube(
     controller: Controller,
     pos_config: RobotPosition,
@@ -100,22 +129,21 @@ async def pick_and_pass_cube(
             handover_pos[5],
         )
 
-        # Define actions based on robot state
-        actions_map: dict[str, list[Action]] = {
+        # Define commands based on robot state
+        commands_map: dict[str, list[api.models.Command]] = {
             "pickup_and_handover": [
-                cartesian_ptp(pos_config.cube_position),
-                cartesian_ptp(handover_target),
+                move_cartesian_ptp(at(pos_config.cube_position, tcp)),
+                move_cartesian_ptp(at(handover_target, tcp)),
             ],
-            "go_to_handover": [cartesian_ptp(handover_target)],
-            "go_home_with_cube": [joint_ptp(pos_config.home_position)],
+            "go_to_handover": [move_cartesian_ptp(at(handover_target, tcp))],
+            "go_home_with_cube": [move_joint_ptp(list(pos_config.home_position))],
             "place_cube": [
-                cartesian_ptp(pos_config.cube_position),
-                joint_ptp(pos_config.home_position),
+                move_cartesian_ptp(at(pos_config.cube_position, tcp)),
+                move_joint_ptp(list(pos_config.home_position)),
             ],
         }
 
-        joint_trajectory = await motion_group.plan(actions_map[action], tcp)
-        await motion_group.execute(joint_trajectory, tcp, actions_map[action])
+        await run_routine(controller, motion_group, tcp, commands_map[action])
 
 
 async def move_to_initial_positions(
@@ -130,11 +158,13 @@ async def move_to_initial_positions(
                 tcp_names = await motion_group.tcp_names()
                 tcp = tcp_names[0]
 
-                # Move to home, then to cube position
-                actions = [joint_ptp(pos_config.home_position)]
-
-                joint_trajectory = await motion_group.plan(actions, tcp)
-                await motion_group.execute(joint_trajectory, tcp, actions=actions)
+                # Move to home
+                await run_routine(
+                    robots[robot_name],
+                    motion_group,
+                    tcp,
+                    [move_joint_ptp(list(pos_config.home_position))],
+                )
 
         tasks.append(move_robot())
 

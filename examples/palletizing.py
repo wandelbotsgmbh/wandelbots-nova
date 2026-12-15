@@ -15,9 +15,9 @@ import numpy as np
 import nova
 from nova import api, run_program
 from nova import datasets as ds
-from nova.actions import Action, cartesian_ptp, joint_ptp, linear
 from nova.cell import virtual_controller
-from nova.types import MotionSettings, Pose
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp, move_linear
+from nova.types import Pose
 
 COLS, ROWS, LAYERS = 4, 3, 2
 PITCH_X, PITCH_Y, LAYER_H = 150.0, 120.0, 200.0
@@ -26,6 +26,23 @@ APPROACH = 100.0
 # Parts are gripped from above, so the tool points down the pallet's -Z axis.
 GRIP = Pose((0, 0, 0, np.pi, 0, 0))
 RETREAT = Pose((0, 0, -APPROACH, 0, 0, 0))
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
+
+
+def speed(tcp_velocity: float) -> api.models.MotionSettings:
+    """Motion settings that limit the TCP velocity, in mm/s."""
+    return api.models.MotionSettings(
+        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity)
+    )
 
 
 def pallet_grid() -> list[Pose]:
@@ -76,32 +93,41 @@ async def palletize(ctx: nova.ProgramContext):
     """Pick from the "pick" pose and fill the pallet grid, slot by slot."""
     assert ctx.dataset is not None, "This program requires the palletizing dataset."
 
-    motion_group = (await ctx.cell.controller("kuka-kr16-r2010"))[0]
+    controller = await ctx.cell.controller("kuka-kr16-r2010")
+    motion_group = controller[0]
     tcp = (await motion_group.tcp_names())[0]
-    home = await motion_group.joints()
-    fast = MotionSettings(tcp_velocity_limit=500)
-    slow = MotionSettings(tcp_velocity_limit=80)
+    home = list(await motion_group.joints())
+    fast = speed(500)
+    slow = speed(80)
 
     pick = ctx.dataset.poses["pick"].as_world()
     pallet = rebind_pallet_frame(ctx.dataset)
     slots = [pallet @ slot for slot in pallet_grid()]
 
-    actions: list[Action] = [joint_ptp(home, settings=fast)]
+    commands: list[api.models.Command] = [move_joint_ptp(home, settings=fast)]
     for place in slots:
         above = place @ RETREAT
-        actions += [
-            cartesian_ptp(pick @ RETREAT, settings=fast),
-            linear(pick, settings=slow),
-            linear(pick @ RETREAT, settings=slow),
-            cartesian_ptp(above, settings=fast),
-            linear(place, settings=slow),
-            linear(above, settings=slow),
+        commands += [
+            move_cartesian_ptp(at(pick @ RETREAT, tcp), settings=fast),
+            move_linear(at(pick, tcp), settings=slow),
+            move_linear(at(pick @ RETREAT, tcp), settings=slow),
+            move_cartesian_ptp(at(above, tcp), settings=fast),
+            move_linear(at(place, tcp), settings=slow),
+            move_linear(at(above, tcp), settings=slow),
         ]
-    actions.append(joint_ptp(home, settings=fast))
+    commands.append(move_joint_ptp(home, settings=fast))
+
+    routine = command_routine(
+        "palletize",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home,
+        commands=commands,
+    )
 
     print(f"Palletizing {len(slots)} slots ({COLS}x{ROWS} per layer, {LAYERS} layers)")
-    trajectory = await motion_group.plan(actions, tcp)
-    await motion_group.execute(trajectory, tcp, actions=actions)
+    await controller.execute_routine(routine)
     print("Pallet complete")
 
 

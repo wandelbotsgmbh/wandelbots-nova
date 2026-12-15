@@ -1,7 +1,7 @@
 """
 Example: Blend between motion commands so the velocity does not drop to zero.
 
-`MotionSettings.blending` takes the API blending messages directly, so every option the
+The motion settings of a command routine take the API blending messages, so every option the
 NOVA API offers is available: `api.models.BlendingAuto` for auto-blending and
 `api.models.BlendingPosition` for zone-based blending in position, orientation or joint space.
 
@@ -14,9 +14,19 @@ Prerequisites:
 
 import nova
 from nova import api, run_program, viewers
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
-from nova.types import MotionSettings, Pose
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
+from nova.types import Pose
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
 
 
 @nova.program(
@@ -38,39 +48,59 @@ async def blending(ctx: nova.ProgramContext):
     controller = await cell.controller("ur10e")
 
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp = (await motion_group.tcp_names())[0]
 
     current_pose = await motion_group.tcp_pose(tcp)
 
+    # Settings given to a motion replace the routine's default settings, so they repeat the limit.
+    limits = api.models.LimitsOverride(tcp_velocity_limit=50)
+
     # Auto-blending keeps at least 30% of the original velocity at the target point.
-    auto = MotionSettings(blending=api.models.BlendingAuto(min_velocity_in_percent=30))
+    auto = api.models.MotionSettings(
+        limits_override=limits, blending=api.models.BlendingAuto(min_velocity_in_percent=30)
+    )
 
     # Position blending restricts the blending zone to a radius around the target point.
     # Use the percentage variant to express the zone relative to the trajectory length instead.
-    position = MotionSettings(
-        blending=api.models.BlendingPosition(position_zone_radius=25.0, orientation_zone_radius=0.2)
+    position = api.models.MotionSettings(
+        limits_override=limits,
+        blending=api.models.BlendingPosition(
+            position_zone_radius=25.0, orientation_zone_radius=0.2
+        ),
     )
 
     # Blending can also be expressed in joint space.
-    joint_space = MotionSettings(
+    joint_space = api.models.MotionSettings(
+        limits_override=limits,
         blending=api.models.BlendingPosition(
             joints_zone_radius=0.1,
             joints_zone_percentage=20.0,
             space=api.models.BlendingSpace.JOINT,
-        )
+        ),
     )
 
-    actions = [
-        joint_ptp(home_joints),
-        cartesian_ptp(current_pose @ Pose((100, 0, 0, 0, 0, 0)), settings=auto),
-        cartesian_ptp(current_pose @ Pose((100, 100, 0, 0, 0, 0)), settings=position),
-        cartesian_ptp(current_pose @ Pose((0, 100, 0, 0, 0, 0)), settings=joint_space),
-        joint_ptp(home_joints),
-    ]
+    routine = command_routine(
+        "blending",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        default_motion_settings=api.models.MotionSettings(limits_override=limits),
+        commands=[
+            move_joint_ptp(home_joints),
+            move_cartesian_ptp(at(current_pose @ Pose((100, 0, 0, 0, 0, 0)), tcp), settings=auto),
+            move_cartesian_ptp(
+                at(current_pose @ Pose((100, 100, 0, 0, 0, 0)), tcp), settings=position
+            ),
+            move_cartesian_ptp(
+                at(current_pose @ Pose((0, 100, 0, 0, 0, 0)), tcp), settings=joint_space
+            ),
+            move_joint_ptp(home_joints),
+        ],
+    )
 
-    trajectory = await motion_group.plan(actions, tcp)
-    await motion_group.execute(trajectory, tcp, actions=actions)
+    await controller.execute_routine(routine)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """
 Example: This example shows the usage of Bus IOs in Nova.
 We will demonstrate setting, getting, and waiting for Bus IO values,
-as well as using Bus IOs in a motion plan.
+as well as using Bus IOs in a command routine.
 
 Prerequisites:
 - A nova instance
@@ -17,9 +17,8 @@ Prerequisites:
 
 import nova
 from nova import api, run_program
-from nova.actions import ptp
-from nova.actions.io import io_write
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, set_io
 from nova.types.pose import Pose
 from nova.utils.io import IOChange, get_bus_io_value, set_bus_io_value, wait_for_bus_io
 
@@ -55,13 +54,30 @@ async def main(ctx: nova.ProgramContext) -> None:
     current_pose = await motion_group.tcp_pose("Flange")
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
 
-    actions = [
-        io_write("test_bool", False, origin=api.models.IOOrigin.BUS_IO),
-        ptp(target_pose),
-        io_write("test_bool", True, origin=api.models.IOOrigin.BUS_IO),
-    ]
+    routine = command_routine(
+        "bus-io",
+        motion_group=motion_group.id,
+        tcp="Flange",
+        motion_group_setup=await motion_group.get_setup("Flange"),
+        start_joint_position=list(await motion_group.joints()),
+        default_motion_settings=api.models.MotionSettings(
+            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
+        ),
+        commands=[
+            set_io("test_bool", False, io_origin=api.models.IOOrigin.BUS_IO),
+            move_cartesian_ptp(
+                api.models.InlinePose(
+                    pose=target_pose.to_api_model(),
+                    frame=api.models.WorldFrameReference(),
+                    tcp="Flange",
+                    kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+                )
+            ),
+            set_io("test_bool", True, io_origin=api.models.IOOrigin.BUS_IO),
+        ],
+    )
 
-    await motion_group.plan_and_execute(actions, "Flange")
+    await controller.execute_routine(routine)
 
     # wait for bus io value
     def on_change(changes: dict[str, IOChange]) -> bool:

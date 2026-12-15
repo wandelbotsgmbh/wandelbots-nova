@@ -4,13 +4,23 @@ import trimesh
 
 import nova
 from nova import Nova, api, run_program
-from nova.actions import collision_free, linear
 from nova.cell import virtual_controller
-from nova.types import MotionSettings, Pose
+from nova.command_routines import command_routine, generated_motion, joint_position, move_linear
+from nova.types import Pose
 
 """
 Simple example to demonstrate how to add a welding part to the collision world and move the robot to a two seams.
 """
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
 
 
 async def load_and_transform_mesh(filepath: str, pose: api.models.Pose) -> trimesh.Trimesh:
@@ -227,57 +237,49 @@ async def test(ctx: nova.ProgramContext):
     seam2_approach = seam2_start @ approach_offset
     seam2_departure = seam2_end @ approach_offset
 
-    welding_actions = [
-        # First seam
-        collision_free(
-            target=seam1_approach,
-            collision_setup=collision_setup,
-            settings=MotionSettings(tcp_velocity_limit=500),
-            algorithm=api.models.MidpointInsertionAlgorithm(),
-        ),
-        linear(
-            target=seam1_start,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam1_end,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam1_departure,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        # Move to second seam
-        collision_free(
-            target=seam2_approach,
-            collision_setup=collision_setup,
-            settings=MotionSettings(tcp_velocity_limit=500),
-            algorithm=api.models.RRTConnectAlgorithm(),
-        ),
-        # Second seam with collision checking
-        linear(
-            target=seam2_start,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam2_end,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam2_departure,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        collision_free(
-            target=(0, -np.pi / 2, np.pi / 2, 0, 0, 0),
-            collision_setup=collision_setup,
-            settings=MotionSettings(tcp_velocity_limit=500),
-            algorithm=api.models.RRTConnectAlgorithm(),
-        ),
-    ]
+    # Collision-free moves between the seams, welding along them with a blended linear move
+    def collision_free(target, algorithm) -> api.models.GeneratedPathMotionCommand:
+        return generated_motion(
+            target,
+            api.models.MotionGenerator(algorithm=algorithm),
+            settings=api.models.MotionSettings(
+                limits_override=api.models.LimitsOverride(tcp_velocity_limit=500)
+            ),
+        )
 
-    await motion_group.plan(
-        welding_actions, tcp=tcp_name, start_joint_position=(0, -np.pi / 2, np.pi / 2, 0, 0, 0)
+    weld = api.models.MotionSettings(
+        limits_override=api.models.LimitsOverride(tcp_velocity_limit=30),
+        blending=api.models.BlendingPosition(position_zone_radius=10),
     )
+
+    # Every motion of the routine is checked against the collision setup of its motion group setup
+    setup = await motion_group.get_setup(tcp_name)
+    setup.collision_setups = {collision_setup_id: collision_setup}
+    home = [0, -np.pi / 2, np.pi / 2, 0, 0, 0]
+
+    routine = command_routine(
+        "welding",
+        motion_group=motion_group.id,
+        tcp=tcp_name,
+        motion_group_setup=setup,
+        start_joint_position=home,
+        commands=[
+            # First seam
+            collision_free(at(seam1_approach, tcp_name), api.models.MidpointInsertionAlgorithm()),
+            move_linear(at(seam1_start, tcp_name), settings=weld),
+            move_linear(at(seam1_end, tcp_name), settings=weld),
+            move_linear(at(seam1_departure, tcp_name), settings=weld),
+            # Move to second seam
+            collision_free(at(seam2_approach, tcp_name), api.models.RRTConnectAlgorithm()),
+            # Second seam with collision checking
+            move_linear(at(seam2_start, tcp_name), settings=weld),
+            move_linear(at(seam2_end, tcp_name), settings=weld),
+            move_linear(at(seam2_departure, tcp_name), settings=weld),
+            collision_free(joint_position(home), api.models.RRTConnectAlgorithm()),
+        ],
+    )
+
+    await controller.plan_routine(routine)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,18 @@
 import nova
 from nova import Nova, api, run_program
-from nova.actions import cartesian_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp
 from nova.types import Pose
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
 
 
 async def build_and_store_collision_world(
@@ -170,14 +180,29 @@ async def test(ctx: nova.ProgramContext):
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
 
-    actions = [
-        cartesian_ptp(target=target_pose, collision_setup=collision_setup),
-        cartesian_ptp(target=current_pose, collision_setup=collision_setup),
-    ]
+    # The motion group setup carries the collision setups every motion of the routine is
+    # checked against.
+    setup = await motion_group.get_setup(tcp)
+    setup.collision_setups = {collision_setup_id: collision_setup}
 
-    joint_trajectory = await motion_group.plan(actions=actions, tcp=tcp)
+    routine = command_routine(
+        "collision-setup",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=setup,
+        start_joint_position=list(await motion_group.joints()),
+        default_motion_settings=api.models.MotionSettings(
+            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
+        ),
+        commands=[
+            move_cartesian_ptp(at(target_pose, tcp)),
+            move_cartesian_ptp(at(current_pose, tcp)),
+        ],
+    )
 
-    await motion_group.execute(joint_trajectory, tcp, actions)
+    plan = await controller.plan_routine(routine)
+
+    await controller.execute_routine(routine, plan)
 
 
 if __name__ == "__main__":

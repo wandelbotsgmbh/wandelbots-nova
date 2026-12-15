@@ -2,8 +2,8 @@ import asyncio
 
 import nova
 from nova import api, run_program
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
 from nova.types import Pose
 
 TOOL_ASSET = "nova_rerun_bridge/example_data/tool.stl"
@@ -64,8 +64,27 @@ async def test(ctx: nova.ProgramContext):
         current_pose = await motion_group.tcp_pose(tcp_id)
         target_pose = current_pose @ Pose((0, 0, 1, 0, 0, 0))
 
-        actions = [joint_ptp(home_joints), cartesian_ptp(target_pose), joint_ptp(home_joints)]
-        await motion_group.plan(actions, tcp_id)
+        routine = command_routine(
+            "visualize-tool",
+            motion_group=motion_group.id,
+            tcp=tcp_id,
+            motion_group_setup=await motion_group.get_setup(tcp_id),
+            start_joint_position=list(home_joints),
+            commands=[
+                move_joint_ptp(list(home_joints)),
+                move_cartesian_ptp(
+                    api.models.InlinePose(
+                        pose=target_pose.to_api_model(),
+                        frame=api.models.WorldFrameReference(),
+                        tcp=tcp_id,
+                        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+                    )
+                ),
+                move_joint_ptp(list(home_joints)),
+            ],
+        )
+        # The viewer draws the planned routine with the tool mesh on the "vacuum" TCP
+        await controller.plan_routine(routine)
 
 
 if __name__ == "__main__":

@@ -1,15 +1,36 @@
 import asyncio
-from typing import cast
 
 import numpy as np
 import rerun as rr
 
 import nova
 from nova import Nova, api, run_program
-from nova.actions.motions import Motion, cartesian_ptp, collision_free
 from nova.cell import virtual_controller
+from nova.command_routines import (
+    CommandRoutineError,
+    command_routine,
+    generated_motion,
+    move_cartesian_ptp,
+)
 from nova.program import ProgramPreconditions
-from nova.types import MotionSettings, Pose
+from nova.types import Pose
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
+
+
+def speed(tcp_velocity: float) -> api.models.MotionSettings:
+    """Motion settings that limit the TCP velocity, in mm/s."""
+    return api.models.MotionSettings(
+        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity)
+    )
 
 
 async def build_collision_world(
@@ -142,19 +163,39 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
     collision_setup = await store_collision_setups_api.get_stored_collision_setup(
         cell="cell", setup=collision_scene_id
     )
+    setup = await motion_group.get_setup(tcp)
+    start_joints = [0, -np.pi / 2, np.pi / 2, 0, 0, 0]
+
+    def routine(name: str, start: list[float], commands: list[api.models.Command], scene=None):
+        """A routine planned from ``start``; ``scene`` is the collision setup it is checked against."""
+        return command_routine(
+            name,
+            motion_group=motion_group.id,
+            tcp=tcp,
+            motion_group_setup=setup.model_copy(
+                update={"collision_setups": {collision_scene_id: scene} if scene else None}
+            ),
+            start_joint_position=start,
+            commands=commands,
+        )
+
     # Use default planner to move to the right of the sphere
     home = await motion_group.tcp_pose(tcp)
-    actions = [
-        cartesian_ptp(home, settings=MotionSettings(tcp_velocity_limit=200)),
-        cartesian_ptp(
-            target=Pose((1000, -400, 200, np.pi, 0, 0)),
-            settings=MotionSettings(tcp_velocity_limit=200),
-        ),
-    ]
-
-    joint_trajectory = await motion_group.plan(
-        actions=actions, tcp=tcp, start_joint_position=tuple((0, -np.pi / 2, np.pi / 2, 0, 0, 0))
+    plan = await controller.plan_routine(
+        routine(
+            "to-the-right",
+            start_joints,
+            [
+                move_cartesian_ptp(at(home, tcp), settings=speed(200)),
+                move_cartesian_ptp(
+                    at(Pose((1000, -400, 200, np.pi, 0, 0)), tcp), settings=speed(200)
+                ),
+            ],
+        )
     )
+    assert plan.joint_trajectory is not None
+    right_of_sphere = list(plan.joint_trajectory.joint_positions[-1])
+
     target_pose = Pose((-1500, -400, 200, np.pi, 0, 0))
     rr.log(
         "motion/target_",
@@ -163,40 +204,38 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
 
     # Use default planner to move to the left of the sphere -> this will collide
     # only plan don't move
-    collision_actions = [cartesian_ptp(target=target_pose, collision_setup=collision_setup)]
-
-    for action in collision_actions:
-        cast(Motion, action).settings = MotionSettings(tcp_velocity_limit=200)
-
     try:
-        await motion_group.plan(
-            actions=collision_actions,
-            tcp=tcp,
-            start_joint_position=tuple(joint_trajectory.joint_positions[-1]),
+        await controller.plan_routine(
+            routine(
+                "through-the-sphere",
+                right_of_sphere,
+                [move_cartesian_ptp(at(target_pose, tcp), settings=speed(200))],
+                scene=collision_setup,
+            )
         )
-    except Exception as e:
+    except CommandRoutineError as e:
         print(f"Planning failed, we continue with the collision avoidance: {e}")
 
     # Plan collision free PTP motion around the sphere
-    welding_actions = [
-        collision_free(
-            target=target_pose,
-            collision_setup=collision_setup,
-            settings=MotionSettings(tcp_velocity_limit=30),
-            algorithm=api.models.RRTConnectAlgorithm(),
-            # optionally enforce a tcp orientation
-            # constraints=[
-            #     api.models.DirectionConstraint(
-            #         world=[0.0, 0.0, 1.0], tcp=[0.0, 0.0, -1.0], tolerance=0.05
-            #     )
-            # ],
+    await controller.plan_routine(
+        routine(
+            "around-the-sphere",
+            right_of_sphere,
+            [
+                generated_motion(
+                    at(target_pose, tcp),
+                    api.models.MotionGenerator(
+                        algorithm=api.models.RRTConnectAlgorithm()
+                        # optionally enforce a tcp orientation
+                        # constraint=api.models.DirectionConstraint(
+                        #     world=[0.0, 0.0, 1.0], tcp=[0.0, 0.0, -1.0], tolerance=0.05
+                        # ),
+                    ),
+                    settings=speed(30),
+                )
+            ],
+            scene=collision_setup,
         )
-    ]
-
-    await motion_group.plan(
-        actions=welding_actions,
-        tcp=tcp,
-        start_joint_position=tuple(joint_trajectory.joint_positions[-1]),
     )
 
 

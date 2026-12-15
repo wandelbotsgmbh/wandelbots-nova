@@ -58,8 +58,8 @@ Create a file, e.g. `programs/hello_robot.py`:
 ```python
 import nova
 from nova import api
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
 from nova.types import Pose
 
 
@@ -87,15 +87,34 @@ async def hello_robot(ctx: nova.ProgramContext, offset: float = 100.0):
     controller = await cell.controller("ur10e")
     motion_group = controller[0]
 
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp = (await motion_group.tcp_names())[0]
     current_pose = await motion_group.tcp_pose(tcp)
-    target_pose = current_pose @ Pose((offset, 0, 0, 0, 0, 0))
+    target_pose = api.models.InlinePose(
+        pose=(current_pose @ Pose((offset, 0, 0, 0, 0, 0))).to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
 
-    actions = [joint_ptp(home_joints), cartesian_ptp(target_pose), joint_ptp(home_joints)]
+    routine = command_routine(
+        "hello-robot",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        default_motion_settings=api.models.MotionSettings(
+            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)  # mm/s
+        ),
+        commands=[
+            move_joint_ptp(home_joints),
+            move_cartesian_ptp(target_pose),
+            move_joint_ptp(home_joints),
+        ],
+    )
 
-    trajectory = await motion_group.plan(actions, tcp)
-    await motion_group.execute(trajectory, tcp, actions=actions)
+    # NOVA plans the routine and runs it; the call returns once the robot is done
+    await controller.execute_routine(routine)
 ```
 
 Key points:

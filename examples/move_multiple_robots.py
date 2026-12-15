@@ -12,22 +12,47 @@ import asyncio
 
 import nova
 from nova import Controller, api, run_program
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
 from nova.types import Pose
+
+
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
 
 
 async def move_robot(controller: Controller):
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp_names = await motion_group.tcp_names()
     tcp = tcp_names[0]
 
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
-    actions = [joint_ptp(home_joints), cartesian_ptp(target_pose), joint_ptp(home_joints)]
+    routine = command_routine(
+        "move-robot",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        default_motion_settings=api.models.MotionSettings(
+            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
+        ),
+        commands=[
+            move_joint_ptp(home_joints),
+            move_cartesian_ptp(at(target_pose, tcp)),
+            move_joint_ptp(home_joints),
+        ],
+    )
 
-    await motion_group.plan_and_execute(actions=actions, tcp=tcp)
+    # Each controller runs its routine; the routines of both robots run at the same time.
+    await controller.execute_routine(routine)
 
 
 @nova.program(

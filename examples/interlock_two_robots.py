@@ -54,10 +54,10 @@ import math
 
 import nova
 from nova import Controller, api, run_program
-from nova.actions import cartesian_ptp, joint_ptp
-from nova.cell import virtual_controller
+from nova.cell import MotionGroup, virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
 from nova.interlock import InterlockClient, LockId, RobotOwnership
-from nova.types import MotionSettings, Pose
+from nova.types import Pose
 
 ROBOT_A = "interlock-a"
 ROBOT_B = "interlock-b"
@@ -90,7 +90,9 @@ SHARED_ZONE = LockId.of(ROBOT_A, ROBOT_B, 1)
 CYCLES = 10
 
 # TCP velocity limit for every motion, in mm/s.
-SPEED = MotionSettings(tcp_velocity_limit=1000)
+SPEED = api.models.MotionSettings(
+    limits_override=api.models.LimitsOverride(tcp_velocity_limit=1000)
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s")
 log = logging.getLogger("interlock_example")
@@ -162,6 +164,32 @@ async def place_robot(ctx: nova.ProgramContext, cell_id: str, name: str) -> None
     raise TimeoutError(f"{name} did not come back after the mounting change")
 
 
+def at(pose: Pose, tcp: str) -> api.models.InlinePose:
+    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
+    return api.models.InlinePose(
+        pose=pose.to_api_model(),
+        frame=api.models.WorldFrameReference(),
+        tcp=tcp,
+        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
+    )
+
+
+async def move(
+    controller: Controller, motion_group: MotionGroup, tcp: str, command: api.models.Command
+) -> None:
+    """Run one motion as a command routine, starting where the robot is now."""
+    routine = command_routine(
+        "interlock-move",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=list(await motion_group.joints()),
+        default_motion_settings=SPEED,
+        commands=[command],
+    )
+    await controller.execute_routine(routine)
+
+
 async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
     """One robot's program: approach, visit the meeting point, retreat, repeated."""
     motion_group = controller[0]
@@ -180,7 +208,7 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
 
     approach = turned_by(APPROACH_ANGLE)  # 45° toward the partner, still clear of the zone
 
-    await motion_group.plan_and_execute([joint_ptp(home, settings=SPEED)], tcp=tcp)
+    await move(controller, motion_group, tcp, move_joint_ptp(home))
 
     # The meeting point keeps the home pose's orientation — flange pointing down.
     orientation = (await motion_group.tcp_pose(tcp)).to_tuple()[3:]
@@ -196,28 +224,26 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
 
     for cycle in range(1, CYCLES + 1):
         # The approach point does not touch the shared zone and needs no lock.
-        await motion_group.plan_and_execute([joint_ptp(approach, settings=SPEED)], tcp=tcp)
+        await move(controller, motion_group, tcp, move_joint_ptp(approach))
         if cycle == 1:
             await _check_turn_direction(motion_group, tcp, locks.robot)
 
         # Rule 1 — everything this step needs, in one call, robot stationary at
         # the approach point.  `acquire` blocks until the zone is free; only
-        # then is the motion to the meeting point planned.
+        # then is the routine to the meeting point planned.
         log.info("[%s] cycle %d: at approach, requesting %s", locks.robot, cycle, SHARED_ZONE.key)
         async with locks.hold([SHARED_ZONE], label=f"cycle {cycle}") as grant:
             log.info("[%s] cycle %d: moving to the meeting point", locks.robot, cycle)
-            await motion_group.plan_and_execute(
-                [cartesian_ptp(meeting_point, settings=SPEED)], tcp=tcp
-            )
+            await move(controller, motion_group, tcp, move_cartesian_ptp(at(meeting_point, tcp)))
             # … the actual work at the meeting point happens here …
-            await motion_group.plan_and_execute([joint_ptp(approach, settings=SPEED)], tcp=tcp)
+            await move(controller, motion_group, tcp, move_joint_ptp(approach))
             log.info(
                 "[%s] cycle %d: back at approach, releasing %s", locks.robot, cycle, grant.keys
             )
         # Rule 2 — the clean exit above is the release.  Had anything raised
         # inside the block, the lock would still be held now.
 
-        await motion_group.plan_and_execute([joint_ptp(home, settings=SPEED)], tcp=tcp)
+        await move(controller, motion_group, tcp, move_joint_ptp(home))
 
     log.info("[%s] done, holding %s", locks.robot, locks.held or "nothing")
 
