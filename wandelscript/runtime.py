@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import AsyncIterable, Callable, Coroutine, Generator, Iterator, Mapping
+from collections.abc import AsyncIterable, Callable, Coroutine, Generator, Mapping
 from contextlib import contextmanager
 from functools import singledispatch
 from math import inf, isinf
@@ -234,7 +234,7 @@ class ExecutionContext:
         return self.call_stack.current_frame
 
     @contextmanager
-    def new_call_frame(self, store: Store, init_locals: dict) -> Iterator[None]:
+    def new_call_frame(self, store: Store, init_locals: dict) -> Generator[None, None, None]:
         self.call_stack.push(store.descent(init_vars=init_locals))
         yield
         self.call_stack.pop()

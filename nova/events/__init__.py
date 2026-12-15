@@ -62,7 +62,7 @@ class CycleDevice(OutputDevice, Device):
         super().__init__()
         self._cycle = Cycle(cell=cell)
 
-    async def write(self, key, _):  # ty: ignore[invalid-method-override]
+    async def write(self, key, _):  # ty: ignore[lost-keyword-for-regular-parameter]
         if hasattr(self._cycle, key):
             method = getattr(self._cycle, key)
             await method()
@@ -312,16 +312,16 @@ class BaseCycleEvent(BaseModel, ABC):
 
 
 class CycleStartedEvent(BaseCycleEvent):
-    event_type: Literal["cycle_started"] = "cycle_started"
+    event_type: Literal["cycle_started"] = "cycle_started"  # ty: ignore[incompatible-mutable-override]
 
 
 class CycleFinishedEvent(BaseCycleEvent):
-    event_type: Literal["cycle_finished"] = "cycle_finished"
+    event_type: Literal["cycle_finished"] = "cycle_finished"  # ty: ignore[incompatible-mutable-override]
     duration_ms: int = Field(..., description="Cycle duration in milliseconds")
 
 
 class CycleFailedEvent(BaseCycleEvent):
-    event_type: Literal["cycle_failed"] = "cycle_failed"
+    event_type: Literal["cycle_failed"] = "cycle_failed"  # ty: ignore[incompatible-mutable-override]
     reason: str = Field(..., description="Human-readable explanation of failure")
 
 

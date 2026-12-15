@@ -222,14 +222,14 @@ def make_client(kv: FakeKV, robot: str, owner: RobotOwnership | None = None) -> 
     client = InterlockClient(owner or held_owner(robot), create_bucket=False)
     client._run_id = f"run-{robot}"
     client._kv = kv  # ty: ignore[invalid-assignment]
-    client._keys = kv.keys  # ty: ignore[invalid-assignment]
+    client._keys = kv.keys
     return client
 
 
 def make_operator(kv: FakeKV) -> InterlockOperator:
     operator = InterlockOperator(None, cell="testcell", create_bucket=False)
     operator._kv = kv  # ty: ignore[invalid-assignment]
-    operator._keys = kv.keys  # ty: ignore[invalid-assignment]
+    operator._keys = kv.keys
     return operator
 
 

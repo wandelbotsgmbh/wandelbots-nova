@@ -1,5 +1,5 @@
-import asyncio
 import functools
+import inspect
 import logging
 import time
 from abc import ABC
@@ -28,7 +28,7 @@ class _Interceptor:
         if not callable(original_attr):
             return original_attr
 
-        if asyncio.iscoroutinefunction(original_attr):
+        if inspect.iscoroutinefunction(original_attr):
 
             @functools.wraps(original_attr)
             async def async_wrapper(*args, **kwargs):
@@ -69,7 +69,7 @@ class _Interceptor:
 def _intercept(api_instance: T, gateway: "ApiGateway") -> T:
     # we ignore the type error here because
     # we want the return type to be the same as the original api instance to not break typing support
-    return _Interceptor(api_instance, gateway)  # ty: ignore[invalid-return-type]
+    return _Interceptor(api_instance, gateway)  # ty: ignore[invalid-explicit-return]
 
 
 class ApiGateway:

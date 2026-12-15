@@ -31,7 +31,7 @@ class DatasetPose(api.models.DatasetPose):
     # `from_attributes` lets an `api.models.DatasetPose` be validated into this type as-is.
     model_config = ConfigDict(from_attributes=True)
 
-    pose: Pose
+    pose: Pose  # ty: ignore[incompatible-attribute-override]
 
     _tree: FrameTree | None = PrivateAttr(default=None)
 
@@ -67,7 +67,7 @@ class DatasetFrame(api.models.DatasetFrame):
 
     model_config = ConfigDict(from_attributes=True)
 
-    pose: Pose
+    pose: Pose  # ty: ignore[incompatible-attribute-override]
 
     _tree: FrameTree | None = PrivateAttr(default=None)
 

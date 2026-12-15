@@ -200,7 +200,7 @@ async def test_crashed_owner_is_taken_over_and_its_locks_recovered():
     await restarted.claim()
     locks = restarted.client()
     locks._kv = locks_kv  # ty: ignore[invalid-assignment]
-    locks._keys = locks_kv.keys  # ty: ignore[invalid-assignment]
+    locks._keys = locks_kv.keys
     released = await locks.release_all(include_previous_runs=True)  # robot at home
 
     assert sorted(released) == sorted(lock.key for lock in SET)

@@ -13,7 +13,7 @@ import shutil
 import socket
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 
 import pytest
 
@@ -30,7 +30,7 @@ def _free_port() -> int:
 
 
 @contextlib.contextmanager
-def nats_server_url(*args: str) -> Iterator[str]:
+def nats_server_url(*args: str) -> Generator[str, None, None]:
     """Run ``nats-server`` on a free port for the duration; skip if it is not installed."""
     if NATS_SERVER is None:
         pytest.skip("nats-server binary not installed")
