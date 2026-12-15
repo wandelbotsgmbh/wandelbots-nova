@@ -179,7 +179,7 @@ output-format = "concise"
 include = ["tests/**", "wandelscript/tests/**", "**/test_*.py"]
 
 [tool.ty.overrides.rules]
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
 invalid-argument-type = "ignore"
 not-subscriptable = "ignore"
 unknown-argument = "ignore"
@@ -197,10 +197,10 @@ include = ["wandelscript/**"]
 
 [tool.ty.overrides.rules]
 invalid-argument-type = "ignore"
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
 invalid-await = "ignore"
-invalid-return-type = "ignore"
-call-non-callable = "ignore"
+invalid-explicit-return = "ignore"
+not-callable = "ignore"
 unused-type-ignore-comment = "ignore"
 
 # novapolicy/nats/protocol.py is a verbatim copy of an out-of-repo source of
@@ -223,7 +223,7 @@ include = ["examples/**", "nova_rerun_bridge/examples/**", "novapolicy/examples/
 
 [tool.ty.overrides.rules]
 invalid-argument-type = "ignore"
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
 not-subscriptable = "ignore"
 missing-argument = "ignore"
 
