@@ -639,7 +639,7 @@ class UrdfRobotVisualizer:
     def _log_structure_once(self) -> None:
         """Log geometry and the link tree, which never change."""
         if not self._logged_structure:
-            self._tree.log_urdf_to_recording(self._recording)
+            self._tree.log_to_recording(self._recording)
             self._hide_loader_collision()
             self._logged_structure = True
 
