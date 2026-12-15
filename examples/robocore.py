@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from math import pi
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 import nova
 from nova import Controller, api, run_program
@@ -171,6 +172,49 @@ async def move_to_initial_positions(
     await asyncio.gather(*tasks)
 
 
+def is_mounted(description: api.models.MotionGroupDescription, pos: RobotPosition) -> bool:
+    """Whether the robot reports ``pos``'s mounting and its TCPs, i.e. is up with it."""
+    mounting = description.mounting
+    if mounting is None or not description.tcps:
+        return False
+    orientation = Rotation.from_rotvec(list(mounting.orientation)).as_matrix()
+    return bool(
+        np.allclose(list(mounting.position), pos.mounting, atol=1e-3)
+        and np.allclose(
+            orientation, Rotation.from_euler("xyz", pos.orientation).as_matrix(), atol=1e-6
+        )
+    )
+
+
+async def mount(
+    ctx: nova.ProgramContext, cell_id: str, robot: Controller, pos: RobotPosition
+) -> None:
+    """Mount ``robot`` at ``pos`` unless it is mounted there, and wait until it is back."""
+    motion_group = robot[pos.motion_group_id]
+    if is_mounted(await motion_group.get_description(), pos):
+        return
+    await ctx.nova.api.virtual_robot_setup_api.set_virtual_controller_mounting(
+        cell=cell_id,
+        controller=robot.id,
+        motion_group=motion_group.id,
+        coordinate_system=api.models.CoordinateSystem(
+            coordinate_system="world",
+            name="mounting",
+            position=pos.mounting,
+            orientation=pos.orientation,
+            orientation_type=api.models.OrientationType.EULER_ANGLES_EXTRINSIC_XYZ,
+        ),
+    )
+    async with asyncio.timeout(120):
+        while True:
+            await asyncio.sleep(1)
+            try:
+                if is_mounted(await motion_group.get_description(), pos):
+                    return
+            except api.ApiException:
+                pass  # restarting
+
+
 def calculate_handover_orientation(
     base_pos: api.models.Vector3d, handover_pos: tuple[float, ...], is_receiver: bool = False
 ) -> tuple[float, float, float]:
@@ -205,13 +249,13 @@ def calculate_handover_orientation(
             virtual_controller(
                 name="fanuc",
                 manufacturer=api.models.Manufacturer.FANUC,
-                type="fanuc-lrmate200id_7l",
+                type="fanuc-lr_mate_200iD7L",
             ),
             virtual_controller(
                 name="kuka", manufacturer=api.models.Manufacturer.KUKA, type="kuka-kr6_r700_2"
             ),
             virtual_controller(
-                name="abb", manufacturer=api.models.Manufacturer.ABB, type="abb-irb1200_7"
+                name="abb", manufacturer=api.models.Manufacturer.ABB, type="abb-irb1200_07_7"
             ),
             virtual_controller(
                 name="yaskawa", manufacturer=api.models.Manufacturer.YASKAWA, type="yaskawa-gp7"
@@ -229,27 +273,14 @@ async def main(ctx: nova.ProgramContext):
     abb = await cell.controller("abb")
     yaskawa = await cell.controller("yaskawa")
 
-    # Set robot mountings
-    for robot, pos in [
-        (fanuc, ROBOT_POSITIONS["FANUC"]),
-        (kuka, ROBOT_POSITIONS["KUKA"]),
-        (abb, ROBOT_POSITIONS["ABB"]),
-        (yaskawa, ROBOT_POSITIONS["YASKAWA"]),
-    ]:
-        await ctx.nova.api.virtual_robot_setup_api.set_virtual_controller_mounting(
-            cell=cell.id,
-            controller=robot.id,
-            motion_group=f"{pos.motion_group_id}@{robot.id}",
-            coordinate_system=api.models.CoordinateSystem(
-                coordinate_system="world",
-                name="mounting",
-                position=pos.mounting,
-                orientation=pos.orientation,
-                orientation_type=api.models.OrientationType.EULER_ANGLES_EXTRINSIC_XYZ,
-            ),
-        )
-
-    await asyncio.sleep(3)  # Wait for setup
+    # Set robot mountings. A new mounting restarts the virtual robot, so it is written only when
+    # it differs, and then the robot is waited for until it reports the new mounting.
+    await asyncio.gather(
+        mount(ctx, cell.id, fanuc, ROBOT_POSITIONS["FANUC"]),
+        mount(ctx, cell.id, kuka, ROBOT_POSITIONS["KUKA"]),
+        mount(ctx, cell.id, abb, ROBOT_POSITIONS["ABB"]),
+        mount(ctx, cell.id, yaskawa, ROBOT_POSITIONS["YASKAWA"]),
+    )
 
     robots = {"FANUC": fanuc, "KUKA": kuka, "ABB": abb, "YASKAWA": yaskawa}
     robot_sequence = ["FANUC", "KUKA", "YASKAWA", "ABB", "FANUC"]  # Complete circle
