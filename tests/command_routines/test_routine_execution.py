@@ -24,6 +24,7 @@ from nova.core.nats_state import ReconnectSignal
 from nova.core.nova import Nova
 from nova.datasets import DatasetError, DatasetNotFoundError
 from nova.types import Pose
+from nova.viewers import PlannedMotion, Viewer, get_viewer_manager
 
 pytestmark = pytest.mark.asyncio
 
@@ -249,6 +250,72 @@ class TestPlanRoutine:
         assert raised.value.failure.command_index == 1
         assert raised.value.failure.error_location_on_trajectory == 1.12
         assert raised.value.failure.joint_trajectory == failure.joint_trajectory
+
+
+class _RecordingViewer(Viewer):
+    def __init__(self):
+        self.plans: list[PlannedMotion] = []
+
+    def configure(self, nova):
+        pass
+
+    def cleanup(self):
+        pass
+
+    async def log_plan(self, plan: PlannedMotion) -> None:
+        self.plans.append(plan)
+
+
+@pytest.fixture
+def viewer():
+    """A viewer active for this test only."""
+    viewer = _RecordingViewer()
+    manager = get_viewer_manager()
+    manager.activate_viewer(viewer)
+    yield viewer
+    manager.cleanup_viewer(viewer)
+
+
+class TestViewers:
+    async def test_the_plan_is_shown_on_the_motion_group_it_runs_on(
+        self, controller, routines_api, viewer
+    ):
+        routine = _routine(tcp="Flange")
+
+        plan = await controller.plan_routine(routine, motion_group=_OTHER_MG)
+
+        [shown] = viewer.plans
+        assert shown.motion_group.id == _OTHER_MG
+        assert shown.tcp == "Flange"
+        assert shown.trajectory == plan.joint_trajectory
+        assert shown.error is None
+
+    async def test_a_routine_planned_to_run_is_shown(self, controller, routines_api, viewer):
+        await controller.start_routine(_routine())
+
+        assert len(viewer.plans) == 1
+
+    async def test_a_given_plan_is_not_shown_again(self, controller, routines_api, viewer):
+        plan = await controller.plan_routine(_routine())
+
+        await controller.start_routine(_routine(), plan)
+
+        assert len(viewer.plans) == 1
+
+    async def test_a_planning_failure_is_shown(self, controller, routines_api, viewer):
+        failure = api.models.CommandRoutineFailure(
+            code=api.models.CommandRoutineErrorCode.PLANNING_FAILED,
+            message="Command 0 (motion_command) cannot be planned",
+            command_index=0,
+        )
+        routines_api.plan_command_routine.side_effect = api.ApiException(status=422, data=failure)
+
+        with pytest.raises(CommandRoutineError) as raised:
+            await controller.plan_routine(_routine())
+
+        [shown] = viewer.plans
+        assert shown.error is raised.value
+        assert shown.failure == failure
 
 
 class TestStartRoutine:

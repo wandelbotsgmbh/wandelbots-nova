@@ -383,7 +383,7 @@ class TestViewerManager:
 
     @pytest.mark.asyncio
     async def test_log_planning_success(self):
-        """Should log planning success to all viewers."""
+        """Should pass the plan of an action list to all viewers."""
         manager = ViewerManager()
         viewer1 = AsyncMock(spec=Viewer)
         viewer2 = AsyncMock(spec=Viewer)
@@ -401,22 +401,18 @@ class TestViewerManager:
             mock_actions, mock_trajectory, mock_tcp, mock_motion_group
         )
 
-        viewer1.log_planning_success.assert_called_once_with(
-            actions=mock_actions,
-            trajectory=mock_trajectory,
-            tcp=mock_tcp,
-            motion_group=mock_motion_group,
-        )
-        viewer2.log_planning_success.assert_called_once_with(
-            actions=mock_actions,
-            trajectory=mock_trajectory,
-            tcp=mock_tcp,
-            motion_group=mock_motion_group,
-        )
+        for viewer in (viewer1, viewer2):
+            viewer.log_plan.assert_awaited_once()
+            plan = viewer.log_plan.await_args.args[0]
+            assert plan.actions == mock_actions
+            assert plan.trajectory is mock_trajectory
+            assert plan.tcp == mock_tcp
+            assert plan.motion_group is mock_motion_group
+            assert plan.error is None
 
     @pytest.mark.asyncio
     async def test_log_planning_failure(self):
-        """Should log planning failures to all viewers."""
+        """Should pass the failed plan of an action list to all viewers."""
         manager = ViewerManager()
         viewer1 = AsyncMock(spec=Viewer)
         viewer2 = AsyncMock(spec=Viewer)
@@ -432,12 +428,13 @@ class TestViewerManager:
 
         await manager.log_planning_failure(mock_actions, mock_error, mock_tcp, mock_motion_group)
 
-        viewer1.log_planning_failure.assert_called_once_with(
-            actions=mock_actions, error=mock_error, tcp=mock_tcp, motion_group=mock_motion_group
-        )
-        viewer2.log_planning_failure.assert_called_once_with(
-            actions=mock_actions, error=mock_error, tcp=mock_tcp, motion_group=mock_motion_group
-        )
+        for viewer in (viewer1, viewer2):
+            viewer.log_plan.assert_awaited_once()
+            plan = viewer.log_plan.await_args.args[0]
+            assert plan.actions == mock_actions
+            assert plan.error is mock_error
+            assert plan.tcp == mock_tcp
+            assert plan.motion_group is mock_motion_group
 
     @pytest.mark.asyncio
     async def test_error_handling_continues_on_failure(self):
@@ -447,7 +444,7 @@ class TestViewerManager:
         viewer2 = AsyncMock(spec=Viewer)
 
         # Make viewer1 raise an exception
-        viewer1.log_planning_success.side_effect = Exception("Test error")
+        viewer1.log_plan.side_effect = Exception("Test error")
 
         manager.register_viewer(viewer1)
         manager.register_viewer(viewer2)
@@ -464,8 +461,8 @@ class TestViewerManager:
         )
 
         # Verify both viewers were called
-        viewer1.log_planning_success.assert_called_once()
-        viewer2.log_planning_success.assert_called_once()
+        viewer1.log_plan.assert_called_once()
+        viewer2.log_plan.assert_called_once()
 
     def test_configure_viewers_error_propagation(self):
         """Should propagate exceptions from viewer configure calls."""

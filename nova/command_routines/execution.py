@@ -151,14 +151,43 @@ async def plan_routine(
     sent = _to_send(scope, routine, _motion_group_id(motion_group))
     _check_supported(routine)
     try:
-        return await scope.api.command_routines_api.plan_command_routine(
+        plan = await scope.api.command_routines_api.plan_command_routine(
             cell=scope.cell,
             plan_command_routine_request=api.models.PlanCommandRoutineRequest(
                 command_routine=sent, controller=scope.controller
             ),
         )
     except api.ApiException as exc:
-        raise error_from_api_exception(exc) from exc
+        error = error_from_api_exception(exc)
+        await _show_in_viewers(scope, sent, error=error)
+        raise error from exc
+    await _show_in_viewers(scope, sent, plan=plan)
+    return plan
+
+
+async def _show_in_viewers(
+    scope: ControllerScope,
+    routine: CommandRoutine,
+    plan: api.models.PlanCommandRoutineResponse | None = None,
+    error: CommandRoutineError | None = None,
+) -> None:
+    """Show the plan of ``routine``, or why planning it failed, in the active viewers."""
+    from nova.viewers import get_viewer_manager
+
+    viewers = get_viewer_manager()
+    if not viewers.has_active_viewers or routine.motion_group is None:
+        return
+    from nova.cell.motion_group import MotionGroup
+    from nova.viewers.plan import from_routine
+
+    motion_group = MotionGroup(
+        api_client=scope.api,
+        cell=scope.cell,
+        controller_id=scope.controller,
+        motion_group_id=routine.motion_group.id,
+        nats_client=scope.nats,
+    )
+    await viewers.log_plan(from_routine(routine, motion_group, plan=plan, error=error))
 
 
 async def start_routine(

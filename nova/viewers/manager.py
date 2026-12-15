@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from nova.api import models
     from nova.cell.motion_group import MotionGroup
     from nova.core.nova import Nova
+    from nova.viewers.plan import PlannedMotion
 
 from .base import Viewer
 
@@ -80,6 +81,15 @@ class ViewerManager:
         self._viewers.clear()
         self._run_viewers.set(())
 
+    async def log_plan(self, plan: PlannedMotion) -> None:
+        """Show a plan, of an action list or of a command routine, in all active viewers."""
+        for viewer in self.active_viewers:
+            try:
+                await viewer.log_plan(plan)
+            except Exception as e:
+                # Don't fail planning if logging fails
+                logger.warning("Failed to log plan to viewer: %s", e)
+
     async def log_planning_success(
         self,
         actions: Sequence[Action],
@@ -87,15 +97,10 @@ class ViewerManager:
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log successful planning results to all active viewers."""
-        for viewer in self.active_viewers:
-            try:
-                await viewer.log_planning_success(
-                    actions=actions, trajectory=trajectory, tcp=tcp, motion_group=motion_group
-                )
-            except Exception as e:
-                # Don't fail planning if logging fails
-                logger.warning("Failed to log planning results to viewer: %s", e)
+        """Log successful planning results of an action list to all active viewers."""
+        from nova.viewers.plan import from_actions
+
+        await self.log_plan(from_actions(actions, motion_group, tcp, trajectory=trajectory))
 
     async def log_planning_failure(
         self,
@@ -104,15 +109,10 @@ class ViewerManager:
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log planning failure to all active viewers."""
-        for viewer in self.active_viewers:
-            try:
-                await viewer.log_planning_failure(
-                    actions=actions, error=error, tcp=tcp, motion_group=motion_group
-                )
-            except Exception as e:
-                # Don't fail planning if logging fails
-                logger.warning("Failed to log planning error to viewer: %s", e)
+        """Log planning failure of an action list to all active viewers."""
+        from nova.viewers.plan import from_actions
+
+        await self.log_plan(from_actions(actions, motion_group, tcp, error=error))
 
     @property
     def has_active_viewers(self) -> bool:

@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from nova.actions import Action
     from nova.cell.motion_group import MotionGroup
     from nova.core.nova import Nova
+    from nova.viewers.plan import PlanFailure, Target
 
 
 @runtime_checkable
@@ -49,6 +50,17 @@ class NovaRerunBridgeProtocol(Protocol):
         """Log actions to the viewer."""
         ...
 
+    async def log_targets(
+        self,
+        targets: list[Target],
+        show_connection: bool = False,
+        show_labels: bool = False,
+        motion_group: Optional[MotionGroup] = None,
+        tcp: Optional[str] = None,
+    ) -> None:
+        """Log the targets of a plan to the viewer."""
+        ...
+
     async def log_trajectory(
         self,
         trajectory: api.models.JointTrajectory,
@@ -69,8 +81,6 @@ class NovaRerunBridgeProtocol(Protocol):
         """Log the coordinate system."""
         ...
 
-    async def log_error_feedback(
-        self, error_feedback: api.models.PlanTrajectoryFailedResponse
-    ) -> None:
+    async def log_error_feedback(self, error_feedback: PlanFailure) -> None:
         """Log error feedback to the viewer."""
         ...
