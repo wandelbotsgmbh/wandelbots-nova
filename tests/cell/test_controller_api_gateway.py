@@ -47,7 +47,7 @@ async def test_closing_a_controller_does_not_close_the_shared_gateway():
         nonlocal closed
         closed = True
 
-    nova.api.close = spy  # ty: ignore[invalid-assignment]
+    nova.api.close = spy
 
     await controller.close()
     assert closed is False, "controller closed a gateway it does not own"

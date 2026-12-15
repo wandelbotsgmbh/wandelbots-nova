@@ -259,7 +259,7 @@ class OPCUAClient:
         mapped_input_argument_values = []
         for i, argument in enumerate(required_arguments):
             data_type_identifier = argument.DataType.Identifier
-            mapped_input_argument_values.append(Variant(args[i], VariantType(data_type_identifier)))
+            mapped_input_argument_values.append(Variant(args[i], VariantType(data_type_identifier)))  # ty: ignore[invalid-argument-type]
         return mapped_input_argument_values
 
     async def get_node(self, key: str) -> asyncua.Node:

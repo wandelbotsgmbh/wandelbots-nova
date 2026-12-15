@@ -1,5 +1,4 @@
 import argparse
-import asyncio
 import inspect
 import json
 import logging
@@ -91,9 +90,9 @@ class Program(BaseModel, Generic[Parameters, Return]):
         params = list(signature.parameters.values())
         if not params or params[0].name != "ctx":
             raise TypeError(
-                f"Program function '{value.__name__}' must have 'ctx' as its first parameter. "  # ty: ignore[unresolved-attribute]
+                f"Program function '{value.__name__}' must have 'ctx' as its first parameter. "  # ty: ignore[missing-attribute]
                 "Define it as 'async def "
-                f"{value.__name__}(ctx, ...):'."  # ty: ignore[unresolved-attribute]
+                f"{value.__name__}(ctx, ...):'."  # ty: ignore[missing-attribute]
             )
 
         # If ctx is untyped, annotate it with NovaProgramContext for better introspection
@@ -102,7 +101,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
             annotations.setdefault("ctx", ProgramContext)
             value.__annotations__ = annotations
 
-        program_id = value.__name__  # ty: ignore[unresolved-attribute]
+        program_id = value.__name__  # ty: ignore[missing-attribute]
         docstring = parse_docstring(value.__doc__ or "")
         description = docstring.description
 
@@ -568,8 +567,8 @@ def program(
         function: Callable[Parameters, Return],
     ) -> Program[Parameters, Coroutine[Any, Any, Return]]:
         # Validate that the function is async
-        if not asyncio.iscoroutinefunction(function):
-            raise TypeError(f"Program function '{function.__name__}' must be async")  # ty: ignore[unresolved-attribute]
+        if not inspect.iscoroutinefunction(function):
+            raise TypeError(f"Program function '{function.__name__}' must be async")  # ty: ignore[missing-attribute]
 
         program_obj = Program.validate(function)
         if id:

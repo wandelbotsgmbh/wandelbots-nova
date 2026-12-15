@@ -33,7 +33,7 @@ gates them on one cell's IO.
 
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import asynccontextmanager
-from typing import Self
+from typing import Self, cast
 
 from nova import api
 from nova.actions.io import WriteAction, io_write
@@ -212,8 +212,8 @@ class MultiMotionGroupBuilder:
     """
 
     def __init__(self, motion_groups: Mapping[str, MotionGroup] | Iterable[MotionGroup]):
-        self._motion_groups = (
-            dict(motion_groups)
+        self._motion_groups: dict[str, MotionGroup] = (
+            dict(cast("Mapping[str, MotionGroup]", motion_groups))
             if isinstance(motion_groups, Mapping)
             else {motion_group.id: motion_group for motion_group in motion_groups}
         )

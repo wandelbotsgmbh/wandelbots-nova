@@ -148,7 +148,7 @@ async def returns_nothing(ctx: nova.ProgramContext) -> None:
 
 @nova.program
 async def returns_wrong_type(ctx: nova.ProgramContext) -> _PickResult:
-    return "not a pick result"  # ty: ignore[invalid-return-type]
+    return "not a pick result"  # ty: ignore[invalid-explicit-return]
 
 
 @nova.program

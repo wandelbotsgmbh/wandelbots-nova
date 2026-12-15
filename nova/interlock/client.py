@@ -69,7 +69,7 @@ import contextlib
 import logging
 import random
 import uuid
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncGenerator, Iterable, Sequence
 from typing import TYPE_CHECKING
 
 import nats
@@ -800,7 +800,7 @@ class InterlockClient(_LockBucket):
         timeout: float = 120.0,
         label: str = "",
         request_id: str | None = None,
-    ) -> AsyncIterator[Grant]:
+    ) -> AsyncGenerator[Grant, None]:
         """``async with`` wrapper around :meth:`acquire` / :meth:`release`.
 
         Releases **only on a clean exit** of the block.  On an exception or a

@@ -61,8 +61,8 @@ class Linear(Motion):
 
     """
 
-    type: Literal["linear"] = "linear"
-    target: Pose
+    type: Literal["linear"] = "linear"  # ty: ignore[incompatible-mutable-override]
+    target: Pose  # ty: ignore[incompatible-mutable-override]
 
     def to_api_model(self):
         """Serialize the model to the API model
@@ -118,8 +118,8 @@ class CartesianPTP(Motion):
 
     """
 
-    type: Literal["cartesian_ptp"] = "cartesian_ptp"
-    target: api.models.ConstrainedPose | Pose
+    type: Literal["cartesian_ptp"] = "cartesian_ptp"  # ty: ignore[incompatible-mutable-override]
+    target: api.models.ConstrainedPose | Pose  # ty: ignore[incompatible-mutable-override]
     constraints: list[api.models.DirectionConstraint] | None = None
 
     @pydantic.model_validator(mode="before")
@@ -232,7 +232,7 @@ class Circular(Motion):
 
     """
 
-    type: Literal["circular"] = "circular"
+    type: Literal["circular"] = "circular"  # ty: ignore[incompatible-mutable-override]
     intermediate: Pose
 
     def to_api_model(self) -> api.models.PathCircle:
@@ -302,7 +302,7 @@ class JointPTP(Motion):
 
     """
 
-    type: Literal["joint_ptp"] = "joint_ptp"
+    type: Literal["joint_ptp"] = "joint_ptp"  # ty: ignore[incompatible-mutable-override]
     constraints: list[api.models.DirectionConstraint] | None = None
 
     def to_api_model(self) -> api.models.PathJointPTP | api.models.PathDirectionConstrainedJointPTP:
@@ -377,7 +377,7 @@ class Spline(Motion):
 
     """
 
-    type: Literal["spline"] = "spline"
+    type: Literal["spline"] = "spline"  # ty: ignore[incompatible-mutable-override]
     path_parameter: float = pydantic.Field(1, ge=0)
     time: float | None = pydantic.Field(default=None, ge=0)
 
@@ -434,8 +434,8 @@ class CollisionFreeMotion(Motion):
     CollisionFreeMotion(metas={}, type='collision_free', target=Pose(position=Vector3d(x=1, y=2, z=3), orientation=Vector3d(x=4, y=5, z=6), kinematic_configuration=None), settings=MotionSettings(blending=None, blending_auto=None, blending_radius=None, joint_velocity_limits=None, joint_acceleration_limits=None, joint_jerk_limits=None, tcp_velocity_limit=30.0, tcp_acceleration_limit=None, tcp_jerk_limit=None, tcp_orientation_velocity_limit=None, tcp_orientation_acceleration_limit=None, tcp_orientation_jerk_limit=None, position_zone_radius=None, min_blending_velocity=None), collision_setup=None, constraints=None, algorithm=RRTConnectAlgorithm(algorithm_name='RRTConnectAlgorithm', max_iterations=10000, max_step_size=0.1, adaptive_step_size=True, step_size=None, apply_smoothing=True, apply_blending=True))
     """
 
-    type: Literal["collision_free"] = "collision_free"
-    target: Pose | tuple[float, ...]
+    type: Literal["collision_free"] = "collision_free"  # ty: ignore[incompatible-mutable-override]
+    target: Pose | tuple[float, ...]  # ty: ignore[incompatible-mutable-override]
     settings: MotionSettings = MotionSettings()
     collision_setup: api.models.CollisionSetup | None = None
     constraints: list[api.models.DirectionConstraint] | None = None

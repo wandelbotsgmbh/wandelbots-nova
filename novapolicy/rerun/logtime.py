@@ -12,13 +12,13 @@ import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 _pinned = threading.local()
 
 
 @contextmanager
-def pinned_elapsed(elapsed: float) -> Iterator[None]:
+def pinned_elapsed(elapsed: float) -> Generator[None, None, None]:
     """Stamp everything logged in this block at ``elapsed``, not at "now"."""
     previous = getattr(_pinned, "value", None)
     _pinned.value = elapsed
