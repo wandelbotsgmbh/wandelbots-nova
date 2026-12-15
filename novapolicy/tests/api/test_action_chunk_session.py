@@ -47,7 +47,7 @@ from novapolicy.transport.session import MIN_LEAD_MS, ActionChunkSession, _Playb
 from novapolicy.types import ActionChunkConfig, JoggingNotSupportedError, MotionError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
+    from collections.abc import AsyncGenerator, Callable, Generator, Sequence
     from typing import Any
 
 _SESSION = "novapolicy.transport.session"
