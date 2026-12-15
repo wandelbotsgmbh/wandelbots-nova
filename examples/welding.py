@@ -252,34 +252,73 @@ async def test(ctx: nova.ProgramContext):
         blending=api.models.BlendingPosition(position_zone_radius=10),
     )
 
-    # Every motion of the routine is checked against the collision setup of its motion group setup
+    # A routine checks every motion against the collision setups of its motion group setup.
+    # The torch touches the part while welding, so the moves between the seams are planned with
+    # the collision setup and the seams without it, each phase starting where the last one ended.
     setup = await motion_group.get_setup(tcp_name)
-    setup.collision_setups = {collision_setup_id: collision_setup}
+    checked = setup.model_copy(update={"collision_setups": {collision_setup_id: collision_setup}})
     home = [0, -np.pi / 2, np.pi / 2, 0, 0, 0]
 
-    routine = command_routine(
-        "welding",
-        motion_group=motion_group.id,
-        tcp=tcp_name,
-        motion_group_setup=setup,
-        start_joint_position=home,
-        commands=[
-            # First seam
-            collision_free(at(seam1_approach, tcp_name), api.models.MidpointInsertionAlgorithm()),
+    async def plan(
+        name: str,
+        start: list[float],
+        commands: list[api.models.Command],
+        motion_group_setup: api.models.MotionGroupSetup,
+    ) -> list[float]:
+        """Let NOVA plan a phase from ``start``; returns the joints it ends at."""
+        planned = await controller.plan_routine(
+            command_routine(
+                name,
+                motion_group=motion_group.id,
+                tcp=tcp_name,
+                motion_group_setup=motion_group_setup,
+                start_joint_position=start,
+                commands=commands,
+            )
+        )
+        assert planned.joint_trajectory is not None
+        return list(planned.joint_trajectory.joint_positions[-1])
+
+    # First seam
+    joints = await plan(
+        "to-seam-1",
+        home,
+        [collision_free(at(seam1_approach, tcp_name), api.models.MidpointInsertionAlgorithm())],
+        checked,
+    )
+    joints = await plan(
+        "seam-1",
+        joints,
+        [
             move_linear(at(seam1_start, tcp_name), settings=weld),
             move_linear(at(seam1_end, tcp_name), settings=weld),
             move_linear(at(seam1_departure, tcp_name), settings=weld),
-            # Move to second seam
-            collision_free(at(seam2_approach, tcp_name), api.models.RRTConnectAlgorithm()),
-            # Second seam with collision checking
+        ],
+        setup,
+    )
+    # Move to second seam
+    joints = await plan(
+        "to-seam-2",
+        joints,
+        [collision_free(at(seam2_approach, tcp_name), api.models.RRTConnectAlgorithm())],
+        checked,
+    )
+    joints = await plan(
+        "seam-2",
+        joints,
+        [
             move_linear(at(seam2_start, tcp_name), settings=weld),
             move_linear(at(seam2_end, tcp_name), settings=weld),
             move_linear(at(seam2_departure, tcp_name), settings=weld),
-            collision_free(joint_position(home), api.models.RRTConnectAlgorithm()),
         ],
+        setup,
     )
-
-    await controller.plan_routine(routine)
+    await plan(
+        "to-home",
+        joints,
+        [collision_free(joint_position(home), api.models.RRTConnectAlgorithm())],
+        checked,
+    )
 
 
 if __name__ == "__main__":
