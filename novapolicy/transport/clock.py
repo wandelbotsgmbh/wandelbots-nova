@@ -6,6 +6,7 @@ One server millisecond is one millisecond of motion: intervals are never rescale
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 import logging
 import time
@@ -41,6 +42,51 @@ def _usable(state_timestamp: datetime | None) -> datetime | None:
     return state_timestamp
 
 
+_ROUND_TRIP_WINDOW = 30
+"""Acknowledgements the round-trip estimate looks back over (about a second at 30 Hz)."""
+
+
+@dataclass
+class RoundTrip:
+    """Time from sending an action chunk request to NOVA acknowledging it, in milliseconds.
+
+    The session clock lags the server by the state stream's one-way delay, and a waypoint takes
+    the other one-way delay to reach NOVA; together they are about this round trip. The estimate
+    is the smallest of the latest samples: queueing only ever adds to a sample. The answer to the
+    session's initialize request gives the first one, before any target is dated; ``0`` until
+    then.
+    """
+
+    _sent: deque[float] = field(default_factory=deque, repr=False)
+    _samples: deque[float] = field(
+        default_factory=lambda: deque(maxlen=_ROUND_TRIP_WINDOW), repr=False
+    )
+    _initialize_sent: float | None = field(default=None, repr=False)
+
+    def initialize_sent(self) -> None:
+        """The session's initialize request left for NOVA; its answer is the first sample,
+        taken before the first target is dated."""
+        self._initialize_sent = time.monotonic()
+
+    def initialize_acknowledged(self) -> None:
+        if self._initialize_sent is not None:
+            self._samples.append((time.monotonic() - self._initialize_sent) * 1000.0)
+            self._initialize_sent = None
+
+    def sent(self) -> None:
+        """An action chunk request left for NOVA."""
+        self._sent.append(time.monotonic())
+
+    def acknowledged(self) -> None:
+        """NOVA acknowledged the oldest request in flight."""
+        if self._sent:
+            self._samples.append((time.monotonic() - self._sent.popleft()) * 1000.0)
+
+    @property
+    def ms(self) -> float:
+        return min(self._samples) if self._samples else 0.0
+
+
 @dataclass
 class JoggingTimeClock:
     """Tracks and extrapolates the server's jogger session clock.
@@ -52,6 +98,9 @@ class JoggingTimeClock:
     synced: bool = False
     max_lookahead_ms: float = 250.0
     """How long the server timer may go unheard before warning that the link stalled."""
+    round_trip: RoundTrip = field(default_factory=RoundTrip)
+    """Request to acknowledgement on the jogging connection: how far "now" may lag the server
+    plus the way to it."""
     _client_start_time: float = field(default=0.0, repr=False)
     _last_server_ts_ms: int = field(default=0, repr=False)
     _last_server_wall: float = field(default=0.0, repr=False)

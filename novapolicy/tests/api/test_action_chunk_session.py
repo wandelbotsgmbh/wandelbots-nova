@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import replace
 from datetime import UTC, datetime
 import itertools
 import logging
@@ -40,9 +41,9 @@ from novapolicy.pipeline.defaults import default_pipeline
 from novapolicy.pipeline.modules.drop_late import DropLate
 from novapolicy.pipeline.modules.hold_padding import HoldPadding
 from novapolicy.transport.action_chunks import PendingChunk
-from novapolicy.transport.clock import ServerMs
+from novapolicy.transport.clock import SINGLE_STEP_MARGIN_MS, ServerMs
 from novapolicy.transport.lifecycle import SessionLifecycle
-from novapolicy.transport.session import MIN_LEAD_MS, ActionChunkSession
+from novapolicy.transport.session import MIN_LEAD_MS, ActionChunkSession, _PlaybackClock
 from novapolicy.types import ActionChunkConfig, JoggingNotSupportedError, MotionError
 
 if TYPE_CHECKING:
@@ -670,6 +671,33 @@ def test_one_step_waypoints_are_spaced_by_the_policy_step_despite_bursty_observa
         due = [session._playback.due_ms(1_800 + k * step, step, 2_200 + k * step) for k in range(5)]
         assert all(d >= 2_200 + k * step for k, d in enumerate(due))
         assert all(0.5 * step < b - a < 1.5 * step for a, b in itertools.pairwise(due))
+
+
+def test_a_one_step_target_stays_a_round_trip_and_the_margin_ahead_of_the_clock(caplog):
+    """The session clock lags the server by one way and the waypoint needs the other to get
+    there. Past ``max_expected_latency_ms`` a one-step target is dated a measured round trip
+    plus the controller's margin after "now", so it still runs (later, with a warning) instead
+    of arriving after it was due, which left the arm standing still."""
+    config = ActionChunkConfig(max_expected_latency_ms=100)
+    with (
+        _built(config=config) as (session, _server),
+        _server_now(session) as now,
+    ):
+        now.return_value = 1_000
+        session._clock.round_trip._samples.append(160.0)
+        pending = PendingChunk(
+            steps=[[0.1] * 6], dt_ms=1000 / 30, lead=True, observed_at_ms=ServerMs(990), sequence=1
+        )
+        with caplog.at_level(logging.WARNING):
+            stamps = session._schedule(pending)[1]
+        assert stamps[0] >= 1_000 + 160 + SINGLE_STEP_MARGIN_MS  # not 990 + 100
+        assert "one-step targets need 237 ms after their observation" in caplog.text
+        assert session._late.held_back == 1
+        # A quick link leaves the configured latency in charge.
+        session._clock.round_trip._samples.clear()
+        session._clock.round_trip._samples.append(10.0)
+        session._playback = _PlaybackClock()
+        assert session._schedule(replace(pending, sequence=2))[1][0] == 990 + 100
 
 
 def test_a_grid_puts_one_step_targets_on_its_multiples_and_leaves_chunks_alone():

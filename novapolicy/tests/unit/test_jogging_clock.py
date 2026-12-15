@@ -20,6 +20,7 @@ from novapolicy.transport.clock import (
     _MAX_DELIVERY_DELAY_MS,
     _STATE_CLOCK_CALIBRATION_SAMPLES,
     JoggingTimeClock,
+    RoundTrip,
 )
 from novapolicy.transport.state import jogging_details
 
@@ -360,3 +361,44 @@ def test_a_controller_without_state_timestamps_still_calibrates(stamp) -> None:
     for _ in range(_STATE_CLOCK_CALIBRATION_SAMPLES):
         clock.observe_state_timestamp(stamp)
     assert clock.state_clock_calibrated is True
+
+
+def test_the_round_trip_is_the_quickest_recent_acknowledgement(manual_time):
+    """Request to acknowledgement, oldest request first; queueing only adds, so the smallest
+    recent sample is the network's own round trip."""
+    round_trip = RoundTrip()
+    assert round_trip.ms == 0.0  # nothing acknowledged yet
+    round_trip.acknowledged()  # an acknowledgement for nothing in flight is ignored
+    assert round_trip.ms == 0.0
+    for delay_s in (0.150, 0.180, 0.140, 0.300):
+        round_trip.sent()
+        manual_time.advance(delay_s)
+        round_trip.acknowledged()
+    assert round_trip.ms == pytest.approx(140.0)
+
+
+def test_requests_in_flight_are_matched_to_acknowledgements_in_order(manual_time):
+    round_trip = RoundTrip()
+    round_trip.sent()
+    manual_time.advance(0.030)
+    round_trip.sent()
+    manual_time.advance(0.120)
+    round_trip.acknowledged()  # the first request: 150 ms
+    manual_time.advance(0.010)
+    round_trip.acknowledged()  # the second: 130 ms
+    assert round_trip.ms == pytest.approx(130.0)
+
+
+def test_the_initialize_answer_gives_the_first_round_trip(manual_time):
+    """Kept apart from the chunk requests, so a server that does not answer it cannot shift
+    every later acknowledgement onto the wrong request."""
+    round_trip = RoundTrip()
+    round_trip.initialize_sent()
+    manual_time.advance(0.170)
+    round_trip.initialize_acknowledged()
+    round_trip.initialize_acknowledged()  # a second answer is ignored
+    assert round_trip.ms == pytest.approx(170.0)
+    round_trip.sent()
+    manual_time.advance(0.120)
+    round_trip.acknowledged()
+    assert round_trip.ms == pytest.approx(120.0)

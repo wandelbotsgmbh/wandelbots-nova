@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from nova import api
 from nova.config import CELL_NAME
 from nova.datasets.exceptions import DatasetError, DatasetNotFoundError
-from nova.datasets.types import Dataset
+from nova.datasets.types import Dataset, DatasetOrigin
 
 if TYPE_CHECKING:
     from nova.core.nova import Nova
@@ -41,6 +41,9 @@ async def fetch(
 ) -> Dataset:
     """Fetch a dataset from the NOVA instance.
 
+    Its command routines can be resolved through NOVA with `CommandRoutine.resolve()`, against
+    the revision fetched.
+
     Args:
         nova: A NOVA instance.
         dataset: Identifier of the dataset to fetch.
@@ -61,7 +64,9 @@ async def fetch(
             f"or newer for datasets. Validation error: {exc}"
         ) from exc
 
-    return Dataset.from_api_model(response)
+    fetched = Dataset.from_api_model(response)
+    fetched._origin = DatasetOrigin(api=nova.api, cell=cell)
+    return fetched
 
 
 async def read(path: PathLike, *, base_dir: Path | None) -> Dataset:

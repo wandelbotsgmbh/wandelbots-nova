@@ -71,6 +71,71 @@ Strong success criteria allow independent iteration. Weak criteria (“make it w
 
 ---
 
+## Contributor setup: agent skills
+
+The development-process skills (`pr`, `ci`, `code-review`, `ticket`) are shared with other
+Wandelbots repositories and maintained in [`wb-int/ndx-skills`](https://github.com/wb-int/ndx-skills).
+**Before contributing with a coding agent, install them locally** (re-run to update to the latest
+release; needs GitHub CLI ≥ 2.90 with access to `wb-int/ndx-skills`):
+
+```bash
+gh api repos/wb-int/ndx-skills/contents/install.sh -H 'Accept: application/vnd.github.raw' \
+  | bash -s -- --hooks dev-loop pr ci code-review ticket
+```
+
+They land in `.agents/skills/` (Copilot, Codex, Cursor, OpenCode) and `.claude/skills/` (Claude)
+and are gitignored. Only the repo-owned skills are tracked: `nova-api-v2` and `nova-ci` (this
+repo's CI map, used together with `ci`). A new repo-specific skill goes in
+`.agents/skills/<skill>/`, gets a relative symlink `.claude/skills/<skill>` and an exception in
+`.gitignore`.
+
+`--hooks dev-loop` (re)installs the agent guardrails, which are tracked: a gate script
+(`.agents/hooks/dev-loop-gate.sh`, needs `jq`) that Claude Code, Codex, Copilot and Cursor run
+before every shell command. It refuses `git add -A`/`.`, `--no-verify` and other hook skips, force
+pushes, `gh pr create` without `--draft`, and a direct `gh pr ready` (use the `pr` skill's
+`ready.sh`). Commit changed hook files after re-running the install. Codex and Copilot CLI only
+load project hooks in trusted folders.
+
+**Changing a shared skill.** Skills whose frontmatter has `metadata.github-repo` are installed
+copies from that repository (`github-path` inside it). Never edit them: the next install or
+`gh skill update` overwrites them. When the user wants the process to work differently, or you find
+a skill wrong or outdated, propose the change as a pull request to that repository, or tell the
+user exactly what to change there. Project-specific additions belong in this file or a repo-owned
+skill.
+
+Repo specifics the shared skills read:
+
+- `ci`: the workflow → local command map and this repo's CI quirks (the motion-group-models bot
+  commit, audit ignores) are in the `nova-ci` skill.
+- `code-review`: Python diffs need no extra standard skill; judge them against the code style in
+  `CLAUDE.md` and the guidelines above.
+- `pr`: PR titles may only use `chore`, `feat` or `fix` (`chore|feat|fix[(NDX-123)][!]: …`);
+  other Conventional Commits types fail the `validate-title` check. This repo has no UI, so PRs
+  rarely need screenshots.
+
+## Jira
+
+Tickets live on `wandelbots.atlassian.net`, project `NDX`. Never use another site. Access Jira
+with [jira-cli](https://github.com/ankitpokhrel/jira-cli) and the API token in the root `.env`
+(`JIRA_EMAIL`, `JIRA_API_TOKEN`; gitignored; see `.env.template`). This repo configures no
+Atlassian MCP server: without a working token, use your own Atlassian MCP setup or let the `ticket`
+skill draft the ticket for copy-paste. Never print or commit the token. The `ticket` skill has the setup and
+commands.
+
+Every change needs a ticket: search `NDX` for one that covers it first, otherwise create one with
+the `ticket` skill. Put its key in the branch name and the PR title scope. Keep the ticket's status
+in step with the work, as part of the step that triggers it:
+
+| Event                                                   | Status                          |
+| ------------------------------------------------------- | ------------------------------- |
+| You start implementing a ticket                         | `Ready`/`Open` → `In Progress`  |
+| Its PR is marked ready for review                       | → `In Test`                     |
+| Its PR is merged                                        | → `Done` (`Closed` in NDX)      |
+
+In NDX each transition is named after its target status. Only move tickets you work on, never
+backwards; a ticket in `In Progress` or later is assigned to the account running the agent
+(`jira me`). If Jira is unreachable, say which ticket is still in which state.
+
 ## NOVA API (v2)
 
 The SDK targets the **released** NOVA API v2. Treat the installed `wandelbots_api_client`
