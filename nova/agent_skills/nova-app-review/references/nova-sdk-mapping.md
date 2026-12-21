@@ -324,7 +324,9 @@ from nova.command_routines import at_distance, move_linear, set_io
 
 commands = [
     move_linear(pick_approach),
-    set_io("gripper_open", True, at=at_distance(50, api.models.AtReference.NEXT)),  # 50 mm before the target
+    set_io(
+        "gripper_open", True, at=at_distance(50, api.models.AtReference.NEXT)
+    ),  # 50 mm before the target
 ]
 ```
 
