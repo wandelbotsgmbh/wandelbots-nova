@@ -238,7 +238,9 @@ async def test(ctx: nova.ProgramContext):
     seam2_departure = seam2_end @ approach_offset
 
     # Collision-free moves between the seams, welding along them with a blended linear move
-    def collision_free(target, algorithm) -> api.models.GeneratedPathMotionCommand:
+    def collision_free(
+        target: api.models.PoseRef, algorithm: api.models.CollisionFreeAlgorithm
+    ) -> api.models.GeneratedPathMotionCommand:
         return generated_motion(
             target,
             api.models.MotionGenerator(algorithm=algorithm),

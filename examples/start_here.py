@@ -11,8 +11,8 @@ Key robotics concepts:
 - Motion groups: Controllable robot parts (usually the arm)
 - TCP (Tool Center Point): The point you control on the robot
 - Command routine: An ordered list of commands (motions, IO writes, waits) that NOVA plans and runs
-- Joint movement (joint_ptp): Move by specifying joint angles in radians
-- Point-to-point movement (cartesian_ptp): Move to a specific position/orientation (x,y,z, rotation angle in radians)
+- Joint movement (move_joint_ptp): Move by specifying joint angles in radians
+- Point-to-point movement (move_cartesian_ptp): Move to a specific position/orientation (x,y,z, rotation angle in radians)
 - Pose: Position (x,y,z) and orientation (rx,ry,rz) in 3D space
 """
 

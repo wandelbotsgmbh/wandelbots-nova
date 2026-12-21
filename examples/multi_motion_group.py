@@ -68,6 +68,9 @@ async def multi_motion_group_trajectory(ctx: nova.ProgramContext):
                 tcp=TCPS[name],
                 motion_group_setup=await group.get_setup(TCPS[name]),
                 start_joint_position=list(await group.joints()),
+                default_motion_settings=api.models.MotionSettings(
+                    limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
+                ),
                 commands=[move_joint_ptp(list(samples[name][0]))],
             )
         )

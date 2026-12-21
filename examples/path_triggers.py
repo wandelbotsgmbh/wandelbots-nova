@@ -48,9 +48,10 @@ CONTROLLER_NAME = "kuka"
 # exists on your controller (KUKA controllers expose e.g. "OUT#1").
 TRIGGER_IO = "OUT#1"
 
-# Measured from the start of the motion, or back from its target.
-START = api.models.AtReference.PREVIOUS
-TARGET = api.models.AtReference.NEXT
+# A trigger counts from the motion's start (the boundary with the PREVIOUS motion) or back from
+# its target (the boundary with the NEXT one).
+PREVIOUS = api.models.AtReference.PREVIOUS
+NEXT = api.models.AtReference.NEXT
 
 virtual_kuka = virtual_controller(
     name=CONTROLLER_NAME, manufacturer=api.models.Manufacturer.KUKA, type="kuka-kr240_r2900"
@@ -110,17 +111,17 @@ async def main(ctx: nova.ProgramContext) -> None:
             set_io(TRIGGER_IO, False),
             # --- home -> p1: raise the output 0.3 s after the move starts.
             move_cartesian_ptp(at(p1, tcp), settings=fast),
-            set_io(TRIGGER_IO, True, at=at_time(0.3, START)),
+            set_io(TRIGGER_IO, True, at=at_time(0.3, PREVIOUS)),
             # --- p1 -> p2: drop it 50 mm into the move.
             move_cartesian_ptp(at(p2, tcp), settings=fast),
-            set_io(TRIGGER_IO, False, at=at_distance(50, START)),
+            set_io(TRIGGER_IO, False, at=at_distance(50, PREVIOUS)),
             # --- p2 -> p3: raise it 50 mm before reaching p3.
             move_cartesian_ptp(at(p3, tcp), settings=fast),
-            set_io(TRIGGER_IO, True, at=at_distance(50, TARGET)),
+            set_io(TRIGGER_IO, True, at=at_distance(50, NEXT)),
             # --- p3 -> home: drop it halfway, raise it 0.3 s before arriving home.
             move_joint_ptp(home_joints, settings=normal),
             set_io(TRIGGER_IO, False, at=at_path_fraction(0.5)),
-            set_io(TRIGGER_IO, True, at=at_time(0.3, TARGET)),
+            set_io(TRIGGER_IO, True, at=at_time(0.3, NEXT)),
         ],
     )
 

@@ -166,7 +166,12 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
     setup = await motion_group.get_setup(tcp)
     start_joints = [0, -np.pi / 2, np.pi / 2, 0, 0, 0]
 
-    def routine(name: str, start: list[float], commands: list[api.models.Command], scene=None):
+    def routine(
+        name: str,
+        start: list[float],
+        commands: list[api.models.Command],
+        scene: api.models.CollisionSetup | None = None,
+    ):
         """A routine planned from ``start``; ``scene`` is the collision setup it is checked against."""
         return command_routine(
             name,

@@ -40,7 +40,7 @@ UR = "ur-pause-example"
 ENABLE_IO = {KUKA: "OUT#900", UR: "digital_out[0]"}
 
 
-def motion_enable_signal(io: str) -> api.models.PauseOnIOCommand:
+def pause_while_disabled(io: str) -> api.models.PauseOnIOCommand:
     """Pause the robot while ``io`` reads False, from the start of the routine on."""
     return pause_on_io(
         api.models.IOConditionExpression(
@@ -111,7 +111,7 @@ async def main(ctx: ProgramContext):
             start_joint_position=joints,
             commands=[
                 # Pause while the signal is low and drive on once it is back.
-                motion_enable_signal(ENABLE_IO[controller.id]),
+                pause_while_disabled(ENABLE_IO[controller.id]),
                 move_joint_ptp(target, settings=slow),
             ],
         )

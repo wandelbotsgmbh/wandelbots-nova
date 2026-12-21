@@ -182,8 +182,9 @@ async def test(ctx: nova.ProgramContext):
 
     # The motion group setup carries the collision setups every motion of the routine is
     # checked against.
-    setup = await motion_group.get_setup(tcp)
-    setup.collision_setups = {collision_setup_id: collision_setup}
+    setup = (await motion_group.get_setup(tcp)).model_copy(
+        update={"collision_setups": {collision_setup_id: collision_setup}}
+    )
 
     routine = command_routine(
         "collision-setup",

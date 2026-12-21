@@ -124,6 +124,9 @@ async def merge_trajectories(ctx: nova.ProgramContext):
             tcp=tcp,
             motion_group_setup=await motion_group.get_setup(tcp),
             start_joint_position=list(await motion_group.joints()),
+            default_motion_settings=api.models.MotionSettings(
+                limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
+            ),
             commands=[move_joint_ptp(start_joints)],
         )
     )
