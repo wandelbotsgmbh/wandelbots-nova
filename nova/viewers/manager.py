@@ -100,7 +100,13 @@ class ViewerManager:
         """Log successful planning results of an action list to all active viewers."""
         from nova.viewers.plan import from_actions
 
-        await self.log_plan(from_actions(actions, motion_group, tcp, trajectory=trajectory))
+        try:
+            plan = from_actions(actions, motion_group, tcp, trajectory=trajectory)
+        except Exception as e:
+            # Don't fail planning if logging fails
+            logger.warning("Failed to log plan to viewer: %s", e)
+            return
+        await self.log_plan(plan)
 
     async def log_planning_failure(
         self,
@@ -112,7 +118,13 @@ class ViewerManager:
         """Log planning failure of an action list to all active viewers."""
         from nova.viewers.plan import from_actions
 
-        await self.log_plan(from_actions(actions, motion_group, tcp, error=error))
+        try:
+            plan = from_actions(actions, motion_group, tcp, error=error)
+        except Exception as e:
+            # Don't fail planning if logging fails
+            logger.warning("Failed to log plan to viewer: %s", e)
+            return
+        await self.log_plan(plan)
 
     @property
     def has_active_viewers(self) -> bool:

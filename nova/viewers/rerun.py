@@ -236,7 +236,11 @@ class Rerun(Viewer):
             )
 
             collision_setups = dict(plan.collision_setups)
-            if plan.trajectory is not None and plan.trajectory.joint_positions and plan.tcp:
+            if (
+                plan.trajectory is not None
+                and plan.trajectory.joint_positions
+                and plan.tcp is not None
+            ):
                 # Downsample trajectory for visualization performance
                 # Uses adaptive sampling that keeps more points at high-curvature regions
                 await self._bridge.log_trajectory(

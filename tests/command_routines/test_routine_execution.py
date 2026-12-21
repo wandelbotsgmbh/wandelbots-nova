@@ -277,6 +277,37 @@ def viewer():
 
 
 class TestViewers:
+    async def test_without_a_viewer_nothing_is_built_for_one(self, controller, monkeypatch):
+        built = Mock()
+        monkeypatch.setattr("nova.cell.motion_group.MotionGroup", built)
+
+        await controller.plan_routine(_routine())
+
+        built.assert_not_called()
+
+    async def test_a_plan_that_cannot_be_shown_is_still_returned(
+        self, controller, routines_api, viewer, monkeypatch
+    ):
+        monkeypatch.setattr("nova.viewers.plan.from_routine", Mock(side_effect=RuntimeError("no")))
+
+        plan = await controller.plan_routine(_routine())
+
+        assert plan.command_routine == "routine"
+        assert viewer.plans == []
+
+    async def test_a_planning_failure_that_cannot_be_shown_raises_novas_error(
+        self, controller, routines_api, viewer, monkeypatch
+    ):
+        monkeypatch.setattr("nova.viewers.plan.from_routine", Mock(side_effect=RuntimeError("no")))
+        failure = api.models.CommandRoutineFailure(
+            code=api.models.CommandRoutineErrorCode.PLANNING_FAILED,
+            message="Command 0 (motion_command) cannot be planned",
+        )
+        routines_api.plan_command_routine.side_effect = api.ApiException(status=422, data=failure)
+
+        with pytest.raises(CommandRoutineError, match="cannot be planned"):
+            await controller.plan_routine(_routine())
+
     async def test_the_plan_is_shown_on_the_motion_group_it_runs_on(
         self, controller, routines_api, viewer
     ):
