@@ -120,22 +120,33 @@ async def palletize(ctx: nova.ProgramContext):
     pallet = rebind_pallet_frame(ctx.dataset)
     slots = [pallet @ slot for slot in pallet_grid()]
 
-    # Fast moves use the routine's default settings; `with_settings` slows down the moves near
-    # the part. The gripper switches where the robot stands, between two moves.
+    # Fast moves use the routine's default settings; `with_settings` slows down the moves of a
+    # pick and of a place, and leaves the gripper's commands in between as they are. The
+    # gripper switches where the robot stands, between two moves.
     commands: list[api.models.Command] = [set_io(GRIPPER_IO, False), move_joint_ptp(home)]
     for place in slots:
         above = place @ RETREAT
         commands += [
             move_cartesian_ptp(at(pick @ RETREAT, tcp)),
-            *with_settings(slow, [move_linear(at(pick, tcp))]),
-            set_io(GRIPPER_IO, True),
-            wait_for_time(GRIPPER_MS),
-            *with_settings(slow, [move_linear(at(pick @ RETREAT, tcp))]),
+            *with_settings(
+                slow,
+                [
+                    move_linear(at(pick, tcp)),
+                    set_io(GRIPPER_IO, True),
+                    wait_for_time(GRIPPER_MS),
+                    move_linear(at(pick @ RETREAT, tcp)),
+                ],
+            ),
             move_cartesian_ptp(at(above, tcp)),
-            *with_settings(slow, [move_linear(at(place, tcp))]),
-            set_io(GRIPPER_IO, False),
-            wait_for_time(GRIPPER_MS),
-            *with_settings(slow, [move_linear(at(above, tcp))]),
+            *with_settings(
+                slow,
+                [
+                    move_linear(at(place, tcp)),
+                    set_io(GRIPPER_IO, False),
+                    wait_for_time(GRIPPER_MS),
+                    move_linear(at(above, tcp)),
+                ],
+            ),
         ]
     commands.append(move_joint_ptp(home))
 

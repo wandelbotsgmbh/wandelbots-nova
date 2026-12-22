@@ -12,7 +12,7 @@ Prerequisites:
   - test_int: Integer type
 - Run this example script
     e.g. uv run python examples/signals.py
-- The robot moves, sets 'test_bool' to True and waits at the target until 'test_bool' is False.
+- The robot sets 'test_bool' to True, moves and waits at the target until 'test_bool' is False.
 - Navigate to the signals application and update the value of 'test_bool' to False: the robot
   moves back and the script completes.
 """
@@ -80,7 +80,8 @@ async def main(ctx: nova.ProgramContext) -> None:
             limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
         ),
         commands=[
-            set_io("test_bool", False, io_origin=api.models.IOOrigin.BUS_IO),
+            # Written where the robot starts, so it is set long before the wait reads it
+            set_io("test_bool", True, io_origin=api.models.IOOrigin.BUS_IO),
             move_cartesian_ptp(
                 api.models.InlinePose(
                     pose=target_pose.to_api_model(),
@@ -89,7 +90,6 @@ async def main(ctx: nova.ProgramContext) -> None:
                     kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
                 )
             ),
-            set_io("test_bool", True, io_origin=api.models.IOOrigin.BUS_IO),
             # NOVA holds the robot here until test_bool is False; `timeout_ms` would fail the
             # run, naming this command, if it took longer.
             wait_for_io(test_bool_is_false),
@@ -97,7 +97,7 @@ async def main(ctx: nova.ProgramContext) -> None:
         ],
     )
 
-    print("the robot sets test_bool to True and waits at the target until it is False...")
+    print("the robot sets test_bool to True, moves and waits at the target until it is False...")
     await controller.execute_routine(routine)
     print("test_bool is now False, the robot is back.")
 

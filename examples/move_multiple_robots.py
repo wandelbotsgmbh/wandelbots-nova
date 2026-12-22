@@ -85,18 +85,15 @@ async def move_multiple_robots(ctx: nova.ProgramContext):
     robots = [ur5, ur10]
     routines = await asyncio.gather(*(routine_for(robot) for robot in robots))
 
-    # Plan both first, so the robots start right after each other instead of one planning time
-    # apart. Each controller runs its own routine; `start_routine` returns once NOVA accepted
-    # the run, and the runs are awaited together.
+    # Plan both first, so both robots start at once instead of one planning time apart; each
+    # controller then runs its plan without planning again. If one run fails, the task group
+    # cancels the other `execute_routine`, which stops that robot too.
     plans = await asyncio.gather(
         *(robot.plan_routine(routine) for robot, routine in zip(robots, routines))
     )
-    runs = [
-        await robot.start_routine(routine, plan)
-        for robot, routine, plan in zip(robots, routines, plans)
-    ]
-    for run in await asyncio.gather(*runs):
-        print(f"{run.controller}: run {run.run} {run.state.value}")
+    async with asyncio.TaskGroup() as group:
+        for robot, routine, plan in zip(robots, routines, plans):
+            group.create_task(robot.execute_routine(routine, plan))
 
 
 if __name__ == "__main__":

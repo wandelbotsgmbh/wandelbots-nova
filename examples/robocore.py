@@ -120,13 +120,14 @@ async def plan_step(
 
 
 async def run_together(*steps: Step) -> None:
-    """Start the planned steps of several robots back to back, then wait until all are done.
+    """Run the planned steps of several robots at the same time and wait until all are done.
 
-    Planning happens before: the robots start within the time it takes NOVA to accept each run,
-    not one robot's planning time apart.
+    They were planned before, so the robots start at once, not one planning time apart. If one
+    run fails, the task group cancels the others, which stops those robots too.
     """
-    runs = [await step.controller.start_routine(step.routine, step.plan) for step in steps]
-    await asyncio.gather(*runs)
+    async with asyncio.TaskGroup() as group:
+        for step in steps:
+            group.create_task(step.controller.execute_routine(step.routine, step.plan))
 
 
 async def pick_and_pass_cube(
@@ -320,9 +321,10 @@ async def main(ctx: nova.ProgramContext):
         )
 
         # Step 4: Next robot places cube and returns home
-        await run_together(
-            await pick_and_pass_cube(next_robot, next_pos, "place_cube", next_pos.motion_group_id)
+        place = await pick_and_pass_cube(
+            next_robot, next_pos, "place_cube", next_pos.motion_group_id
         )
+        await next_robot.execute_routine(place.routine, place.plan)
 
         await asyncio.sleep(1)  # Small delay between transfers
 

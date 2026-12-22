@@ -17,7 +17,8 @@ from nova.types import Pose
 """
 Simple example to demonstrate how to add a welding part to the collision world and move the robot to a two seams.
 
-The torch is a digital output the routine switches on at the start of each seam and off at its end.
+The torch is a digital output the routines switch on at the start of each seam and off at its end.
+The example only plans; it prints where NOVA placed the torch switches on the planned trajectory.
 """
 
 # The torch's digital output on the UR controller
@@ -306,7 +307,7 @@ async def test(ctx: nova.ProgramContext):
     )
 
     def seam(start: Pose, end: Pose, departure: Pose) -> list[api.models.Command]:
-        """Weld from ``start`` to ``end``: the torch burns exactly along the seam."""
+        """Weld from ``start`` to ``end``, with the torch on from the seam start to the seam end."""
         return [
             move_linear(at(start, tcp_name), settings=weld),
             set_io(TORCH_IO, True),  # at the seam start, when the weld motion begins

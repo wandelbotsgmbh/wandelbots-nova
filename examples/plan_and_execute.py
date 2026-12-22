@@ -1,5 +1,5 @@
 """
-Example: Plan a command routine, then execute the plan.
+Example: Plan a command routine, then execute the plan and follow the run on NATS.
 
 Prerequisites:
 - Create an NOVA instance
@@ -122,30 +122,39 @@ async def plan_and_execute(ctx: nova.ProgramContext):
 
     # NOVA runs the plan without planning again. `start_routine` returns once NOVA accepted the
     # run, while the robot moves; `await run` waits until it has completed (`execute_routine`
-    # does both in one call).
+    # does both in one call and stops the run if the call fails or is cancelled).
     run = await controller.start_routine(routine, plan)
 
-    # NOVA publishes the run on NATS whenever it changes: its state, the command it is at and
-    # where on the planned trajectory it is. NATS does not replay messages, so this sees the run
-    # from the moment it subscribes.
+    # While the run moves, NOVA publishes it on NATS about every 100 ms: its state, the command
+    # it is at and where on the planned trajectory it is. NATS does not replay messages, so this
+    # sees the run from the moment it subscribes; each command is printed when first seen.
+    seen: set[int] = set()
+
     async def on_update(message) -> None:
         update = api.models.CommandRoutineRun.model_validate_json(message.data)
         index = update.current_command_index
-        if index is not None and update.current_location is not None:
-            command = routine.commands[index]
-            print(
-                f"run {update.state.value}: command {index} ({command.type}), "
-                f"location {update.current_location:.2f}"
-            )
+        if index is None or index in seen or update.current_location is None:
+            return
+        seen.add(index)
+        print(
+            f"command {index} ({routine.commands[index].type}) "
+            f"at location {update.current_location:.2f}"
+        )
 
-    subscription = await nova.nats.subscribe(
-        f"nova.v2.cells.{cell.cell_id}.controllers.{controller.id}.command-routines.runs.{run.run}",
-        cb=on_update,
-    )
     try:
-        completed = await run
-    finally:
-        await subscription.unsubscribe()
+        subscription = await nova.nats.subscribe(
+            f"nova.v2.cells.{cell.cell_id}.controllers.{controller.id}"
+            f".command-routines.runs.{run.run}",
+            cb=on_update,
+        )
+        try:
+            completed = await run
+        finally:
+            await subscription.unsubscribe()
+    except BaseException:
+        # Unlike `execute_routine`, a started run goes on when its caller fails or is cancelled
+        await run.stop()
+        raise
     print(f"run {completed.run} {completed.state.value}")
 
     # Read and write IO values

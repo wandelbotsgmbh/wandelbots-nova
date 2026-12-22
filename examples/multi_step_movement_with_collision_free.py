@@ -3,7 +3,8 @@ Example: Perform a multi-step command routine with a collision-free motion and a
 
 A command routine mixes motions with explicit paths and motions whose path NOVA generates:
 `generated_motion` asks NOVA for a collision-free path to the target, checked against the
-collision setups of the routine's motion group setup (here only the robot itself).
+collision setups of the routine's motion group setup (here the safety setup the controller
+reports: the robot, its tool and the safety zones).
 
 Prerequisites:
 - Create an NOVA instance
