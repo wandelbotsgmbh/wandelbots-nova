@@ -12,8 +12,8 @@ from pathlib import Path
 import nova
 from nova import api, run_program
 from nova.cell import MultiMotionGroup, virtual_controller
-from nova.types import MotionSettings
 from nova.command_routines import command_routine, move_joint_ptp
+from nova.types import MotionSettings
 
 CONTROLLER = "kuka"
 ROBOT, POSITIONER = f"0@{CONTROLLER}", f"1@{CONTROLLER}"

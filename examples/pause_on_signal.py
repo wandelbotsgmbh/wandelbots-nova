@@ -30,9 +30,9 @@ from math import pi
 
 from nova import Controller, ProgramContext, api, program, run_program
 from nova.cell import virtual_controller
-from nova.types import MotionSettings
 from nova.command_routines import command_routine, io_value, move_joint_ptp, pause_on_io
 from nova.program import ProgramPreconditions
+from nova.types import MotionSettings
 
 KUKA = "kuka-pause-example"
 UR = "ur-pause-example"
