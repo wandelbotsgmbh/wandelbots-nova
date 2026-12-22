@@ -5,12 +5,23 @@ import trimesh
 import nova
 from nova import Nova, api, run_program
 from nova.cell import virtual_controller
-from nova.command_routines import command_routine, generated_motion, joint_position, move_linear
+from nova.command_routines import (
+    command_routine,
+    generated_motion,
+    joint_position,
+    move_linear,
+    set_io,
+)
 from nova.types import Pose
 
 """
 Simple example to demonstrate how to add a welding part to the collision world and move the robot to a two seams.
+
+The torch is a digital output the routine switches on at the start of each seam and off at its end.
 """
+
+# The torch's digital output on the UR controller
+TORCH_IO = "tool_out[0]"
 
 
 def at(pose: Pose, tcp: str) -> api.models.InlinePose:
@@ -279,6 +290,11 @@ async def test(ctx: nova.ProgramContext):
             )
         )
         assert planned.joint_trajectory is not None
+        # The plan says where on the trajectory each command happens, e.g. the torch switches
+        for placed in planned.commands:
+            if isinstance(placed.command, api.models.SetIOCommand):
+                state = "on" if placed.command.io_value.value else "off"
+                print(f"{name}: torch {state} at location {placed.location:.2f}")
         return list(planned.joint_trajectory.joint_positions[-1])
 
     # First seam
@@ -288,16 +304,18 @@ async def test(ctx: nova.ProgramContext):
         [collision_free(at(seam1_approach, tcp_name), api.models.MidpointInsertionAlgorithm())],
         checked,
     )
-    joints = await plan(
-        "seam-1",
-        joints,
-        [
-            move_linear(at(seam1_start, tcp_name), settings=weld),
-            move_linear(at(seam1_end, tcp_name), settings=weld),
-            move_linear(at(seam1_departure, tcp_name), settings=weld),
-        ],
-        setup,
-    )
+
+    def seam(start: Pose, end: Pose, departure: Pose) -> list[api.models.Command]:
+        """Weld from ``start`` to ``end``: the torch burns exactly along the seam."""
+        return [
+            move_linear(at(start, tcp_name), settings=weld),
+            set_io(TORCH_IO, True),  # at the seam start, when the weld motion begins
+            move_linear(at(end, tcp_name), settings=weld),
+            set_io(TORCH_IO, False),  # at the seam end
+            move_linear(at(departure, tcp_name), settings=weld),
+        ]
+
+    joints = await plan("seam-1", joints, seam(seam1_start, seam1_end, seam1_departure), setup)
     # Move to second seam
     joints = await plan(
         "to-seam-2",
@@ -305,16 +323,7 @@ async def test(ctx: nova.ProgramContext):
         [collision_free(at(seam2_approach, tcp_name), api.models.RRTConnectAlgorithm())],
         checked,
     )
-    joints = await plan(
-        "seam-2",
-        joints,
-        [
-            move_linear(at(seam2_start, tcp_name), settings=weld),
-            move_linear(at(seam2_end, tcp_name), settings=weld),
-            move_linear(at(seam2_departure, tcp_name), settings=weld),
-        ],
-        setup,
-    )
+    joints = await plan("seam-2", joints, seam(seam2_start, seam2_end, seam2_departure), setup)
     await plan(
         "to-home",
         joints,

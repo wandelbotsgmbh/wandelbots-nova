@@ -1,7 +1,8 @@
 """
 Example: This example shows the usage of Bus IOs in Nova.
-We will demonstrate setting, getting, and waiting for Bus IO values,
-as well as using Bus IOs in a command routine.
+We will demonstrate setting and getting Bus IO values, and using Bus IOs in a command
+routine: the routine writes a Bus IO and the robot waits for one, held by NOVA, before it
+moves on.
 
 Prerequisites:
 - A nova instance
@@ -11,16 +12,24 @@ Prerequisites:
   - test_int: Integer type
 - Run this example script
     e.g. uv run python examples/signals.py
-- You will see the script will hang at the end until the bus io 'test_bool' changes from True to False.
-- Navigate to the signals application and update the value of 'test_bool' to False to see the script complete.
+- The robot moves, sets 'test_bool' to True and waits at the target until 'test_bool' is False.
+- Navigate to the signals application and update the value of 'test_bool' to False: the robot
+  moves back and the script completes.
 """
 
 import nova
 from nova import api, run_program
 from nova.cell import virtual_controller
-from nova.command_routines import command_routine, move_cartesian_ptp, set_io
+from nova.command_routines import (
+    command_routine,
+    io_value,
+    move_cartesian_ptp,
+    move_joint_ptp,
+    set_io,
+    wait_for_io,
+)
 from nova.types.pose import Pose
-from nova.utils.io import IOChange, get_bus_io_value, set_bus_io_value, wait_for_bus_io
+from nova.utils.io import get_bus_io_value, set_bus_io_value
 
 
 @nova.program(
@@ -54,12 +63,19 @@ async def main(ctx: nova.ProgramContext) -> None:
     current_pose = await motion_group.tcp_pose("Flange")
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
 
+    start_joints = list(await motion_group.joints())
+    test_bool_is_false = api.models.IOConditionExpression(
+        io=io_value("test_bool", False),
+        comparator=api.models.Comparator.COMPARATOR_EQUALS,
+        io_origin=api.models.IOOrigin.BUS_IO,
+    )
+
     routine = command_routine(
         "bus-io",
         motion_group=motion_group.id,
         tcp="Flange",
         motion_group_setup=await motion_group.get_setup("Flange"),
-        start_joint_position=list(await motion_group.joints()),
+        start_joint_position=start_joints,
         default_motion_settings=api.models.MotionSettings(
             limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
         ),
@@ -74,26 +90,16 @@ async def main(ctx: nova.ProgramContext) -> None:
                 )
             ),
             set_io("test_bool", True, io_origin=api.models.IOOrigin.BUS_IO),
+            # NOVA holds the robot here until test_bool is False; `timeout_ms` would fail the
+            # run, naming this command, if it took longer.
+            wait_for_io(test_bool_is_false),
+            move_joint_ptp(start_joints),
         ],
     )
 
+    print("the robot sets test_bool to True and waits at the target until it is False...")
     await controller.execute_routine(routine)
-
-    # wait for bus io value
-    def on_change(changes: dict[str, IOChange]) -> bool:
-        if "test_bool" not in changes:
-            return False
-
-        if changes["test_bool"].new_value == False and changes["test_bool"].old_value == True:  # noqa: E712
-            # returning true stops the wait
-            return True
-
-        # continue waiting
-        return False
-
-    print("waiting for test_bool to become False...")
-    await wait_for_bus_io(["test_bool"], on_change=on_change)
-    print("test_bool is now False, waiting stopped.")
+    print("test_bool is now False, the robot is back.")
 
 
 if __name__ == "__main__":

@@ -55,7 +55,12 @@ import math
 import nova
 from nova import Controller, api, run_program
 from nova.cell import MotionGroup, virtual_controller
-from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
+from nova.command_routines import (
+    CommandRoutine,
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+)
 from nova.interlock import InterlockClient, LockId, RobotOwnership
 from nova.types import Pose
 
@@ -174,26 +179,31 @@ def at(pose: Pose, tcp: str) -> api.models.InlinePose:
     )
 
 
-async def move(
-    controller: Controller, motion_group: MotionGroup, tcp: str, command: api.models.Command
-) -> None:
-    """Run one motion as a command routine, starting where the robot is now."""
-    routine = command_routine(
-        "interlock-move",
+def routine(
+    name: str,
+    motion_group: MotionGroup,
+    tcp: str,
+    setup: api.models.MotionGroupSetup,
+    start: list[float],
+    commands: list[api.models.Command],
+) -> CommandRoutine:
+    """A routine of ``motion_group`` that starts at the joints ``start``."""
+    return command_routine(
+        name,
         motion_group=motion_group.id,
         tcp=tcp,
-        motion_group_setup=await motion_group.get_setup(tcp),
-        start_joint_position=list(await motion_group.joints()),
+        motion_group_setup=setup,
+        start_joint_position=start,
         default_motion_settings=SPEED,
-        commands=[command],
+        commands=commands,
     )
-    await controller.execute_routine(routine)
 
 
 async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
     """One robot's program: approach, visit the meeting point, retreat, repeated."""
     motion_group = controller[0]
     tcp = (await motion_group.tcp_names())[0]
+    setup = await motion_group.get_setup(tcp)
     # Home = base joint at 0, arm along the base X axis, i.e. along world +Y,
     # away from the partner.  Defined, not measured: the robot may still be
     # turned from an earlier run, and "wherever I am now" is not a home pose.
@@ -208,11 +218,42 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
 
     approach = turned_by(APPROACH_ANGLE)  # 45° toward the partner, still clear of the zone
 
-    await move(controller, motion_group, tcp, move_joint_ptp(home))
+    to_home = routine(
+        "to-home",
+        motion_group,
+        tcp,
+        setup,
+        list(await motion_group.joints()),
+        [move_joint_ptp(home)],
+    )
+    await controller.execute_routine(to_home)
 
     # The meeting point keeps the home pose's orientation — flange pointing down.
     orientation = (await motion_group.tcp_pose(tcp)).to_tuple()[3:]
     meeting_point = Pose((*MEETING_POINT, *orientation))
+
+    # Every cycle moves the same way, so its three routines are planned once, before the first
+    # cycle. Each cycle only runs the plans: nothing is planned while the robot waits for the
+    # zone or holds it, so it holds the zone exactly as long as it takes to move there and back.
+    approach_routine = routine(
+        "approach", motion_group, tcp, setup, home, [move_joint_ptp(approach)]
+    )
+    visit = routine(
+        "visit-meeting-point",
+        motion_group,
+        tcp,
+        setup,
+        approach,
+        [
+            move_cartesian_ptp(at(meeting_point, tcp)),
+            # … the actual work at the meeting point happens here …
+            move_joint_ptp(approach),
+        ],
+    )
+    retreat = routine("retreat", motion_group, tcp, setup, approach, [move_joint_ptp(home)])
+    approach_plan, visit_plan, retreat_plan = await asyncio.gather(
+        *(controller.plan_routine(r) for r in (approach_routine, visit, retreat))
+    )
 
     # Rule 3 — at home the arm points away from the partner, i.e. is known to
     # be outside the zone, so any lock a previous run of this robot left behind
@@ -224,26 +265,24 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
 
     for cycle in range(1, CYCLES + 1):
         # The approach point does not touch the shared zone and needs no lock.
-        await move(controller, motion_group, tcp, move_joint_ptp(approach))
+        await controller.execute_routine(approach_routine, approach_plan)
         if cycle == 1:
             await _check_turn_direction(motion_group, tcp, locks.robot)
 
         # Rule 1 — everything this step needs, in one call, robot stationary at
         # the approach point.  `acquire` blocks until the zone is free; only
-        # then is the routine to the meeting point planned.
+        # then does the robot run its planned visit of the meeting point.
         log.info("[%s] cycle %d: at approach, requesting %s", locks.robot, cycle, SHARED_ZONE.key)
         async with locks.hold([SHARED_ZONE], label=f"cycle {cycle}") as grant:
             log.info("[%s] cycle %d: moving to the meeting point", locks.robot, cycle)
-            await move(controller, motion_group, tcp, move_cartesian_ptp(at(meeting_point, tcp)))
-            # … the actual work at the meeting point happens here …
-            await move(controller, motion_group, tcp, move_joint_ptp(approach))
+            await controller.execute_routine(visit, visit_plan)
             log.info(
                 "[%s] cycle %d: back at approach, releasing %s", locks.robot, cycle, grant.keys
             )
         # Rule 2 — the clean exit above is the release.  Had anything raised
         # inside the block, the lock would still be held now.
 
-        await move(controller, motion_group, tcp, move_joint_ptp(home))
+        await controller.execute_routine(retreat, retreat_plan)
 
     log.info("[%s] done, holding %s", locks.robot, locks.held or "nothing")
 

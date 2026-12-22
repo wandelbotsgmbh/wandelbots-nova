@@ -13,7 +13,12 @@ import asyncio
 import nova
 from nova import Controller, api, run_program
 from nova.cell import virtual_controller
-from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
+from nova.command_routines import (
+    CommandRoutine,
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+)
 from nova.types import Pose
 
 
@@ -27,7 +32,8 @@ def at(pose: Pose, tcp: str) -> api.models.InlinePose:
     )
 
 
-async def move_robot(controller: Controller):
+async def routine_for(controller: Controller) -> CommandRoutine:
+    """A routine of the controller's robot: to a pose 100 mm away and back."""
     motion_group = controller[0]
     home_joints = list(await motion_group.joints())
     tcp_names = await motion_group.tcp_names()
@@ -35,7 +41,7 @@ async def move_robot(controller: Controller):
 
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
-    routine = command_routine(
+    return command_routine(
         "move-robot",
         motion_group=motion_group.id,
         tcp=tcp,
@@ -50,9 +56,6 @@ async def move_robot(controller: Controller):
             move_joint_ptp(home_joints),
         ],
     )
-
-    # Each controller runs its routine; the routines of both robots run at the same time.
-    await controller.execute_routine(routine)
 
 
 @nova.program(
@@ -79,7 +82,21 @@ async def move_multiple_robots(ctx: nova.ProgramContext):
     cell = ctx.nova.cell()
     ur10 = await cell.controller("ur10")
     ur5 = await cell.controller("ur5")
-    await asyncio.gather(move_robot(ur5), move_robot(ur10))
+    robots = [ur5, ur10]
+    routines = await asyncio.gather(*(routine_for(robot) for robot in robots))
+
+    # Plan both first, so the robots start right after each other instead of one planning time
+    # apart. Each controller runs its own routine; `start_routine` returns once NOVA accepted
+    # the run, and the runs are awaited together.
+    plans = await asyncio.gather(
+        *(robot.plan_routine(routine) for robot, routine in zip(robots, routines))
+    )
+    runs = [
+        await robot.start_routine(routine, plan)
+        for robot, routine, plan in zip(robots, routines, plans)
+    ]
+    for run in await asyncio.gather(*runs):
+        print(f"{run.controller}: run {run.run} {run.state.value}")
 
 
 if __name__ == "__main__":

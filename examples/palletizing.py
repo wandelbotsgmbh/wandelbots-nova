@@ -8,6 +8,9 @@ turns every slot into a world pose with a single `@`.
 Because the pallet is only dropped roughly into place, its frame is replaced at runtime with
 what a camera measured. `set_frame()` rebinds it in the in-memory dataset and every slot -
 and anything else taught on the pallet - follows. The grid never changes.
+
+The whole job is one command routine: NOVA plans every move, gripper switch and wait of all
+slots at once, and the robot runs it without stopping to plan.
 """
 
 import numpy as np
@@ -16,7 +19,15 @@ import nova
 from nova import api, run_program
 from nova import datasets as ds
 from nova.cell import virtual_controller
-from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp, move_linear
+from nova.command_routines import (
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+    move_linear,
+    set_io,
+    wait_for_time,
+    with_settings,
+)
 from nova.types import Pose
 
 COLS, ROWS, LAYERS = 4, 3, 2
@@ -26,6 +37,11 @@ APPROACH = 100.0
 # Parts are gripped from above, so the tool points down the pallet's -Z axis.
 GRIP = Pose((0, 0, 0, np.pi, 0, 0))
 RETREAT = Pose((0, 0, -APPROACH, 0, 0, 0))
+
+# The gripper: closed while this output is True. It takes this long to close or open; a cell
+# with a gripper feedback input waits for that instead, with `wait_for_io(..., timeout_ms=...)`.
+GRIPPER_IO = "OUT#2"
+GRIPPER_MS = 200
 
 
 def at(pose: Pose, tcp: str) -> api.models.InlinePose:
@@ -104,18 +120,24 @@ async def palletize(ctx: nova.ProgramContext):
     pallet = rebind_pallet_frame(ctx.dataset)
     slots = [pallet @ slot for slot in pallet_grid()]
 
-    commands: list[api.models.Command] = [move_joint_ptp(home, settings=fast)]
+    # Fast moves use the routine's default settings; `with_settings` slows down the moves near
+    # the part. The gripper switches where the robot stands, between two moves.
+    commands: list[api.models.Command] = [set_io(GRIPPER_IO, False), move_joint_ptp(home)]
     for place in slots:
         above = place @ RETREAT
         commands += [
-            move_cartesian_ptp(at(pick @ RETREAT, tcp), settings=fast),
-            move_linear(at(pick, tcp), settings=slow),
-            move_linear(at(pick @ RETREAT, tcp), settings=slow),
-            move_cartesian_ptp(at(above, tcp), settings=fast),
-            move_linear(at(place, tcp), settings=slow),
-            move_linear(at(above, tcp), settings=slow),
+            move_cartesian_ptp(at(pick @ RETREAT, tcp)),
+            *with_settings(slow, [move_linear(at(pick, tcp))]),
+            set_io(GRIPPER_IO, True),
+            wait_for_time(GRIPPER_MS),
+            *with_settings(slow, [move_linear(at(pick @ RETREAT, tcp))]),
+            move_cartesian_ptp(at(above, tcp)),
+            *with_settings(slow, [move_linear(at(place, tcp))]),
+            set_io(GRIPPER_IO, False),
+            wait_for_time(GRIPPER_MS),
+            *with_settings(slow, [move_linear(at(above, tcp))]),
         ]
-    commands.append(move_joint_ptp(home, settings=fast))
+    commands.append(move_joint_ptp(home))
 
     routine = command_routine(
         "palletize",
@@ -123,6 +145,7 @@ async def palletize(ctx: nova.ProgramContext):
         tcp=tcp,
         motion_group_setup=await motion_group.get_setup(tcp),
         start_joint_position=home,
+        default_motion_settings=fast,
         commands=commands,
     )
 

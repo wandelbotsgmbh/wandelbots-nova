@@ -119,8 +119,34 @@ async def plan_and_execute(ctx: nova.ProgramContext):
 
     # NOVA plans the whole routine; the plan holds the joint trajectory, e.g. to inspect it
     plan = await controller.plan_routine(routine)
-    # NOVA runs the plan without planning again; the call returns once the run has completed
-    await controller.execute_routine(routine, plan)
+
+    # NOVA runs the plan without planning again. `start_routine` returns once NOVA accepted the
+    # run, while the robot moves; `await run` waits until it has completed (`execute_routine`
+    # does both in one call).
+    run = await controller.start_routine(routine, plan)
+
+    # NOVA publishes the run on NATS whenever it changes: its state, the command it is at and
+    # where on the planned trajectory it is. NATS does not replay messages, so this sees the run
+    # from the moment it subscribes.
+    async def on_update(message) -> None:
+        update = api.models.CommandRoutineRun.model_validate_json(message.data)
+        index = update.current_command_index
+        if index is not None and update.current_location is not None:
+            command = routine.commands[index]
+            print(
+                f"run {update.state.value}: command {index} ({command.type}), "
+                f"location {update.current_location:.2f}"
+            )
+
+    subscription = await nova.nats.subscribe(
+        f"nova.v2.cells.{cell.cell_id}.controllers.{controller.id}.command-routines.runs.{run.run}",
+        cb=on_update,
+    )
+    try:
+        completed = await run
+    finally:
+        await subscription.unsubscribe()
+    print(f"run {completed.run} {completed.state.value}")
 
     # Read and write IO values
     io_value = await controller.read("tool_out[0]")
