@@ -112,7 +112,9 @@ open): cancelling the task that awaits it stops the run, and a run that fails or
 unbounded), which `execute_routine` stops. `start_routine` returns as soon as NOVA accepted the
 run; `await run` waits for it to complete but does not stop it when cancelled, so the fault path
 must call `await run.stop()`. Build routines in code with `command_routine(...)` and the command
-helpers in `nova.command_routines`. Symbols: `Controller.plan_routine`, `.execute_routine`,
+helpers in `nova.command_routines`; they take `nova.types.Pose` targets (completed with the
+routine's `tcp`) and `nova.types.MotionSettings`, of which only the fields set are sent: a routine
+has no default speed, so flag routines without `default_motion_settings` or per-motion speeds. Symbols: `Controller.plan_routine`, `.execute_routine`,
 `.start_routine`, `.stop_routine_run` (`nova/cell/controller.py`), `CommandRoutine.resolve`
 (`nova/command_routines/command_routines.py`), `CommandRoutineRun.stop`
 (`nova/command_routines/run.py`). Example: `examples/command_routine.py`.

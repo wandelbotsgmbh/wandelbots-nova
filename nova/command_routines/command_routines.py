@@ -7,11 +7,13 @@ settings onto a group of motion commands that do not define their own.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ConfigDict, PrivateAttr
 
 from nova import api
+from nova.command_routines.commands import PoseTarget, Settings, as_api_settings
 
 if TYPE_CHECKING:
     from nova.datasets.types import Dataset
@@ -25,8 +27,8 @@ def command_routine(
     commands: list[api.models.Command],
     motion_group_setup: api.models.MotionGroupSetup | None = None,
     tcp: str | None = None,
-    start_joint_position: list[float] | None = None,
-    default_motion_settings: api.models.MotionSettings | None = None,
+    start_joint_position: Sequence[float] | None = None,
+    default_motion_settings: Settings | None = None,
     name: str | None = None,
     description: str | None = None,
     dataset: str | None = None,
@@ -41,9 +43,11 @@ def command_routine(
         commands: The ordered commands. Must contain at least one command.
         motion_group_setup: The baseline motion group setup, or ``None`` for an
             I/O-only routine.
-        tcp: The routine-level tool-center-point identifier.
+        tcp: The routine-level tool-center-point identifier. Motions to an SDK ``Pose`` that name
+            no TCP of their own are reached with this one.
         start_joint_position: The starting joints a motion routine requires.
-        default_motion_settings: The routine-level baseline motion settings.
+        default_motion_settings: The routine-level baseline motion settings, the API's or the
+            SDK's ``MotionSettings``. A motion's own settings override them field by field.
         name: A human-readable routine name.
         description: A routine description.
         dataset: The owning dataset id.
@@ -71,17 +75,52 @@ def command_routine(
         ),
         motion_group_setup=motion_group_setup,
         tcp=tcp,
-        start_joint_position=start_joint_position,
-        default_motion_settings=default_motion_settings,
-        commands=commands,
+        start_joint_position=list(start_joint_position)
+        if start_joint_position is not None
+        else None,
+        default_motion_settings=as_api_settings(default_motion_settings),
+        commands=[_with_tcp(command, index, tcp) for index, command in enumerate(commands)],
         metadata=metadata,
     )
 
 
+def _complete(target: Any, index: int, tcp: str | None) -> Any:
+    """``target`` as NOVA takes it: an SDK ``Pose`` target with its TCP (its own, else ``tcp``)."""
+    if not isinstance(target, PoseTarget):
+        return target
+    effective = target.tcp or tcp
+    if effective is None:
+        raise ValueError(
+            f"Command {index} moves to a Pose but names no TCP; pass tcp= to command_routine "
+            "or to the command"
+        )
+    return api.models.InlinePose(
+        pose=target.pose,
+        frame=target.frame,
+        tcp=effective,
+        kinematic_configuration=target.kinematic_configuration,
+        metadata=target.metadata,
+    )
+
+
+def _with_tcp(command: api.models.Command, index: int, tcp: str | None) -> api.models.Command:
+    """``command`` with the TCP of its SDK ``Pose`` targets completed."""
+    if not isinstance(command, _MOTION_COMMANDS):
+        return command
+    update: dict[str, Any] = {"target": _complete(command.target, index, tcp)}
+    path_type = getattr(command, "path_type", None)
+    if isinstance(path_type, api.models.PathTypeCircle):
+        update["path_type"] = path_type.model_copy(
+            update={"via_pose": _complete(path_type.via_pose, index, tcp)}
+        )
+    return command.model_copy(update=update)
+
+
 def with_settings(
-    settings: api.models.MotionSettings, commands: list[api.models.Command]
+    settings: Settings, commands: list[api.models.Command]
 ) -> list[api.models.Command]:
-    """Apply ``settings`` to motion commands in ``commands`` that lack their own.
+    """Apply ``settings`` (the API's or the SDK's ``MotionSettings``) to motion commands in
+    ``commands`` that lack their own.
 
     Returns a new list; motion commands that already define ``motion_settings`` and
     non-motion commands are passed through unchanged.
@@ -95,10 +134,11 @@ def with_settings(
     >>> commands_with_settings[0].motion_settings is not None
     True
     """
+    api_settings = as_api_settings(settings)
     result: list[api.models.Command] = []
     for command in commands:
         if isinstance(command, _MOTION_COMMANDS) and command.motion_settings is None:
-            result.append(command.model_copy(update={"motion_settings": settings}))
+            result.append(command.model_copy(update={"motion_settings": api_settings}))
         else:
             result.append(command)
     return result

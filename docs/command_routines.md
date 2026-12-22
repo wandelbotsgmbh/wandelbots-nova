@@ -76,18 +76,47 @@ left out of the targets.
 
 ```python
 from nova.command_routines import command_routine, move_joint_ptp, move_linear, set_io
+from nova.types import MotionSettings, Pose
+
+home = await mg.joints()
+pick = await mg.tcp_pose("Flange") @ Pose((0, 0, -100, 0, 0, 0))
 
 routine = command_routine(
     "my-routine",
+    motion_group=mg.id,
     tcp="Flange",
     motion_group_setup=await mg.get_setup("Flange"),
-    start_joint_position=list(await mg.joints()),
-    commands=[move_joint_ptp(target_joints), set_io("OUT#1", True), move_linear(inline_pose)],
+    start_joint_position=home,
+    default_motion_settings=MotionSettings(tcp_velocity_limit=250),
+    commands=[
+        move_linear(pick, settings=MotionSettings(tcp_velocity_limit=50)),
+        set_io("OUT#1", True),
+        move_joint_ptp(home),
+    ],
 )
-await controller.execute_routine(routine, motion_group=mg)
+await controller.execute_routine(routine)
 ```
 
-Poses in a routine you run must be inline poses in the `world` frame (`api.models.InlinePose`).
+Targets and settings take the same types as action lists; `command_routine` completes them
+into what NOVA takes:
+
+- **A `nova.types.Pose`** becomes an inline pose in the `world` frame
+  (`api.models.InlinePose`) with the routine's `tcp`; its kinematic configuration, if it has one,
+  selects the IK branch. `move_linear(pose, tcp="camera")` reaches one pose with another TCP
+  (NOVA does not run routines with more than one TCP yet, see below). Joint targets have no TCP.
+  Without any TCP, `command_routine` raises `ValueError` naming the command. Poses in other
+  frames, or of a Dataset, are given as API references (`api.models.InlinePose`, `local_pose`).
+- **A `nova.types.MotionSettings`** sends only the fields set on it. A field a motion leaves out
+  comes from the routine's `default_motion_settings`, and without one from the robot's limits
+  (`global_limits`); a routine has no default speed. That differs from action lists, where
+  `MotionSettings()` means 50 mm/s: give a routine its speed in `default_motion_settings`. To
+  switch an inherited setting off for one command, use the API's
+  `api.models.MotionSettings`, see [Known limits of the client](#known-limits-of-the-client).
+- **Joints** may be a list or a tuple, e.g. `await mg.joints()`.
+
+IO triggers take `after_start(seconds=|millimeters=)`, `before_target(...)` or
+`at_path_fraction(f)` from `nova.command_routines`; in a routine, a triggered command follows
+the motion it belongs to.
 
 ## From a Dataset
 
