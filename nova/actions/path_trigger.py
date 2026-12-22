@@ -44,7 +44,6 @@ has no motion to move into and collapses to the trajectory end. See
 
 from __future__ import annotations
 
-
 from nova import api
 from nova.command_routines.commands import after_start, at_path_fraction, before_target
 
