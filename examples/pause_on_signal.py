@@ -30,6 +30,7 @@ from math import pi
 
 from nova import Controller, ProgramContext, api, program, run_program
 from nova.cell import virtual_controller
+from nova.types import MotionSettings
 from nova.command_routines import command_routine, io_value, move_joint_ptp, pause_on_io
 from nova.program import ProgramPreconditions
 
@@ -94,9 +95,7 @@ async def main(ctx: ProgramContext):
     await kuka.write(ENABLE_IO[KUKA], True)
     await ur.write(ENABLE_IO[UR], True)
 
-    slow = api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=30)
-    )
+    slow = MotionSettings(tcp_velocity_limit=30)
 
     async def move(controller: Controller):
         motion_group = controller[0]

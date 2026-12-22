@@ -28,7 +28,7 @@ from nova.command_routines import (
     wait_for_time,
     with_settings,
 )
-from nova.types import Pose
+from nova.types import MotionSettings, Pose
 
 COLS, ROWS, LAYERS = 4, 3, 2
 PITCH_X, PITCH_Y, LAYER_H = 150.0, 120.0, 200.0
@@ -42,23 +42,6 @@ RETREAT = Pose((0, 0, -APPROACH, 0, 0, 0))
 # with a gripper feedback input waits for that instead, with `wait_for_io(..., timeout_ms=...)`.
 GRIPPER_IO = "OUT#2"
 GRIPPER_MS = 200
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
-
-
-def speed(tcp_velocity: float) -> api.models.MotionSettings:
-    """Motion settings that limit the TCP velocity, in mm/s."""
-    return api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity)
-    )
 
 
 def pallet_grid() -> list[Pose]:
@@ -113,8 +96,8 @@ async def palletize(ctx: nova.ProgramContext):
     motion_group = controller[0]
     tcp = (await motion_group.tcp_names())[0]
     home = list(await motion_group.joints())
-    fast = speed(500)
-    slow = speed(80)
+    fast = MotionSettings(tcp_velocity_limit=500)
+    slow = MotionSettings(tcp_velocity_limit=80)
 
     pick = ctx.dataset.poses["pick"].as_world()
     pallet = rebind_pallet_frame(ctx.dataset)
@@ -127,24 +110,24 @@ async def palletize(ctx: nova.ProgramContext):
     for place in slots:
         above = place @ RETREAT
         commands += [
-            move_cartesian_ptp(at(pick @ RETREAT, tcp)),
+            move_cartesian_ptp(pick @ RETREAT),
             *with_settings(
                 slow,
                 [
-                    move_linear(at(pick, tcp)),
+                    move_linear(pick),
                     set_io(GRIPPER_IO, True),
                     wait_for_time(GRIPPER_MS),
-                    move_linear(at(pick @ RETREAT, tcp)),
+                    move_linear(pick @ RETREAT),
                 ],
             ),
-            move_cartesian_ptp(at(above, tcp)),
+            move_cartesian_ptp(above),
             *with_settings(
                 slow,
                 [
-                    move_linear(at(place, tcp)),
+                    move_linear(place),
                     set_io(GRIPPER_IO, False),
                     wait_for_time(GRIPPER_MS),
-                    move_linear(at(above, tcp)),
+                    move_linear(above),
                 ],
             ),
         ]

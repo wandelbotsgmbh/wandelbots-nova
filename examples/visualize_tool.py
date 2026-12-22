@@ -74,14 +74,7 @@ async def test(ctx: nova.ProgramContext):
             start_joint_position=list(home_joints),
             commands=[
                 move_joint_ptp(list(home_joints)),
-                move_cartesian_ptp(
-                    api.models.InlinePose(
-                        pose=target_pose.to_api_model(),
-                        frame=api.models.WorldFrameReference(),
-                        tcp=tcp_id,
-                        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-                    )
-                ),
+                move_cartesian_ptp(target_pose),
                 move_joint_ptp(list(home_joints)),
             ],
         )

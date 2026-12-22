@@ -28,7 +28,7 @@ from nova.command_routines import (
     set_io,
     wait_for_io,
 )
-from nova.types.pose import Pose
+from nova.types import MotionSettings, Pose
 from nova.utils.io import get_bus_io_value, set_bus_io_value
 
 
@@ -76,20 +76,11 @@ async def main(ctx: nova.ProgramContext) -> None:
         tcp="Flange",
         motion_group_setup=await motion_group.get_setup("Flange"),
         start_joint_position=start_joints,
-        default_motion_settings=api.models.MotionSettings(
-            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
-        ),
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
         commands=[
             # Written where the robot starts, so it is set long before the wait reads it
             set_io("test_bool", True, io_origin=api.models.IOOrigin.BUS_IO),
-            move_cartesian_ptp(
-                api.models.InlinePose(
-                    pose=target_pose.to_api_model(),
-                    frame=api.models.WorldFrameReference(),
-                    tcp="Flange",
-                    kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-                )
-            ),
+            move_cartesian_ptp(target_pose),
             # NOVA holds the robot here until test_bool is False; `timeout_ms` would fail the
             # run, naming this command, if it took longer.
             wait_for_io(test_bool_is_false),

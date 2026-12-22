@@ -5,14 +5,8 @@ import trimesh
 import nova
 from nova import Nova, api, run_program
 from nova.cell import virtual_controller
-from nova.command_routines import (
-    command_routine,
-    generated_motion,
-    joint_position,
-    move_linear,
-    set_io,
-)
-from nova.types import Pose
+from nova.command_routines import command_routine, generated_motion, move_linear, set_io
+from nova.types import MotionSettings, Pose
 
 """
 Simple example to demonstrate how to add a welding part to the collision world and move the robot to a two seams.
@@ -23,16 +17,6 @@ The example only plans; it prints where NOVA placed the torch switches on the pl
 
 # The torch's digital output on the UR controller
 TORCH_IO = "tool_out[0]"
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
 
 
 async def load_and_transform_mesh(filepath: str, pose: api.models.Pose) -> trimesh.Trimesh:
@@ -251,19 +235,16 @@ async def test(ctx: nova.ProgramContext):
 
     # Collision-free moves between the seams, welding along them with a blended linear move
     def collision_free(
-        target: api.models.PoseRef, algorithm: api.models.CollisionFreeAlgorithm
+        target: Pose | list[float], algorithm: api.models.CollisionFreeAlgorithm
     ) -> api.models.GeneratedPathMotionCommand:
         return generated_motion(
             target,
             api.models.MotionGenerator(algorithm=algorithm),
-            settings=api.models.MotionSettings(
-                limits_override=api.models.LimitsOverride(tcp_velocity_limit=500)
-            ),
+            settings=MotionSettings(tcp_velocity_limit=500),
         )
 
-    weld = api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=30),
-        blending=api.models.BlendingPosition(position_zone_radius=10),
+    weld = MotionSettings(
+        tcp_velocity_limit=30, blending=api.models.BlendingPosition(position_zone_radius=10)
     )
 
     # A routine checks every motion against the collision setups of its motion group setup.
@@ -302,18 +283,18 @@ async def test(ctx: nova.ProgramContext):
     joints = await plan(
         "to-seam-1",
         home,
-        [collision_free(at(seam1_approach, tcp_name), api.models.MidpointInsertionAlgorithm())],
+        [collision_free(seam1_approach, api.models.MidpointInsertionAlgorithm())],
         checked,
     )
 
     def seam(start: Pose, end: Pose, departure: Pose) -> list[api.models.Command]:
         """Weld from ``start`` to ``end``, with the torch on from the seam start to the seam end."""
         return [
-            move_linear(at(start, tcp_name), settings=weld),
+            move_linear(start, settings=weld),
             set_io(TORCH_IO, True),  # at the seam start, when the weld motion begins
-            move_linear(at(end, tcp_name), settings=weld),
+            move_linear(end, settings=weld),
             set_io(TORCH_IO, False),  # at the seam end
-            move_linear(at(departure, tcp_name), settings=weld),
+            move_linear(departure, settings=weld),
         ]
 
     joints = await plan("seam-1", joints, seam(seam1_start, seam1_end, seam1_departure), setup)
@@ -321,16 +302,11 @@ async def test(ctx: nova.ProgramContext):
     joints = await plan(
         "to-seam-2",
         joints,
-        [collision_free(at(seam2_approach, tcp_name), api.models.RRTConnectAlgorithm())],
+        [collision_free(seam2_approach, api.models.RRTConnectAlgorithm())],
         checked,
     )
     joints = await plan("seam-2", joints, seam(seam2_start, seam2_end, seam2_departure), setup)
-    await plan(
-        "to-home",
-        joints,
-        [collision_free(joint_position(home), api.models.RRTConnectAlgorithm())],
-        checked,
-    )
+    await plan("to-home", joints, [collision_free(home, api.models.RRTConnectAlgorithm())], checked)
 
 
 if __name__ == "__main__":

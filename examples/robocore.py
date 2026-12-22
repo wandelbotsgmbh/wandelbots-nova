@@ -21,7 +21,7 @@ from nova.command_routines import (
     move_cartesian_ptp,
     move_joint_ptp,
 )
-from nova.types import Pose
+from nova.types import MotionSettings, Pose
 
 
 @dataclass
@@ -81,16 +81,6 @@ ROBOT_POSITIONS = {
 }
 
 
-def at(pose: tuple[float, ...], tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=Pose(pose).to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
-
-
 @dataclass
 class Step:
     """A planned routine of one robot, ready to run."""
@@ -111,9 +101,7 @@ async def plan_step(
         tcp=tcp,
         motion_group_setup=await motion_group.get_setup(tcp),
         start_joint_position=list(await motion_group.joints()),
-        default_motion_settings=api.models.MotionSettings(
-            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
-        ),
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
         commands=commands,
     )
     return Step(controller, routine, await controller.plan_routine(routine))
@@ -147,13 +135,13 @@ async def pick_and_pass_cube(
     # Define commands based on robot state
     commands_map: dict[str, list[api.models.Command]] = {
         "pickup_and_handover": [
-            move_cartesian_ptp(at(pos_config.cube_position, tcp)),
-            move_cartesian_ptp(at(handover_target, tcp)),
+            move_cartesian_ptp(Pose(pos_config.cube_position)),
+            move_cartesian_ptp(Pose(handover_target)),
         ],
-        "go_to_handover": [move_cartesian_ptp(at(handover_target, tcp))],
+        "go_to_handover": [move_cartesian_ptp(Pose(handover_target))],
         "go_home_with_cube": [move_joint_ptp(list(pos_config.home_position))],
         "place_cube": [
-            move_cartesian_ptp(at(pos_config.cube_position, tcp)),
+            move_cartesian_ptp(Pose(pos_config.cube_position)),
             move_joint_ptp(list(pos_config.home_position)),
         ],
     }

@@ -2,17 +2,7 @@ import nova
 from nova import Nova, api, run_program
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, move_cartesian_ptp
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
+from nova.types import MotionSettings, Pose
 
 
 async def build_and_store_collision_world(
@@ -192,13 +182,8 @@ async def test(ctx: nova.ProgramContext):
         tcp=tcp,
         motion_group_setup=setup,
         start_joint_position=list(await motion_group.joints()),
-        default_motion_settings=api.models.MotionSettings(
-            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
-        ),
-        commands=[
-            move_cartesian_ptp(at(target_pose, tcp)),
-            move_cartesian_ptp(at(current_pose, tcp)),
-        ],
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
+        commands=[move_cartesian_ptp(target_pose), move_cartesian_ptp(current_pose)],
     )
 
     plan = await controller.plan_routine(routine)

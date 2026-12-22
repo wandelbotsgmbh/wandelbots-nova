@@ -20,22 +20,11 @@ from nova.cell import virtual_controller
 from nova.command_routines import (
     command_routine,
     generated_motion,
-    joint_position,
     move_cartesian_ptp,
     move_joint_ptp,
     set_io,
 )
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=models.UnspecifiedKinematicConfiguration(),
-    )
+from nova.types import MotionSettings, Pose
 
 
 @nova.program(
@@ -72,20 +61,17 @@ async def multi_step_movement_with_collision_free(ctx: nova.ProgramContext):
         tcp=tcp,
         motion_group_setup=await motion_group.get_setup(tcp),
         start_joint_position=home_joints,
-        default_motion_settings=models.MotionSettings(
-            limits_override=models.LimitsOverride(tcp_velocity_limit=50)
-        ),
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
         commands=[
-            move_cartesian_ptp(at(target_pose, tcp)),
-            move_cartesian_ptp(at(target_pose @ Pose((50, 0, 0, 0, 0, 0)), tcp)),
+            move_cartesian_ptp(target_pose),
+            move_cartesian_ptp(target_pose @ Pose((50, 0, 0, 0, 0, 0))),
             set_io("digital_out[0]", True),
             # NOVA plans a collision-free path back home instead of a fixed path shape
             generated_motion(
-                joint_position(home_joints),
-                models.MotionGenerator(algorithm=models.RRTConnectAlgorithm()),
+                home_joints, models.MotionGenerator(algorithm=models.RRTConnectAlgorithm())
             ),
-            move_cartesian_ptp(at(target_pose @ Pose((50, 100, 0, 0, 0, 0)), tcp)),
-            move_cartesian_ptp(at(target_pose @ Pose((0, 50, 0, 0, 0, 0)), tcp)),
+            move_cartesian_ptp(target_pose @ Pose((50, 100, 0, 0, 0, 0))),
+            move_cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))),
             move_joint_ptp(home_joints),
         ],
     )

@@ -18,27 +18,7 @@ from nova.command_routines import (
     set_io,
     with_settings,
 )
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
-
-
-def speed(
-    tcp_velocity: float, blending: api.models.BlendingPosition | None = None
-) -> api.models.MotionSettings:
-    """Motion settings that limit the TCP velocity, in mm/s, and optionally blend."""
-    return api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity),
-        blending=blending,
-    )
+from nova.types import MotionSettings, Pose
 
 
 @nova.program(
@@ -70,9 +50,11 @@ async def plan_and_execute(ctx: nova.ProgramContext):
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((1, 0, 0, 0, 0, 0))
 
-    slow = speed(50)
-    normal = speed(250)
-    fast = speed(500, blending=api.models.BlendingPosition(position_zone_radius=10))
+    slow = MotionSettings(tcp_velocity_limit=50)
+    normal = MotionSettings(tcp_velocity_limit=250)
+    fast = MotionSettings(
+        tcp_velocity_limit=500, blending=api.models.BlendingPosition(position_zone_radius=10)
+    )
 
     routine = command_routine(
         "plan-and-execute",
@@ -86,14 +68,11 @@ async def plan_and_execute(ctx: nova.ProgramContext):
             # First move to the home position; the "slow" settings of the motion override the
             # routine's default settings
             move_joint_ptp(home_joints, settings=slow),
-            move_cartesian_ptp(at(target_pose, tcp)),
+            move_cartesian_ptp(target_pose),
             move_joint_ptp(home_joints),
-            move_cartesian_ptp(at(target_pose @ Pose((0, 100, 100, 0, 0, 0)), tcp)),
+            move_cartesian_ptp(target_pose @ Pose((0, 100, 100, 0, 0, 0))),
             move_cartesian_ptp(
-                at(
-                    target_pose @ Pose.from_euler((0, 100, 200), (0, 45, 0), "xyz", degrees=True),
-                    tcp,
-                )
+                target_pose @ Pose.from_euler((0, 100, 200), (0, 45, 0), "xyz", degrees=True)
             ),  # used from_euler util function to specify orientation in euler angles
             set_io("tool_out[0]", False),
             # with_settings gives a group of motions the same settings, except for motions
@@ -102,15 +81,11 @@ async def plan_and_execute(ctx: nova.ProgramContext):
                 fast,
                 [
                     move_cartesian_ptp(
-                        at(
-                            target_pose
-                            @ Pose.from_euler((0, 0, 200), (0, 45, 0), "xyz", degrees=True),
-                            tcp,
-                        ),
+                        target_pose @ Pose.from_euler((0, 0, 200), (0, 45, 0), "xyz", degrees=True),
                         settings=slow,
                     ),  # moving with slow setting
                     move_joint_ptp(home_joints),
-                    move_cartesian_ptp(at(target_pose @ Pose((0, 50, 0, 0, 0, 0)), tcp)),
+                    move_cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))),
                 ],
             ),
             move_joint_ptp(home_joints, settings=slow),

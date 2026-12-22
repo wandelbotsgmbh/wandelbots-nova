@@ -13,24 +13,7 @@ from nova.command_routines import (
     move_cartesian_ptp,
 )
 from nova.program import ProgramPreconditions
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
-
-
-def speed(tcp_velocity: float) -> api.models.MotionSettings:
-    """Motion settings that limit the TCP velocity, in mm/s."""
-    return api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity)
-    )
+from nova.types import MotionSettings, Pose
 
 
 async def build_collision_world(
@@ -191,9 +174,10 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
             "to-the-right",
             start_joints,
             [
-                move_cartesian_ptp(at(home, tcp), settings=speed(200)),
+                move_cartesian_ptp(home, settings=MotionSettings(tcp_velocity_limit=200)),
                 move_cartesian_ptp(
-                    at(Pose((1000, -400, 200, np.pi, 0, 0)), tcp), settings=speed(200)
+                    Pose((1000, -400, 200, np.pi, 0, 0)),
+                    settings=MotionSettings(tcp_velocity_limit=200),
                 ),
             ],
         )
@@ -214,7 +198,7 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
             routine(
                 "through-the-sphere",
                 right_of_sphere,
-                [move_cartesian_ptp(at(target_pose, tcp), settings=speed(200))],
+                [move_cartesian_ptp(target_pose, settings=MotionSettings(tcp_velocity_limit=200))],
                 scene=collision_setup,
             )
         )
@@ -228,7 +212,7 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
             right_of_sphere,
             [
                 generated_motion(
-                    at(target_pose, tcp),
+                    target_pose,
                     api.models.MotionGenerator(
                         algorithm=api.models.RRTConnectAlgorithm()
                         # optionally enforce a tcp orientation
@@ -236,7 +220,7 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
                         #     world=[0.0, 0.0, 1.0], tcp=[0.0, 0.0, -1.0], tolerance=0.05
                         # ),
                     ),
-                    settings=speed(30),
+                    settings=MotionSettings(tcp_velocity_limit=30),
                 )
             ],
             scene=collision_setup,

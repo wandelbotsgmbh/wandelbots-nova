@@ -23,19 +23,9 @@ from nova import api, run_program
 from nova import datasets as ds
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
-from nova.types import Pose
+from nova.types import MotionSettings, Pose
 
 APPROACH = Pose((0, 0, -100, 0, 0, 0))
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
 
 
 def _frame_chain(dataset: ds.Dataset, frame: str) -> list[str]:
@@ -89,9 +79,7 @@ async def _move_through_dataset_poses(ctx: nova.ProgramContext, count: int):
     controller = await ctx.cell.controller("kuka-kr16-r2010")
     cycle = ctx.cycle(extra={"app": "visual-studio-code"})
 
-    normal = api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=100)
-    )
+    normal = MotionSettings(tcp_velocity_limit=100)
 
     motion_group = controller[0]
     home_joints = list(await motion_group.joints())
@@ -114,9 +102,9 @@ async def _move_through_dataset_poses(ctx: nova.ProgramContext, count: int):
         default_motion_settings=normal,
         commands=[
             move_joint_ptp(home_joints),  # Move to home position
-            move_cartesian_ptp(at(pick_pose @ APPROACH, tcp)),  # Approach above "pick"
-            move_cartesian_ptp(at(pick_pose, tcp)),  # Move to the dataset's "pick" pose
-            move_cartesian_ptp(at(place_pose, tcp)),  # Move to the dataset's "place" pose
+            move_cartesian_ptp(pick_pose @ APPROACH),  # Approach above "pick"
+            move_cartesian_ptp(pick_pose),  # Move to the dataset's "pick" pose
+            move_cartesian_ptp(place_pose),  # Move to the dataset's "place" pose
             move_joint_ptp(home_joints),  # Return to home
         ],
     )

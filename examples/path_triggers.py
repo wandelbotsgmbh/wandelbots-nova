@@ -8,10 +8,10 @@ Place the ``set_io`` directly *after* the motion it belongs to. Without a trigge
 at that boundary, i.e. when the motion has reached its target. With a trigger it fires inside
 the motion, measured from the motion's start or back from its target:
 
-- ``at_time(0.3, PREVIOUS)``          -> 0.3 s after the motion starts
-- ``at_distance(50, PREVIOUS)``       -> 50 mm of TCP travel after the motion starts
-- ``at_time(0.3, NEXT)``              -> 0.3 s before the motion reaches its target
-- ``at_distance(50, NEXT)``           -> 50 mm of TCP travel before the target
+- ``after_start(seconds=0.3)``       -> 0.3 s after the motion starts
+- ``after_start(millimeters=50)``    -> 50 mm of TCP travel after the motion starts
+- ``before_target(seconds=0.3)``     -> 0.3 s before the motion reaches its target
+- ``before_target(millimeters=50)``  -> 50 mm of TCP travel before the target
 - ``at_path_fraction(0.5)``           -> halfway through the motion (fraction in [0, 1))
 
 NOVA places the triggers when it plans the routine; the plan says where each command
@@ -28,19 +28,21 @@ Prerequisites:
     PYTHONPATH=. uv run python examples/path_triggers.py
 """
 
+from datetime import timedelta
+
 import nova
 from nova import api, run_program
 from nova.cell import virtual_controller
 from nova.command_routines import (
-    at_distance,
+    after_start,
     at_path_fraction,
-    at_time,
+    before_target,
     command_routine,
     move_cartesian_ptp,
     move_joint_ptp,
     set_io,
 )
-from nova.types import Pose
+from nova.types import MotionSettings, Pose
 
 CONTROLLER_NAME = "kuka"
 
@@ -48,31 +50,10 @@ CONTROLLER_NAME = "kuka"
 # exists on your controller (KUKA controllers expose e.g. "OUT#1").
 TRIGGER_IO = "OUT#1"
 
-# A trigger counts from the motion's start (the boundary with the PREVIOUS motion) or back from
-# its target (the boundary with the NEXT one).
-PREVIOUS = api.models.AtReference.PREVIOUS
-NEXT = api.models.AtReference.NEXT
 
 virtual_kuka = virtual_controller(
     name=CONTROLLER_NAME, manufacturer=api.models.Manufacturer.KUKA, type="kuka-kr240_r2900"
 )
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
-
-
-def speed(tcp_velocity: float) -> api.models.MotionSettings:
-    """Motion settings that limit the TCP velocity, in mm/s."""
-    return api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity)
-    )
 
 
 @nova.program(
@@ -86,8 +67,8 @@ async def main(ctx: nova.ProgramContext) -> None:
     controller = await cell.controller(CONTROLLER_NAME)
     motion_group = controller[0]
 
-    normal = speed(100)
-    fast = speed(250)
+    normal = MotionSettings(tcp_velocity_limit=100)
+    fast = MotionSettings(tcp_velocity_limit=250)
 
     tcp = (await motion_group.tcp_names())[0]
     home_joints = list(await motion_group.joints())
@@ -110,18 +91,18 @@ async def main(ctx: nova.ProgramContext) -> None:
             # No trigger: fires at the boundary, right when the home -> p1 move starts.
             set_io(TRIGGER_IO, False),
             # --- home -> p1: raise the output 0.3 s after the move starts.
-            move_cartesian_ptp(at(p1, tcp), settings=fast),
-            set_io(TRIGGER_IO, True, at=at_time(0.3, PREVIOUS)),
+            move_cartesian_ptp(p1, settings=fast),
+            set_io(TRIGGER_IO, True, at=after_start(seconds=0.3)),
             # --- p1 -> p2: drop it 50 mm into the move.
-            move_cartesian_ptp(at(p2, tcp), settings=fast),
-            set_io(TRIGGER_IO, False, at=at_distance(50, PREVIOUS)),
+            move_cartesian_ptp(p2, settings=fast),
+            set_io(TRIGGER_IO, False, at=after_start(millimeters=50)),
             # --- p2 -> p3: raise it 50 mm before reaching p3.
-            move_cartesian_ptp(at(p3, tcp), settings=fast),
-            set_io(TRIGGER_IO, True, at=at_distance(50, NEXT)),
+            move_cartesian_ptp(p3, settings=fast),
+            set_io(TRIGGER_IO, True, at=before_target(millimeters=50)),
             # --- p3 -> home: drop it halfway, raise it 0.3 s before arriving home.
             move_joint_ptp(home_joints, settings=normal),
             set_io(TRIGGER_IO, False, at=at_path_fraction(0.5)),
-            set_io(TRIGGER_IO, True, at=at_time(0.3, NEXT)),
+            set_io(TRIGGER_IO, True, at=before_target(seconds=timedelta(milliseconds=300))),
         ],
     )
 

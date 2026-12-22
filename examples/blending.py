@@ -16,17 +16,7 @@ import nova
 from nova import api, run_program, viewers
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
+from nova.types import MotionSettings, Pose
 
 
 @nova.program(
@@ -57,16 +47,16 @@ async def blending(ctx: nova.ProgramContext):
     # comes from the routine's default settings.
 
     # Auto-blending keeps at least 30% of the original velocity at the target point.
-    auto = api.models.MotionSettings(blending=api.models.BlendingAuto(min_velocity_in_percent=30))
+    auto = MotionSettings(blending=api.models.BlendingAuto(min_velocity_in_percent=30))
 
     # Position blending restricts the blending zone to a radius around the target point.
     # Use the percentage variant to express the zone relative to the trajectory length instead.
-    position = api.models.MotionSettings(
+    position = MotionSettings(
         blending=api.models.BlendingPosition(position_zone_radius=25.0, orientation_zone_radius=0.2)
     )
 
     # Blending can also be expressed in joint space.
-    joint_space = api.models.MotionSettings(
+    joint_space = MotionSettings(
         blending=api.models.BlendingPosition(
             joints_zone_radius=0.1,
             joints_zone_percentage=20.0,
@@ -80,18 +70,12 @@ async def blending(ctx: nova.ProgramContext):
         tcp=tcp,
         motion_group_setup=await motion_group.get_setup(tcp),
         start_joint_position=home_joints,
-        default_motion_settings=api.models.MotionSettings(
-            limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
-        ),
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
         commands=[
             move_joint_ptp(home_joints),
-            move_cartesian_ptp(at(current_pose @ Pose((100, 0, 0, 0, 0, 0)), tcp), settings=auto),
-            move_cartesian_ptp(
-                at(current_pose @ Pose((100, 100, 0, 0, 0, 0)), tcp), settings=position
-            ),
-            move_cartesian_ptp(
-                at(current_pose @ Pose((0, 100, 0, 0, 0, 0)), tcp), settings=joint_space
-            ),
+            move_cartesian_ptp(current_pose @ Pose((100, 0, 0, 0, 0, 0)), settings=auto),
+            move_cartesian_ptp(current_pose @ Pose((100, 100, 0, 0, 0, 0)), settings=position),
+            move_cartesian_ptp(current_pose @ Pose((0, 100, 0, 0, 0, 0)), settings=joint_space),
             move_joint_ptp(home_joints),
         ],
     )

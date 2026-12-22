@@ -37,32 +37,11 @@ from nova.command_routines import (
     move_cartesian_ptp,
     move_joint_ptp,
 )
-from nova.types import Pose
+from nova.types import MotionSettings, Pose
 
 Shoulder = api.models.KinematicBranchShoulder
 Elbow = api.models.KinematicBranchElbow
 Wrist = api.models.KinematicBranchWrist
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``.
-
-    The pose's kinematic configuration, if it has one, selects the IK branch.
-    """
-    configuration = pose.kinematic_configuration
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=(
-            api.models.SpecifiedKinematicConfiguration(
-                kinematic_branch=configuration.kinematic_branch,
-                axis_ranges=configuration.axis_ranges,
-            )
-            if configuration is not None
-            else api.models.UnspecifiedKinematicConfiguration()
-        ),
-    )
 
 
 @nova.program(
@@ -87,9 +66,7 @@ async def kinematic_configuration(ctx: nova.ProgramContext):
 
     # Init position: FRONT/UP/NO_FLIP branch (simple joint values)
     init_joints = [pi, -pi / 2, pi / 2, -pi / 2, pi / 2, -pi / 2]
-    fast = api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=250)
-    )
+    fast = MotionSettings(tcp_velocity_limit=250)
     setup = await motion_group.get_setup(tcp)
 
     # Target pose: not reachable in FRONT/UP/NO_FLIP, requires a wrist FLIP
@@ -140,7 +117,7 @@ async def kinematic_configuration(ctx: nova.ProgramContext):
         )
     )
     configured_pose = Pose(current_pose.to_tuple(), kinematic_configuration=switched_config)
-    switch = await routine("switch-elbow", move_cartesian_ptp(at(configured_pose, tcp)))
+    switch = await routine("switch-elbow", move_cartesian_ptp(configured_pose))
     plan = await controller.plan_routine(switch)
     assert plan.joint_trajectory is not None
     joints_deg = [round(degrees(j), 1) for j in plan.joint_trajectory.joint_positions[-1]]
@@ -155,9 +132,7 @@ async def kinematic_configuration(ctx: nova.ProgramContext):
     # Step 2: Plan to target WITHOUT config — planner stays in current branch, fails.
     print("\nStep 2: Plan to target WITHOUT kinematic configuration")
     try:
-        await controller.plan_routine(
-            await routine("no-config", move_cartesian_ptp(at(target, tcp)))
-        )
+        await controller.plan_routine(await routine("no-config", move_cartesian_ptp(target)))
     except CommandRoutineError as error:
         print(f"  CommandRoutineError — target not reachable in current branch: {error}")
 
@@ -171,7 +146,7 @@ async def kinematic_configuration(ctx: nova.ProgramContext):
             )
         ),
     )
-    flip = await routine("with-config", move_cartesian_ptp(at(configured_target, tcp)))
+    flip = await routine("with-config", move_cartesian_ptp(configured_target))
     plan = await controller.plan_routine(flip)
     assert plan.joint_trajectory is not None
     joints_deg = [round(degrees(j), 1) for j in plan.joint_trajectory.joint_positions[-1]]

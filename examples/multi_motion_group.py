@@ -12,6 +12,7 @@ from pathlib import Path
 import nova
 from nova import api, run_program
 from nova.cell import MultiMotionGroup, virtual_controller
+from nova.types import MotionSettings
 from nova.command_routines import command_routine, move_joint_ptp
 
 CONTROLLER = "kuka"
@@ -68,9 +69,7 @@ async def multi_motion_group_trajectory(ctx: nova.ProgramContext):
                 tcp=TCPS[name],
                 motion_group_setup=await group.get_setup(TCPS[name]),
                 start_joint_position=list(await group.joints()),
-                default_motion_settings=api.models.MotionSettings(
-                    limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
-                ),
+                default_motion_settings=MotionSettings(tcp_velocity_limit=50),
                 commands=[move_joint_ptp(list(samples[name][0]))],
             )
         )

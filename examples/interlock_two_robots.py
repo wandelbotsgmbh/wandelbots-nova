@@ -57,7 +57,7 @@ from nova import Controller, api, run_program
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
 from nova.interlock import InterlockClient, LockId, RobotOwnership
-from nova.types import Pose
+from nova.types import MotionSettings, Pose
 
 ROBOT_A = "interlock-a"
 ROBOT_B = "interlock-b"
@@ -90,9 +90,7 @@ SHARED_ZONE = LockId.of(ROBOT_A, ROBOT_B, 1)
 CYCLES = 10
 
 # TCP velocity limit for every motion, in mm/s.
-SPEED = api.models.MotionSettings(
-    limits_override=api.models.LimitsOverride(tcp_velocity_limit=1000)
-)
+SPEED = MotionSettings(tcp_velocity_limit=1000)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s")
 log = logging.getLogger("interlock_example")
@@ -162,16 +160,6 @@ async def place_robot(ctx: nova.ProgramContext, cell_id: str, name: str) -> None
             log.info("[%s] back with the new mounting", name)
             return
     raise TimeoutError(f"{name} did not come back after the mounting change")
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
 
 
 async def run(
@@ -246,7 +234,7 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
                 tcp,
                 "visit-meeting-point",
                 [
-                    move_cartesian_ptp(at(meeting_point, tcp)),
+                    move_cartesian_ptp(meeting_point),
                     # … the actual work at the meeting point happens here …
                     move_joint_ptp(approach),
                 ],

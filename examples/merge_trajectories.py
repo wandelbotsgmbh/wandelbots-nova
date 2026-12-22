@@ -15,17 +15,7 @@ import nova
 from nova import api, run_program
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, move_joint_ptp, move_linear
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
+from nova.types import MotionSettings, Pose
 
 
 @nova.program(
@@ -75,7 +65,7 @@ async def merge_trajectories(ctx: nova.ProgramContext):
                 tcp=tcp,
                 motion_group_setup=setup,
                 start_joint_position=start,
-                commands=[move_linear(at(target, tcp))],
+                commands=[move_linear(target)],
             )
         )
         assert plan.joint_trajectory is not None
@@ -124,9 +114,7 @@ async def merge_trajectories(ctx: nova.ProgramContext):
             tcp=tcp,
             motion_group_setup=await motion_group.get_setup(tcp),
             start_joint_position=list(await motion_group.joints()),
-            default_motion_settings=api.models.MotionSettings(
-                limits_override=api.models.LimitsOverride(tcp_velocity_limit=50)
-            ),
+            default_motion_settings=MotionSettings(tcp_velocity_limit=50),
             commands=[move_joint_ptp(start_joints)],
         )
     )

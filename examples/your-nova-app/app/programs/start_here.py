@@ -33,24 +33,7 @@ from nova.command_routines import (
     move_joint_ptp,
     move_linear,
 )
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> api.models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return api.models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=api.models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=api.models.UnspecifiedKinematicConfiguration(),
-    )
-
-
-def speed(tcp_velocity: float) -> api.models.MotionSettings:
-    """Motion settings that limit the TCP velocity, in mm/s."""
-    return api.models.MotionSettings(
-        limits_override=api.models.LimitsOverride(tcp_velocity_limit=tcp_velocity)
-    )
+from nova.types import MotionSettings, Pose
 
 
 class Greeting(BaseModel):
@@ -89,7 +72,7 @@ async def start(ctx: nova.ProgramContext):
     controller = await cell.controller("kuka-kr16-r2010")
     cycle = ctx.cycle(extra={"program": "start_here"})
 
-    slow = speed(50)
+    slow = MotionSettings(tcp_velocity_limit=50)
 
     motion_group = controller[0]
     home_joints = list(await motion_group.joints())
@@ -111,24 +94,24 @@ async def start(ctx: nova.ProgramContext):
         tcp=tcp,
         motion_group_setup=await motion_group.get_setup(tcp),
         start_joint_position=home_joints,
-        default_motion_settings=speed(100),  # used by every motion without its own settings
+        default_motion_settings=MotionSettings(tcp_velocity_limit=100),  # used by every motion without its own settings
         commands=[
             move_joint_ptp(home_joints, settings=slow),  # Move to home position slowly
-            move_cartesian_ptp(at(target_pose, tcp)),  # Move to target pose
+            move_cartesian_ptp(target_pose),  # Move to target pose
             move_joint_ptp(home_joints),  # Return to home
             move_cartesian_ptp(
-                at(target_pose @ Pose((offset, 0, 0, 0, 0, 0)), tcp)
+                target_pose @ Pose((offset, 0, 0, 0, 0, 0))
             ),  # Move 200mm in target pose's local x-axis
             move_joint_ptp(home_joints),
             move_linear(
-                at(target_pose @ Pose((offset, offset, 0, 0, 0, 0)), tcp)
+                target_pose @ Pose((offset, offset, 0, 0, 0, 0))
             ),  # Move 200mm in local x and y axes
             move_joint_ptp(home_joints, settings=slow),
-            move_cartesian_ptp(at(target_pose @ Pose((0, offset, 0, 0, 0, 0)), tcp)),
+            move_cartesian_ptp(target_pose @ Pose((0, offset, 0, 0, 0, 0))),
             move_joint_ptp(home_joints),
             move_circular(
-                at(target_pose @ Pose((0, 200, 0, 0, 0, 0)), tcp),
-                via_pose=at(target_pose @ Pose((200, 0, 0, 0, 0, 0)), tcp),
+                target_pose @ Pose((0, 200, 0, 0, 0, 0)),
+                via_pose=target_pose @ Pose((200, 0, 0, 0, 0, 0)),
             ),
             move_joint_ptp(home_joints),
         ],

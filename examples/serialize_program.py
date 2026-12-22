@@ -23,17 +23,7 @@ from nova.command_routines import (
     move_cartesian_ptp,
     move_joint_ptp,
 )
-from nova.types import Pose
-
-
-def at(pose: Pose, tcp: str) -> models.InlinePose:
-    """A routine target: ``pose`` in the world frame, reached with ``tcp``."""
-    return models.InlinePose(
-        pose=pose.to_api_model(),
-        frame=models.WorldFrameReference(),
-        tcp=tcp,
-        kinematic_configuration=models.UnspecifiedKinematicConfiguration(),
-    )
+from nova.types import MotionSettings, Pose
 
 
 @nova.program(
@@ -69,12 +59,10 @@ async def main(ctx: nova.ProgramContext):
         tcp=tcp,
         motion_group_setup=await motion_group.get_setup(tcp),
         start_joint_position=home_joints,
-        default_motion_settings=models.MotionSettings(
-            limits_override=models.LimitsOverride(tcp_velocity_limit=50)
-        ),
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
         commands=[
             move_joint_ptp(home_joints),
-            move_cartesian_ptp(at(target_pose, tcp)),
+            move_cartesian_ptp(target_pose),
             move_joint_ptp(home_joints),
         ],
     )

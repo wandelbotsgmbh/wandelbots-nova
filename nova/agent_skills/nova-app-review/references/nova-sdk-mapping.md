@@ -148,9 +148,9 @@ Avoid `controller[0]` (`Controller.__getitem__`).
 (mm/s²), `tcp_orientation_velocity_limit` (rad/s), `joint_velocity_limits` (rad/s per joint),
 `joint_acceleration_limits`, `blending`. Instances are immutable; derive variants with
 `FAST.model_copy(update={...})`. The default `tcp_velocity_limit` is 50 mm/s. A command routine
-has no such default: it takes `api.models.MotionSettings(limits_override=api.models.LimitsOverride(...))`
-as `default_motion_settings` and per command; fields a command leaves out come from the
-routine's defaults.
+takes the same `MotionSettings` as `default_motion_settings` and per command, but sends only the
+fields set: it has no default speed, and fields a command leaves out come from the routine's
+defaults, else the robot's limits. Flag a routine without a speed in `default_motion_settings`.
 
 ### MOT-007 · Datasets and frames
 
@@ -167,8 +167,8 @@ the reference frame. Example: `examples/pose_transformations.py`.
 
 `MotionSettings(blending=api.models.BlendingPosition(position_zone_radius=10))` or
 `api.models.BlendingAuto(min_velocity_in_percent=...)`. `blending_radius` / `blending_auto` are
-deprecated. Not supported on `collision_free` motions. In a command routine the same blending
-messages go into a command's `api.models.MotionSettings(blending=...)`. Example (command routine):
+deprecated. Not supported on `collision_free` motions. In a command routine the same
+`MotionSettings(blending=...)` goes on a command. Example (command routine):
 `examples/blending.py`.
 
 ### MOT-011 · Payload
@@ -321,19 +321,16 @@ Helpers: `after_start(seconds=|millimeters=)`, `before_target(seconds=|millimete
 In a command routine the triggered `set_io` follows the motion it belongs to:
 
 ```python
-from nova import api
-from nova.command_routines import at_distance, move_linear, set_io
+from nova.command_routines import before_target, move_linear, set_io
 
 commands = [
     move_linear(pick_approach),
-    set_io(
-        "gripper_open", True, at=at_distance(50, api.models.AtReference.NEXT)
-    ),  # 50 mm before the target
+    set_io("gripper_open", True, at=before_target(millimeters=50)),
 ]
 ```
 
-`at_time` / `at_distance` with `AtReference.PREVIOUS` count from the motion's start, with `NEXT`
-back from its target; `at_path_fraction(f)` as above. Example (command routine):
+The same helpers come from `nova.command_routines`; a trigger counts in the motion before the
+`set_io`. Example (command routine):
 `examples/path_triggers.py`.
 
 ### LIFE-003 / LIFE-004 · Connect and close
