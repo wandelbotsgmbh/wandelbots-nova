@@ -598,6 +598,11 @@ class ProgramRunner(ABC):
             )
         finally:
             try:
+                if self._viewer is not None:
+                    from nova.viewers import get_viewer_manager
+
+                    # Let the viewer draw the plans still pending while Nova is still open
+                    await get_viewer_manager().flush()
                 if self._nova is not None:
                     await _cleanup_preconditions(
                         nova=self._nova,

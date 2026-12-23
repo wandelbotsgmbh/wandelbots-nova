@@ -594,6 +594,10 @@ class NovaRerunBridge:
         last_joints = None
 
         for i, target in enumerate(targets):
+            if target.unplaced:
+                # Where it goes is unknown, so are the steps without a place after it
+                last_pose = None
+                continue
             if target.pose is not None:
                 pose = target.pose
                 last_pose = pose

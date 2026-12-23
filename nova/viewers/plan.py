@@ -9,6 +9,7 @@ into a :class:`PlannedMotion`; the viewers only read that.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Union
 
@@ -19,6 +20,9 @@ if TYPE_CHECKING:
     from nova.actions import Action
     from nova.cell.motion_group import MotionGroup
     from nova.command_routines.command_routines import CommandRoutine
+    from nova.command_routines.run import ControllerScope
+
+logger = logging.getLogger(__name__)
 
 PlanFailure = Union[api.models.PlanTrajectoryFailedResponse, api.models.CommandRoutineFailure]
 """NOVA's account of a failed plan: where on the trajectory it failed and why."""
@@ -45,6 +49,9 @@ class Target:
     """The TCP pose in the world frame."""
     joints: tuple[float, ...] | None = None
     """The joint position, when the step targets joints."""
+    unplaced: bool = False
+    """The step goes somewhere the viewer cannot place, such as a Dataset pose or a pose in
+    another frame. Where it and the steps without a place after it happen is unknown."""
 
 
 @dataclass(frozen=True)
@@ -112,7 +119,7 @@ def from_actions(
     )
 
 
-def _routine_target(command: api.models.Command) -> Target | None:
+def _routine_target(command: api.models.Command) -> Target:
     if isinstance(command, api.models.ExplicitPathMotionCommand):
         name = command.path_type.path_definition_name
         kind = _PATH_KINDS.get(name, name)
@@ -128,7 +135,7 @@ def _routine_target(command: api.models.Command) -> Target | None:
     ):
         return Target(kind, pose=Pose(target.pose))
     # A pose of a Dataset or in another frame: NOVA resolves it, the viewer cannot place it.
-    return None
+    return Target(kind, unplaced=True)
 
 
 def from_routine(
@@ -149,13 +156,62 @@ def from_routine(
     return PlannedMotion(
         motion_group=motion_group,
         tcp=routine.tcp,
-        targets=[
-            target
-            for target in (_routine_target(command) for command in routine.commands)
-            if target is not None
-        ],
+        targets=[_routine_target(command) for command in routine.commands],
         collision_setups=dict(setup.collision_setups or {}) if setup is not None else {},
         trajectory=trajectory,
         error=error,
         failure=failure,
     )
+
+
+def show_action_plan(
+    actions: Sequence[Action],
+    motion_group: MotionGroup,
+    tcp: str | None,
+    trajectory: api.models.JointTrajectory | None = None,
+    error: Exception | None = None,
+) -> None:
+    """Show the plan of an action list, or why planning it failed, in the active viewers.
+
+    Returns at once; the viewers draw it in the background.
+    """
+    from nova.viewers.manager import get_viewer_manager
+
+    viewers = get_viewer_manager()
+    if viewers.has_active_viewers:
+        viewers._log_action_plan(actions, tcp, motion_group, trajectory=trajectory, error=error)
+
+
+def show_routine_plan(
+    scope: ControllerScope,
+    routine: CommandRoutine,
+    plan: api.models.PlanCommandRoutineResponse | None = None,
+    error: Exception | None = None,
+) -> None:
+    """Show the plan of ``routine``, or why planning it failed, in the active viewers.
+
+    Returns at once; the viewers draw it in the background. Showing a plan never changes the
+    outcome of planning it, so nothing here raises.
+    """
+    from nova.viewers.manager import get_viewer_manager
+
+    viewers = get_viewer_manager()
+    if not viewers.has_active_viewers or routine.motion_group is None:
+        return
+    from nova.cell.motion_group import MotionGroup
+
+    try:
+        # The scope has no controller object to look the motion group up in; the routine
+        # names it, which is all a viewer needs.
+        motion_group = MotionGroup(
+            api_client=scope.api,
+            cell=scope.cell,
+            controller_id=scope.controller,
+            motion_group_id=routine.motion_group.id,
+            nats_client=scope.nats,
+        )
+        viewers.log_plan(from_routine(routine, motion_group, plan=plan, error=error))
+    except Exception as exc:  # noqa: BLE001 - a viewer is not worth a plan
+        logger.warning(
+            f"Could not show routine '{routine.command_routine}' in the viewers: {exc!r}"
+        )

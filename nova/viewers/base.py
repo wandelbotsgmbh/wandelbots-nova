@@ -37,9 +37,10 @@ class Viewer(ABC):
     async def log_plan(self, plan: PlannedMotion) -> None:
         """Show a plan, of an action list or of a command routine, successful or failed.
 
-        Override this to show both. The default passes a plan of an action list on to
-        :meth:`log_planning_success` or :meth:`log_planning_failure` and ignores the plans of
-        command routines.
+        Override this to show both. The default only keeps viewers working that override the
+        deprecated :meth:`log_planning_success` and :meth:`log_planning_failure`: it passes a
+        plan of an action list on to them (``plan.actions`` is set for this) and ignores the
+        plans of command routines.
 
         Args:
             plan: The plan; ``plan.error`` is set when planning failed
@@ -65,7 +66,10 @@ class Viewer(ABC):
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log successful planning results of an action list; see :meth:`log_plan`.
+        """Log successful planning results of an action list.
+
+        .. deprecated::
+            Override :meth:`log_plan` instead, which also shows command routines.
 
         Args:
             actions: List of actions that were planned
@@ -82,7 +86,10 @@ class Viewer(ABC):
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log planning failure results of an action list; see :meth:`log_plan`.
+        """Log planning failure results of an action list.
+
+        .. deprecated::
+            Override :meth:`log_plan` instead, which also shows command routines.
 
         Args:
             actions: List of actions that failed to plan

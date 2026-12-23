@@ -329,33 +329,27 @@ class AbstractRobot(Device):
     ) -> None:
         """Log planning results to active viewers if any are configured."""
         from nova.cell.motion_group import MotionGroup
-        from nova.viewers import get_viewer_manager
+        from nova.viewers.plan import show_action_plan
 
         # Only log for motion groups
         # TODO: does it make sense to move the log planning directly to the MotionGroup?
         if not isinstance(self, MotionGroup):
             return
 
-        viewer_manager = get_viewer_manager()
-        if viewer_manager.has_active_viewers:
-            await viewer_manager.log_planning_success(
-                actions=actions, trajectory=trajectory, tcp=tcp, motion_group=self
-            )
+        show_action_plan(actions, self, tcp, trajectory=trajectory)
 
     async def _log_planning_error(
         self, actions: list[Action], error: Exception, tcp: str | None
     ) -> None:
         """Log planning error to active viewers if any are configured."""
         from nova.cell.motion_group import MotionGroup
-        from nova.viewers import get_viewer_manager
+        from nova.viewers.plan import show_action_plan
 
         # Only log for motion groups
         if not isinstance(self, MotionGroup):
             return
 
-        viewer_manager = get_viewer_manager()
-        if viewer_manager.has_active_viewers:
-            await viewer_manager.log_planning_failure(actions, error, tcp, self)
+        show_action_plan(actions, self, tcp, error=error)
 
     @abstractmethod
     def _execute(
