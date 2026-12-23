@@ -14,7 +14,6 @@ from nova.command_routines import (
 )
 from nova.program import ProgramPreconditions
 from nova.types import MotionSettings, Pose
-from nova.utils.motion_group_setup import with_collision_setup
 
 
 async def build_collision_world(
@@ -161,7 +160,17 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
             name,
             motion_group=motion_group.id,
             tcp=tcp,
-            motion_group_setup=with_collision_setup(setup, collision_scene_id, scene),
+            # Add the scene next to the robot's own "safety" collision setup
+            motion_group_setup=setup
+            if scene is None
+            else setup.model_copy(
+                update={
+                    "collision_setups": {
+                        **(setup.collision_setups or {}),
+                        collision_scene_id: scene,
+                    }
+                }
+            ),
             start_joint_position=start,
             commands=commands,
         )

@@ -342,16 +342,3 @@ async def test_collision_free_with_intermediate_waypoints_executes_with_actions(
     cursor._initialize_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await cursor._initialize_task
-
-
-def test_public_with_collision_setup_keeps_existing_safety_setup():
-    from nova.utils.motion_group_setup import with_collision_setup
-
-    safety = _collision_setup()
-    scene = _collision_setup()
-    setup = _bare_setup().model_copy(update={"collision_setups": {"safety": safety}})
-
-    result = with_collision_setup(setup, "scene", scene)
-
-    assert result.collision_setups == {"safety": safety, "scene": scene}
-    assert setup.collision_setups == {"safety": safety}

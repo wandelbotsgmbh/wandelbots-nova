@@ -121,9 +121,8 @@ routine's `tcp`) and `nova.types.MotionSettings`, of which only the fields set a
 (`nova/command_routines/run.py`). Example: `examples/command_routine.py`.
 
 A routine checks its motions against the collision setups of its `motion_group_setup`. Add a
-scene with `nova.utils.motion_group_setup.with_collision_setup(setup, key, scene)`, which keeps
-the robot's `"safety"` setup from `MotionGroup.get_setup()`; flag code that replaces
-`collision_setups` wholesale. Example: `examples/collision_setup.py`.
+scene next to the robot's `"safety"` setup from `MotionGroup.get_setup()`; flag code that
+replaces `collision_setups` wholesale. Example: `examples/collision_setup.py`.
 
 ### MOT-002 · TCP validation
 

@@ -37,7 +37,6 @@ from nova.utils.motion_group_setup import (
     clamp_limit_set_to_max,
     get_joint_position_limits_from_motion_group_setup,
     motion_group_setup_from_motion_group_description,
-    with_collision_setup as _with_collision_setup,
     update_motion_group_setup_with_motion_settings,
 )
 
@@ -124,6 +123,25 @@ def _find_and_sort_best_joint_solutions(
         )
     )
     return [tuple(solution) for solution in np_sorted_solutions]
+
+
+def _with_collision_setup(
+    motion_group_setup: api.models.MotionGroupSetup,
+    key: str,
+    collision_setup: api.models.CollisionSetup | None,
+) -> api.models.MotionGroupSetup:
+    """Return a copy of the setup with ``collision_setup`` registered under ``key``.
+
+    The input setup is deep-copied so the caller's instance is not mutated. The copy is
+    intentionally a deep copy even though collision scenes can be large, because we must not
+    create a side effect on the provided motion group setup.
+    """
+    motion_group_setup = motion_group_setup.model_copy(deep=True)
+    if motion_group_setup.collision_setups is None:
+        motion_group_setup.collision_setups = {}
+    if collision_setup is not None:
+        motion_group_setup.collision_setups[key] = collision_setup
+    return motion_group_setup
 
 
 class MotionGroup(AbstractRobot):
