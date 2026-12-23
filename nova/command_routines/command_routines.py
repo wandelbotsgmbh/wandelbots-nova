@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ConfigDict, PrivateAttr
+from pydantic import ConfigDict, PrivateAttr, model_validator
 
 from nova import api
 from nova.command_routines.commands import PoseTarget, Settings, as_api_settings
@@ -79,7 +79,7 @@ def command_routine(
         if start_joint_position is not None
         else None,
         default_motion_settings=as_api_settings(default_motion_settings),
-        commands=[_with_tcp(command, index, tcp) for index, command in enumerate(commands)],
+        commands=commands,
         metadata=metadata,
     )
 
@@ -163,6 +163,17 @@ class CommandRoutine(api.models.CommandRoutine):
     model_config = ConfigDict(from_attributes=True)
 
     _dataset: Any = PrivateAttr(default=None)  # Dataset; set by the Dataset that holds the routine
+
+    @model_validator(mode="after")
+    def _complete_pose_tcps(self) -> CommandRoutine:
+        """Reach SDK ``Pose`` targets that name no TCP with the routine's ``tcp``.
+
+        Runs however the routine is built, so NOVA never gets a pose without a TCP.
+        """
+        self.commands = [
+            _with_tcp(command, index, self.tcp) for index, command in enumerate(self.commands)
+        ]
+        return self
 
     async def resolve(self) -> CommandRoutine:
         """This routine as NOVA resolves it from the Dataset it belongs to, ready to run.

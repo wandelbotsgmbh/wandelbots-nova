@@ -104,7 +104,8 @@ into what NOVA takes:
   (`api.models.InlinePose`) with the routine's `tcp`; its kinematic configuration, if it has one,
   selects the IK branch. `move_linear(pose, tcp="camera")` reaches one pose with another TCP
   (NOVA does not run routines with more than one TCP yet, see below). Joint targets have no TCP.
-  Without any TCP, `command_routine` raises `ValueError` naming the command. Poses in other
+  Without any TCP, building the routine (`command_routine` or `CommandRoutine(...)`) raises
+  `ValueError` naming the command. Poses in other
   frames, or of a Dataset, are given as API references (`api.models.InlinePose`, `local_pose`).
 - **A `nova.types.MotionSettings`** sends only the fields set on it. A field a motion leaves out
   comes from the routine's `default_motion_settings`, and without one from the robot's limits

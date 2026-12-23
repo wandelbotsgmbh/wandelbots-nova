@@ -6,6 +6,7 @@ import pytest
 
 from nova import actions, api
 from nova.command_routines import (
+    CommandRoutine,
     PoseTarget,
     after_start,
     before_target,
@@ -74,6 +75,18 @@ class TestPoseTargets:
     def test_a_pose_without_any_tcp_is_refused_naming_the_command(self):
         with pytest.raises(ValueError, match="Command 1 moves to a Pose but names no TCP"):
             _routine(move_joint_ptp([0.0] * 6), move_linear(_P), tcp=None)
+
+    def test_a_routine_built_directly_gives_its_poses_the_routines_tcp(self):
+        routine = CommandRoutine(
+            command_routine="r",
+            motion_group_setup=None,
+            tcp="Flange",
+            commands=[move_linear(_P), move_circular(_Q, _P)],
+        )
+
+        sent = api.models.CommandRoutine.model_validate_json(routine.model_dump_json())
+        assert [c.target.tcp for c in sent.commands] == ["Flange", "Flange"]
+        assert sent.commands[1].path_type.via_pose.tcp == "Flange"
 
     def test_tcp_applies_to_pose_targets_only(self):
         with pytest.raises(ValueError, match="Pose target only"):
