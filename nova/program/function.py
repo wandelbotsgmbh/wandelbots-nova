@@ -196,7 +196,10 @@ class Program(BaseModel, Generic[Parameters, Return]):
             if viewer is not None:
                 from nova.viewers import get_viewer_manager
 
-                get_viewer_manager().cleanup_viewer(viewer)
+                viewers = get_viewer_manager()
+                # Let the viewer draw the plans still pending before it is cleaned up
+                await viewers.flush()
+                viewers.cleanup_viewer(viewer)
 
     async def _activate_viewer_for_direct_call(self, nova: Nova) -> Any | None:
         """Activate this program's viewer when it is awaited directly, not run by a runner.

@@ -121,7 +121,7 @@ class TestFromRoutine:
         assert planned.trajectory is _TRAJECTORY
         assert planned.actions is None
 
-    def test_poses_the_viewer_cannot_place_are_left_out(self):
+    def test_poses_the_viewer_cannot_place_are_marked_unplaced(self):
         routine = _routine(
             move_linear(local_pose("pick")),
             move_linear(
@@ -129,7 +129,10 @@ class TestFromRoutine:
             ),
         )
 
-        assert from_routine(routine, Mock()).targets == []
+        assert from_routine(routine, Mock()).targets == [
+            Target("linear", unplaced=True),
+            Target("linear", unplaced=True),
+        ]
 
     def test_a_failed_plan_keeps_where_planning_stopped(self):
         failure = api.models.CommandRoutineFailure(

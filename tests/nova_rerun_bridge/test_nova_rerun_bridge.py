@@ -217,6 +217,31 @@ class TestLogTargets:
             assert labels == ["0: joint_ptp", "1: set_io", "2: linear"]
 
     @pytest.mark.asyncio
+    async def test_steps_after_an_unplaced_target_are_not_drawn_at_an_earlier_pose(self):
+        from nova.types import Pose
+        from nova.viewers import Target
+
+        with (
+            patch("nova_rerun_bridge.nova_rerun_bridge.rr") as mock_rr,
+            patch("nova_rerun_bridge.nova_rerun_bridge.logger"),
+            patch("nova_rerun_bridge.nova_rerun_bridge.robot_frame", return_value=(None, None)),
+        ):
+            bridge = NovaRerunBridge(Mock(), spawn=False)
+
+            await bridge.log_targets(
+                [
+                    Target("linear", pose=Pose((1, 2, 3, 0, 0, 0))),
+                    Target("linear", unplaced=True),  # a Dataset pose: left out
+                    Target("set_io"),  # where the unplaced target is: left out
+                    Target("linear", pose=Pose((4, 5, 6, 0, 0, 0))),
+                    Target("set_io"),
+                ]
+            )
+
+            [points] = [c.args[0] for c in mock_rr.Points3D.call_args_list]
+            assert points == [[1, 2, 3], [4, 5, 6], [4, 5, 6]]
+
+    @pytest.mark.asyncio
     async def test_joint_targets_need_a_motion_group(self):
         from nova.viewers import Target
 
