@@ -1,4 +1,4 @@
-# Stays on action lists: command routine targets cannot be a position-only ConstrainedPose.
+# Stays on action lists: NOVA does not run direction-constrained paths in command routines yet.
 """
 Example: Plan and execute a direction-constrained motion.
 
