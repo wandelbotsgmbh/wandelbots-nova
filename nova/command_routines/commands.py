@@ -21,7 +21,8 @@ Joints = list[float] | tuple[float, ...]
 Settings = api.models.MotionSettings | MotionSettings
 """Motion settings of a command or a routine: the API's, or the SDK's ``MotionSettings``."""
 
-_LIMIT_FIELDS = tuple(api.models.LimitsOverride.model_fields)
+Target = api.models.PoseRef | Pose | str | Joints
+"""A motion target: an SDK ``Pose``, a pose id of the dataset, joints, or a reference."""
 
 # --- I/O values ------------------------------------------------------------
 
@@ -55,7 +56,7 @@ def joint_position(joints: Joints) -> api.models.JointPositionReference:
     return api.models.JointPositionReference(joints=list(joints))
 
 
-class PoseTarget(api.models.InlinePose):
+class _PoseTarget(api.models.InlinePose):
     """An SDK ``Pose`` as a motion target: an inline pose in the ``world`` frame.
 
     Its ``tcp`` is the one given to the motion, else :func:`command_routine` sets the routine's.
@@ -64,13 +65,13 @@ class PoseTarget(api.models.InlinePose):
     tcp: str | None = None  # completed by command_routine
 
 
-def inline_pose(pose: Pose, tcp: str | None = None) -> PoseTarget:
+def _inline_pose(pose: Pose, tcp: str | None) -> _PoseTarget:
     """Target ``pose`` in the ``world`` frame, reached with ``tcp`` (default: the routine's).
 
     A kinematic configuration of ``pose`` selects the IK branch.
     """
     configuration = pose.kinematic_configuration
-    return PoseTarget(
+    return _PoseTarget(
         pose=pose.to_api_model(),
         frame=api.models.WorldFrameReference(),
         tcp=tcp,
@@ -85,40 +86,28 @@ def inline_pose(pose: Pose, tcp: str | None = None) -> PoseTarget:
     )
 
 
-def _as_pose_ref(target: api.models.PoseRef | Pose | str, tcp: str | None) -> api.models.PoseRef:
-    """A pose target: a ``Pose`` inline, a bare pose id as a :func:`local_pose` reference."""
+def _as_target(target: Target, tcp: str | None = None) -> api.models.PoseRef:
+    """A motion target as a reference: a ``Pose`` inline, a pose id as a :func:`local_pose`
+    reference, joints as a :func:`joint_position` reference. ``tcp`` applies to a ``Pose`` only.
+    """
     if isinstance(target, Pose):
-        return inline_pose(target, tcp)
+        return _inline_pose(target, tcp)
     if tcp is not None:
         raise ValueError(
             "tcp= applies to a Pose target only; set the tcp of an api.models.InlinePose on it"
         )
-    return local_pose(target) if isinstance(target, str) else target
+    if isinstance(target, str):
+        return local_pose(target)
+    if isinstance(target, (list, tuple)):
+        return joint_position(target)
+    return target
 
 
-def _as_joint_ref(target: api.models.PoseRef | Joints) -> api.models.PoseRef:
-    """Coerce bare joints (a list or tuple) into a :func:`joint_position` reference."""
-    return joint_position(target) if isinstance(target, (list, tuple)) else target
-
-
-def as_api_settings(settings: Settings | None) -> api.models.MotionSettings | None:
-    """``settings`` as the API's motion settings.
-
-    Of an SDK ``MotionSettings`` only the fields set on it are taken: a field left out inherits
-    the routine's default (``default_motion_settings``), and without one the robot's limits.
-    The SDK's default TCP velocity of action lists does not apply.
-    """
-    if settings is None or isinstance(settings, api.models.MotionSettings):
-        return settings
-    limits: dict[str, Any] = {}
-    for name in _LIMIT_FIELDS:
-        value = getattr(settings, name) if name in settings.model_fields_set else None
-        if value is not None:
-            limits[name] = list(value) if isinstance(value, tuple) else value
-    return api.models.MotionSettings(
-        blending=settings.as_blending_setting() if settings.has_blending_settings() else None,
-        limits_override=api.models.LimitsOverride(**limits) if limits else None,
-    )
+def _as_api_settings(settings: Settings | None) -> api.models.MotionSettings | None:
+    """``settings`` as the API's motion settings; see ``MotionSettings.as_routine_settings``."""
+    if isinstance(settings, MotionSettings):
+        return settings.as_routine_settings()
+    return settings
 
 
 # --- Path types ------------------------------------------------------------
@@ -143,7 +132,7 @@ def path_circle(
     via_pose: api.models.PoseRef | Pose, tcp: str | None = None
 ) -> api.models.PathTypeCircle:
     """A circular Cartesian path shaped by ``via_pose``."""
-    return api.models.PathTypeCircle(via_pose=_as_pose_ref(via_pose, tcp))
+    return api.models.PathTypeCircle(via_pose=_as_target(via_pose, tcp))
 
 
 # --- Triggers --------------------------------------------------------------
@@ -206,7 +195,7 @@ def _relative_trigger(
 
 
 def motion(
-    target: api.models.PoseRef | Pose,
+    target: Target,
     path_type: api.models.PathType,
     *,
     settings: Settings | None = None,
@@ -214,18 +203,22 @@ def motion(
     intent: str | None = None,
     metadata: dict[str, str] | None = None,
 ) -> api.models.ExplicitPathMotionCommand:
-    """A motion command whose path is authored explicitly."""
+    """A motion command whose path is authored explicitly.
+
+    ``target`` is an SDK ``Pose``, a pose id, joints (a list or tuple) or a reference; ``tcp``
+    reaches a ``Pose`` target with another TCP than the routine's.
+    """
     return api.models.ExplicitPathMotionCommand(
-        target=_as_pose_ref(target, tcp) if isinstance(target, Pose) or tcp else target,
+        target=_as_target(target, tcp),
         path_type=path_type,
-        motion_settings=as_api_settings(settings),
+        motion_settings=_as_api_settings(settings),
         intent=intent,
         metadata=metadata,
     )
 
 
 def generated_motion(
-    target: api.models.PoseRef | Pose | Joints,
+    target: Target,
     generator: api.models.MotionGenerator,
     *,
     settings: Settings | None = None,
@@ -235,18 +228,12 @@ def generated_motion(
 ) -> api.models.GeneratedPathMotionCommand:
     """A motion command whose path the planner generates from ``generator``.
 
-    ``target`` is a pose (an SDK ``Pose`` or a reference) or joints (a list or tuple).
+    ``target`` and ``tcp`` are as for :func:`motion`.
     """
-    if isinstance(target, (list, tuple)):
-        if tcp is not None:
-            raise ValueError("tcp= applies to a Pose target only, not to joints")
-        ref = joint_position(target)
-    else:
-        ref = _as_pose_ref(target, tcp)
     return api.models.GeneratedPathMotionCommand(
-        target=ref,
+        target=_as_target(target, tcp),
         generator=generator,
-        motion_settings=as_api_settings(settings),
+        motion_settings=_as_api_settings(settings),
         intent=intent,
         metadata=metadata,
     )
@@ -265,7 +252,7 @@ def move_linear(
     ``tcp`` reaches a ``Pose`` target with another TCP than the routine's.
     """
     return motion(
-        _as_pose_ref(target, tcp), path_line(), settings=settings, intent=intent, metadata=metadata
+        _as_target(target, tcp), path_line(), settings=settings, intent=intent, metadata=metadata
     )
 
 
@@ -282,7 +269,7 @@ def move_cartesian_ptp(
     ``tcp`` reaches a ``Pose`` target with another TCP than the routine's.
     """
     return motion(
-        _as_pose_ref(target, tcp),
+        _as_target(target, tcp),
         path_cartesian_ptp(),
         settings=settings,
         intent=intent,
@@ -299,7 +286,7 @@ def move_joint_ptp(
 ) -> api.models.ExplicitPathMotionCommand:
     """A joint-space point-to-point motion to ``target``: joints (a list or tuple) or a reference."""
     return motion(
-        _as_joint_ref(target), path_joint_ptp(), settings=settings, intent=intent, metadata=metadata
+        _as_target(target), path_joint_ptp(), settings=settings, intent=intent, metadata=metadata
     )
 
 
@@ -317,7 +304,7 @@ def move_circular(
     ``tcp`` reaches ``Pose`` targets with another TCP than the routine's.
     """
     return motion(
-        _as_pose_ref(target, tcp),
+        _as_target(target, tcp),
         path_circle(via_pose, tcp if isinstance(via_pose, Pose) else None),
         settings=settings,
         intent=intent,

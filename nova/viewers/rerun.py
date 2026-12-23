@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from typing import TYPE_CHECKING, Sequence, cast
 
 if TYPE_CHECKING:
@@ -277,12 +278,21 @@ class Rerun(Viewer):
     ) -> None:
         """Log successful planning results of an action list to the Rerun viewer.
 
+        .. deprecated::
+            Use :meth:`log_plan` with :func:`nova.viewers.plan.from_actions`.
+
         Args:
             actions: List of actions that were planned
             trajectory: The resulting trajectory
             tcp: TCP used for planning
             motion_group: The motion group used for planning
         """
+        warnings.warn(
+            "Rerun.log_planning_success() is deprecated; use "
+            "Rerun.log_plan(from_actions(...)) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         await self.log_plan(from_actions(actions, motion_group, tcp, trajectory=trajectory))
 
     async def log_planning_failure(
@@ -294,12 +304,21 @@ class Rerun(Viewer):
     ) -> None:
         """Log planning failure of an action list to the Rerun viewer.
 
+        .. deprecated::
+            Use :meth:`log_plan` with :func:`nova.viewers.plan.from_actions`.
+
         Args:
             actions: List of actions that failed to plan
             error: The planning error that occurred
             tcp: TCP used for planning
             motion_group: The motion group used for planning
         """
+        warnings.warn(
+            "Rerun.log_planning_failure() is deprecated; use "
+            "Rerun.log_plan(from_actions(...)) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         await self.log_plan(from_actions(actions, motion_group, tcp, error=error))
 
     def get_bridge(self) -> NovaRerunBridgeProtocol | None:

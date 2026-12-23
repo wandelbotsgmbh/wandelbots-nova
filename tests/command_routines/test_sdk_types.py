@@ -6,7 +6,7 @@ import pytest
 
 from nova import actions, api
 from nova.command_routines import (
-    PoseTarget,
+    CommandRoutine,
     after_start,
     before_target,
     command_routine,
@@ -15,7 +15,10 @@ from nova.command_routines import (
     move_cartesian_ptp,
     move_circular,
     move_joint_ptp,
+    motion,
     move_linear,
+    path_joint_ptp,
+    path_line,
     set_io,
     with_settings,
 )
@@ -75,6 +78,18 @@ class TestPoseTargets:
         with pytest.raises(ValueError, match="Command 1 moves to a Pose but names no TCP"):
             _routine(move_joint_ptp([0.0] * 6), move_linear(_P), tcp=None)
 
+    def test_a_routine_built_directly_gives_its_poses_the_routines_tcp(self):
+        routine = CommandRoutine(
+            command_routine="r",
+            motion_group_setup=None,
+            tcp="Flange",
+            commands=[move_linear(_P), move_circular(_Q, _P)],
+        )
+
+        sent = api.models.CommandRoutine.model_validate_json(routine.model_dump_json())
+        assert [c.target.tcp for c in sent.commands] == ["Flange", "Flange"]
+        assert sent.commands[1].path_type.via_pose.tcp == "Flange"
+
     def test_tcp_applies_to_pose_targets_only(self):
         with pytest.raises(ValueError, match="Pose target only"):
             move_linear("pick", tcp="camera")
@@ -107,6 +122,32 @@ class TestPoseTargets:
         assert to_pose.target.tcp == "Flange"
         assert to_joints.target == joint_position([0.0] * 6)
 
+    def test_motion_and_generated_motion_take_the_same_targets(self):
+        generator = api.models.MotionGenerator(algorithm=api.models.RRTConnectAlgorithm())
+
+        for target, expected in [
+            ("pick", api.models.LocalPoseReference(dataset_pose="pick")),
+            ((0.0,) * 6, joint_position([0.0] * 6)),
+        ]:
+            assert motion(target, path_joint_ptp()).target == expected
+            assert generated_motion(target, generator).target == expected
+        to_pose = _routine(motion(_P, path_line(), tcp="camera"), generated_motion(_P, generator))
+        assert [c.target.tcp for c in to_pose.commands] == ["camera", "Flange"]
+        with pytest.raises(ValueError, match="Pose target only"):
+            motion([0.0] * 6, path_joint_ptp(), tcp="camera")
+
+    def test_changing_the_routines_tcp_leaves_its_poses_tcp(self):
+        routine = _routine(move_linear(_P))
+
+        # Poses carry their TCP once the routine is built: a copy only changes the routine's
+        changed = routine.model_copy(update={"tcp": "camera"})
+        assert changed.commands[0].target.tcp == "Flange"
+        revalidated = CommandRoutine.model_validate({**routine.model_dump(), "tcp": "camera"})
+        assert revalidated.commands[0].target.tcp == "Flange"
+        # Building the routine with the other TCP reaches its poses with it
+        rebuilt = _routine(move_linear(_P), tcp="camera")
+        assert rebuilt.commands[0].target.tcp == "camera"
+
     def test_joints_may_be_a_tuple_like_motion_group_joints(self):
         routine = _routine(move_joint_ptp((0.1,) * 6), start_joint_position=(0.0,) * 6)
 
@@ -116,7 +157,7 @@ class TestPoseTargets:
     def test_the_built_routine_is_what_nova_takes(self):
         routine = _routine(move_linear(_P))
 
-        assert not any(isinstance(c.target, PoseTarget) for c in routine.commands)
+        assert all(type(c.target) is api.models.InlinePose for c in routine.commands)
         sent = api.models.CommandRoutine.model_validate_json(routine.model_dump_json())
         assert sent.model_dump() == routine.model_dump()
 
@@ -175,7 +216,7 @@ class TestSdkMotionSettings:
         assert routine.commands[0].motion_settings.limits_override.tcp_velocity_limit == 10
         assert routine.commands[1].type == "set_io"
 
-    def test_settings_without_any_field_send_none(self):
+    def test_settings_without_any_field_set_send_empty_settings(self):
         [command] = _routine(move_linear(_P, settings=MotionSettings())).commands
 
         assert command.motion_settings == api.models.MotionSettings()

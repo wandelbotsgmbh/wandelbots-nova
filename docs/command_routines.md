@@ -64,13 +64,16 @@ at the routine's start joint position, so move it there first.
 
 ## Seeing a routine
 
-A program with a viewer (`@nova.program(viewer=nova.viewers.Rerun())`) shows every routine NOVA
+A program with a viewer (`@nova.program(viewer=nova.viewers.Rerun())`) shows the routines NOVA
 plans for it, like an action list: the planned trajectory, the routine's targets and the collision
-setups of its `motion_group_setup`. That is `plan_routine`, and `execute_routine` or
-`start_routine` without a `plan`; a given plan was shown when it was made. A routine NOVA cannot
-plan is shown with NOVA's error and, where NOVA says, the trajectory up to where planning stopped.
-Poses the viewer cannot place, such as the pose references of an unresolved Dataset routine, are
-left out of the targets.
+setups of its `motion_group_setup`.
+
+- **Shown:** every `plan_routine`, and every `execute_routine` or `start_routine` called without
+  a `plan`. A plan you pass in was already shown when you made it.
+- **On failure:** NOVA's error and, where NOVA reports it, the trajectory up to where planning
+  stopped.
+- **Left out:** targets the viewer cannot place, such as the poses of an unresolved Dataset
+  routine, and the I/O writes and waits that follow one before the next target it can place.
 
 ## From code
 
@@ -102,10 +105,12 @@ into what NOVA takes:
 
 - **A `nova.types.Pose`** becomes an inline pose in the `world` frame
   (`api.models.InlinePose`) with the routine's `tcp`; its kinematic configuration, if it has one,
-  selects the IK branch. `move_linear(pose, tcp="camera")` reaches one pose with another TCP
-  (NOVA does not run routines with more than one TCP yet, see below). Joint targets have no TCP.
-  Without any TCP, `command_routine` raises `ValueError` naming the command. Poses in other
-  frames, or of a Dataset, are given as API references (`api.models.InlinePose`, `local_pose`).
+  selects the IK branch. Joint targets have no TCP. A TCP per command
+  (`move_linear(pose, tcp="camera")`) is part of NOVA's request format, but NOVA rejects routines
+  with more than one TCP for now, see [Not supported yet](#not-supported-yet).
+  Without any TCP, building the routine (`command_routine` or `CommandRoutine(...)`) raises
+  `ValueError` naming the command. Poses in other frames, or of a Dataset, are given as API
+  references (`api.models.InlinePose`, `local_pose`).
 - **A `nova.types.MotionSettings`** sends only the fields set on it. A field a motion leaves out
   comes from the routine's `default_motion_settings`, and without one from the robot's limits
   (`global_limits`); a routine has no default speed. That differs from action lists, where
@@ -138,8 +143,11 @@ inspected is what runs. It raises `DatasetError` for a routine that is not one o
 from NOVA (built in code, read from a file with `datasets.read`, a copy, or already resolved), and
 for a Dataset with frames set locally with `set_frame`, which NOVA does not know.
 
-If the routine's TCP or motion group setup do not match your controller, replace them with
-`routine.model_copy(update={"tcp": ..., "motion_group_setup": await mg.get_setup(tcp)})`.
+If the routine's motion group setup does not match your controller, replace it with
+`routine.model_copy(update={"motion_group_setup": await mg.get_setup(tcp)})`. Its TCP cannot be
+replaced this way: every pose names its TCP (taught with it, or set by `command_routine` when the
+routine was built), and changing only the routine's `tcp` leaves the routine with two TCPs. Teach
+the poses with the other TCP, or build the routine with it (`command_routine(..., tcp=...)`).
 The full flow is in [`examples/command_routine.py`](../examples/command_routine.py).
 
 ## What runs
@@ -179,7 +187,8 @@ NOVA answers these before the robot moves with HTTP 501, which the SDK raises as
 - `PathCubicSpline` and the direction-constrained path types,
 - a joint PTP to a pose target, a cartesian path to a joint position target, a circle via a joint
   position,
-- more than one TCP: poses taught with different TCPs, or with another TCP than the routine's.
+- more than one TCP: poses with different TCPs, or with another TCP than the routine's (a TCP
+  per command is in NOVA's request format, but NOVA rejects it for now).
 
 NOVA answers these with HTTP 422, raised as `CommandRoutineError`: a local pose reference or a pose
 in a Dataset frame (resolve the routine first), a motion routine without `start_joint_position`, a

@@ -291,6 +291,7 @@ class TestViewers:
         monkeypatch.setattr("nova.viewers.plan.from_routine", Mock(side_effect=RuntimeError("no")))
 
         plan = await controller.plan_routine(_routine())
+        await get_viewer_manager().flush()
 
         assert plan.command_routine == "routine"
         assert viewer.plans == []
@@ -314,6 +315,7 @@ class TestViewers:
         routine = _routine(tcp="Flange")
 
         plan = await controller.plan_routine(routine, motion_group=_OTHER_MG)
+        await get_viewer_manager().flush()
 
         [shown] = viewer.plans
         assert shown.motion_group.id == _OTHER_MG
@@ -323,6 +325,7 @@ class TestViewers:
 
     async def test_a_routine_planned_to_run_is_shown(self, controller, routines_api, viewer):
         await controller.start_routine(_routine())
+        await get_viewer_manager().flush()
 
         assert len(viewer.plans) == 1
 
@@ -330,6 +333,7 @@ class TestViewers:
         plan = await controller.plan_routine(_routine())
 
         await controller.start_routine(_routine(), plan)
+        await get_viewer_manager().flush()
 
         assert len(viewer.plans) == 1
 
@@ -343,10 +347,46 @@ class TestViewers:
 
         with pytest.raises(CommandRoutineError) as raised:
             await controller.plan_routine(_routine())
+        await get_viewer_manager().flush()
 
         [shown] = viewer.plans
         assert shown.error is raised.value
         assert shown.failure == failure
+
+    async def test_planning_does_not_wait_for_a_slow_viewer(self, controller, routines_api):
+        drawing = asyncio.Event()
+        drawn = asyncio.Event()
+        release = asyncio.Event()
+
+        class _SlowViewer(_RecordingViewer):
+            async def log_plan(self, plan: PlannedMotion) -> None:
+                drawing.set()
+                await release.wait()
+                await super().log_plan(plan)
+                drawn.set()
+
+        slow = _SlowViewer()
+        manager = get_viewer_manager()
+        manager.activate_viewer(slow)
+        try:
+            plan = await asyncio.wait_for(controller.plan_routine(_routine()), timeout=1)
+
+            assert plan.command_routine == "routine"
+            await asyncio.wait_for(drawing.wait(), timeout=1)
+            assert slow.plans == []
+
+            # Cleaning up waits for the plans still being drawn
+            flushing = asyncio.ensure_future(manager.flush())
+            await asyncio.sleep(0)
+            assert not flushing.done()
+            release.set()
+            await asyncio.wait_for(flushing, timeout=1)
+            assert drawn.is_set()
+            assert len(slow.plans) == 1
+        finally:
+            release.set()
+            await manager.flush()
+            manager.cleanup_viewer(slow)
 
 
 class TestStartRoutine:

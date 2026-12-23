@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import logging
+import warnings
 from typing import TYPE_CHECKING, Sequence, TypeVar
 from weakref import WeakSet
 
@@ -30,6 +32,8 @@ class ViewerManager:
         self._run_viewers: contextvars.ContextVar[tuple[Viewer, ...]] = contextvars.ContextVar(
             f"run_viewers_{id(self)}", default=()
         )
+        # Plans being drawn in the background, oldest first; each waits for the one before.
+        self._pending: list[asyncio.Task[None]] = []
 
     @property
     def active_viewers(self) -> tuple[Viewer, ...]:
@@ -81,14 +85,62 @@ class ViewerManager:
         self._viewers.clear()
         self._run_viewers.set(())
 
-    async def log_plan(self, plan: PlannedMotion) -> None:
-        """Show a plan, of an action list or of a command routine, in all active viewers."""
-        for viewer in self.active_viewers:
+    def log_plan(self, plan: PlannedMotion) -> None:
+        """Show a plan, of an action list or of a command routine, in all active viewers.
+
+        Returns at once: the viewers draw the plan in the background, one plan after the other
+        in the order they were logged, so planning never waits for a viewer. Await
+        :meth:`flush` to wait until they are done.
+        """
+        viewers = self.active_viewers
+        if not viewers:
+            return
+        loop = asyncio.get_running_loop()
+        previous = self._last_pending(loop)
+        task = loop.create_task(self._show(plan, viewers, previous))
+        self._pending.append(task)
+        task.add_done_callback(self._pending.remove)
+
+    def _last_pending(self, loop: asyncio.AbstractEventLoop) -> asyncio.Task[None] | None:
+        return next((t for t in reversed(self._pending) if t.get_loop() is loop), None)
+
+    @staticmethod
+    async def _show(
+        plan: PlannedMotion, viewers: tuple[Viewer, ...], previous: asyncio.Task[None] | None
+    ) -> None:
+        if previous is not None:
+            # Keep the order of the plans; how the previous one went does not matter here.
+            await asyncio.wait([previous])
+        for viewer in viewers:
             try:
                 await viewer.log_plan(plan)
             except Exception as e:
                 # Don't fail planning if logging fails
                 logger.warning("Failed to log plan to viewer: %s", e)
+
+    async def flush(self) -> None:
+        """Wait until the active viewers have drawn every plan logged so far."""
+        last = self._last_pending(asyncio.get_running_loop())
+        if last is not None:
+            await asyncio.wait([last])
+
+    def _log_action_plan(
+        self,
+        actions: Sequence[Action],
+        tcp: str | None,
+        motion_group: MotionGroup,
+        trajectory: models.JointTrajectory | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        from nova.viewers.plan import from_actions
+
+        try:
+            plan = from_actions(actions, motion_group, tcp, trajectory=trajectory, error=error)
+        except Exception as e:
+            # Don't fail planning if logging fails
+            logger.warning("Failed to log plan to viewer: %s", e)
+            return
+        self.log_plan(plan)
 
     async def log_planning_success(
         self,
@@ -97,16 +149,19 @@ class ViewerManager:
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log successful planning results of an action list to all active viewers."""
-        from nova.viewers.plan import from_actions
+        """Log successful planning results of an action list to all active viewers.
 
-        try:
-            plan = from_actions(actions, motion_group, tcp, trajectory=trajectory)
-        except Exception as e:
-            # Don't fail planning if logging fails
-            logger.warning("Failed to log plan to viewer: %s", e)
-            return
-        await self.log_plan(plan)
+        .. deprecated::
+            Use :meth:`log_plan` with :func:`nova.viewers.plan.from_actions`.
+        """
+        warnings.warn(
+            "ViewerManager.log_planning_success() is deprecated; use "
+            "ViewerManager.log_plan(from_actions(...)) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self._log_action_plan(actions, tcp, motion_group, trajectory=trajectory)
+        await self.flush()
 
     async def log_planning_failure(
         self,
@@ -115,16 +170,19 @@ class ViewerManager:
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log planning failure of an action list to all active viewers."""
-        from nova.viewers.plan import from_actions
+        """Log planning failure of an action list to all active viewers.
 
-        try:
-            plan = from_actions(actions, motion_group, tcp, error=error)
-        except Exception as e:
-            # Don't fail planning if logging fails
-            logger.warning("Failed to log plan to viewer: %s", e)
-            return
-        await self.log_plan(plan)
+        .. deprecated::
+            Use :meth:`log_plan` with :func:`nova.viewers.plan.from_actions`.
+        """
+        warnings.warn(
+            "ViewerManager.log_planning_failure() is deprecated; use "
+            "ViewerManager.log_plan(from_actions(...)) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        self._log_action_plan(actions, tcp, motion_group, error=error)
+        await self.flush()
 
     @property
     def has_active_viewers(self) -> bool:
@@ -169,11 +227,13 @@ async def log_planning_results_to_viewers(
     motion_group: MotionGroup,
 ) -> None:
     """Log successful planning results to all active viewers. (Legacy function for backward compatibility)"""
-    await _viewer_manager.log_planning_success(actions, trajectory, tcp, motion_group)
+    _viewer_manager._log_action_plan(actions, tcp, motion_group, trajectory=trajectory)
+    await _viewer_manager.flush()
 
 
 async def log_planning_error_to_viewers(
     actions: Sequence[Action], error: Exception, tcp: str | None, motion_group: MotionGroup
 ) -> None:
     """Log planning failure to all active viewers. (Legacy function for backward compatibility)"""
-    await _viewer_manager.log_planning_failure(actions, error, tcp, motion_group)
+    _viewer_manager._log_action_plan(actions, tcp, motion_group, error=error)
+    await _viewer_manager.flush()
