@@ -14,6 +14,7 @@ from nova.command_routines import (
 )
 from nova.program import ProgramPreconditions
 from nova.types import MotionSettings, Pose
+from nova.utils.motion_group_setup import with_collision_setup
 
 
 async def build_collision_world(
@@ -160,9 +161,7 @@ async def collision_free_p2p(ctx: nova.ProgramContext) -> None:
             name,
             motion_group=motion_group.id,
             tcp=tcp,
-            motion_group_setup=setup.model_copy(
-                update={"collision_setups": {collision_scene_id: scene} if scene else None}
-            ),
+            motion_group_setup=with_collision_setup(setup, collision_scene_id, scene),
             start_joint_position=start,
             commands=commands,
         )

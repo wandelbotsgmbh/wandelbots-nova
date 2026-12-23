@@ -3,6 +3,7 @@ from nova import Nova, api, run_program
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, move_cartesian_ptp
 from nova.types import MotionSettings, Pose
+from nova.utils.motion_group_setup import with_collision_setup
 
 
 async def build_and_store_collision_world(
@@ -172,8 +173,8 @@ async def test(ctx: nova.ProgramContext):
 
     # The motion group setup carries the collision setups every motion of the routine is
     # checked against.
-    setup = (await motion_group.get_setup(tcp)).model_copy(
-        update={"collision_setups": {collision_setup_id: collision_setup}}
+    setup = with_collision_setup(
+        await motion_group.get_setup(tcp), collision_setup_id, collision_setup
     )
 
     routine = command_routine(

@@ -1,10 +1,8 @@
 """
-Example: Perform a multi-step command routine with a collision-free motion and an IO write.
+Example: Perform a multi-step command routine with an IO write.
 
-A command routine mixes motions with explicit paths and motions whose path NOVA generates:
-`generated_motion` asks NOVA for a collision-free path to the target, checked against the
-collision setups of the routine's motion group setup (here the safety setup the controller
-reports: the robot, its tool and the safety zones).
+NOVA checks every motion of the routine against the collision setups of its motion group setup
+(here the safety setup the controller reports: the robot, its tool and the safety zones).
 
 Prerequisites:
 - Create an NOVA instance
@@ -17,13 +15,7 @@ import nova
 from nova import run_program
 from nova.api import models
 from nova.cell import virtual_controller
-from nova.command_routines import (
-    command_routine,
-    generated_motion,
-    move_cartesian_ptp,
-    move_joint_ptp,
-    set_io,
-)
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp, set_io
 from nova.types import MotionSettings, Pose
 
 
@@ -66,10 +58,7 @@ async def multi_step_movement_with_collision_free(ctx: nova.ProgramContext):
             move_cartesian_ptp(target_pose),
             move_cartesian_ptp(target_pose @ Pose((50, 0, 0, 0, 0, 0))),
             set_io("digital_out[0]", True),
-            # NOVA plans a collision-free path back home instead of a fixed path shape
-            generated_motion(
-                home_joints, models.MotionGenerator(algorithm=models.RRTConnectAlgorithm())
-            ),
+            move_joint_ptp(home_joints),
             move_cartesian_ptp(target_pose @ Pose((50, 100, 0, 0, 0, 0))),
             move_cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))),
             move_joint_ptp(home_joints),

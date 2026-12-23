@@ -54,7 +54,8 @@ async def p2(ctx: nova.ProgramContext, count: int = 3) -> Greeting:
 @nova.program(
     id="start_here",  # Unique identifier of the program. If not provided, the function name will be used.
     name="Start Here",  # Readable name of the program
-    # viewer=nova.viewers.Rerun(),  # add this line for a 3D visualization (headless in-cluster: leave disabled)
+    # Add this line for a 3D visualization (headless in-cluster: leave disabled):
+    # viewer=nova.viewers.Rerun(),
     preconditions=nova.ProgramPreconditions(
         controllers=[
             virtual_controller(
@@ -72,7 +73,8 @@ async def start(ctx: nova.ProgramContext):
     controller = await cell.controller("kuka-kr16-r2010")
     cycle = ctx.cycle(extra={"program": "start_here"})
 
-    slow = MotionSettings(tcp_velocity_limit=50)
+    normal = MotionSettings(tcp_velocity_limit=100)
+    fast = MotionSettings(tcp_velocity_limit=250)
 
     motion_group = controller[0]
     home_joints = list(await motion_group.joints())
@@ -81,9 +83,7 @@ async def start(ctx: nova.ProgramContext):
 
     # Get current TCP pose and create target poses
     current_pose = await motion_group.tcp_pose(tcp)
-    # Define the target pose based on the current pose with an offset of 100 mm on the x-axis
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
-    offset = 200
 
     # A command routine is the sequence of movements and other commands the robot executes.
     # It carries its own context: the motion group, the TCP, the motion group setup and the
@@ -94,26 +94,23 @@ async def start(ctx: nova.ProgramContext):
         tcp=tcp,
         motion_group_setup=await motion_group.get_setup(tcp),
         start_joint_position=home_joints,
-        default_motion_settings=MotionSettings(tcp_velocity_limit=100),  # used by every motion without its own settings
+        default_motion_settings=fast,  # used by every motion without its own settings
         commands=[
-            move_joint_ptp(home_joints, settings=slow),  # Move to home position slowly
+            move_joint_ptp(home_joints, settings=normal),  # Move to home position slowly
             move_cartesian_ptp(target_pose),  # Move to target pose
-            move_joint_ptp(home_joints),  # Return to home
             move_cartesian_ptp(
-                target_pose @ Pose((offset, 0, 0, 0, 0, 0))
+                target_pose @ Pose((200, 0, 0, 0, 0, 0))
             ),  # Move 200mm in target pose's local x-axis
-            move_joint_ptp(home_joints),
             move_linear(
-                target_pose @ Pose((offset, offset, 0, 0, 0, 0))
+                target_pose @ Pose((200, 200, 0, 0, 0, 0))
             ),  # Move 200mm in local x and y axes
-            move_joint_ptp(home_joints, settings=slow),
-            move_cartesian_ptp(target_pose @ Pose((0, offset, 0, 0, 0, 0))),
-            move_joint_ptp(home_joints),
+            move_joint_ptp(home_joints, settings=normal),
+            move_cartesian_ptp(target_pose @ Pose((0, 200, 0, 0, 0, 0))),
             move_circular(
-                target_pose @ Pose((0, 200, 0, 0, 0, 0)),
-                via_pose=target_pose @ Pose((200, 0, 0, 0, 0, 0)),
-            ),
-            move_joint_ptp(home_joints),
+                target_pose @ Pose((200, 0, 0, 0, 0, 0)),
+                via_pose=target_pose @ Pose((200, 200, 0, 0, 0, 0)),
+            ),  # Move on a circle through the via pose
+            move_joint_ptp(home_joints, settings=normal),
         ],
     )
 

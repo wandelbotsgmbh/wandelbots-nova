@@ -4,7 +4,7 @@ import nova
 from nova import api, run_program
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
-from nova.types import Pose
+from nova.types import MotionSettings, Pose
 
 TOOL_ASSET = "nova_rerun_bridge/example_data/tool.stl"
 robot_tcp_data = api.models.RobotTcpData(
@@ -72,6 +72,7 @@ async def test(ctx: nova.ProgramContext):
             tcp=tcp_id,
             motion_group_setup=await motion_group.get_setup(tcp_id),
             start_joint_position=list(home_joints),
+            default_motion_settings=MotionSettings(tcp_velocity_limit=50),
             commands=[
                 move_joint_ptp(list(home_joints)),
                 move_cartesian_ptp(target_pose),

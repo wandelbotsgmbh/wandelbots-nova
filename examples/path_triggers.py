@@ -12,7 +12,7 @@ the motion, measured from the motion's start or back from its target:
 - ``after_start(millimeters=50)``    -> 50 mm of TCP travel after the motion starts
 - ``before_target(seconds=0.3)``     -> 0.3 s before the motion reaches its target
 - ``before_target(millimeters=50)``  -> 50 mm of TCP travel before the target
-- ``at_path_fraction(0.5)``           -> halfway through the motion (fraction in [0, 1))
+- ``at_path_fraction(0.5)``          -> halfway through the motion (fraction in [0, 1))
 
 NOVA places the triggers when it plans the routine; the plan says where each command
 happens on the trajectory.

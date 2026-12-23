@@ -309,10 +309,9 @@ async def main(ctx: nova.ProgramContext):
         )
 
         # Step 4: Next robot places cube and returns home
-        place = await pick_and_pass_cube(
-            next_robot, next_pos, "place_cube", next_pos.motion_group_id
+        await run_together(
+            await pick_and_pass_cube(next_robot, next_pos, "place_cube", next_pos.motion_group_id)
         )
-        await next_robot.execute_routine(place.routine, place.plan)
 
         await asyncio.sleep(1)  # Small delay between transfers
 

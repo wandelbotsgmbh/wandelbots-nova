@@ -1,3 +1,4 @@
+# Stays on action lists: command routine targets cannot be a position-only ConstrainedPose.
 """
 Example: Plan and execute a direction-constrained motion.
 

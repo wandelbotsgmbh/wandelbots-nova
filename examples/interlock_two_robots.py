@@ -235,7 +235,7 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
                 "visit-meeting-point",
                 [
                     move_cartesian_ptp(meeting_point),
-                    # … the actual work at the meeting point happens here …
+                    # Add the work commands at the meeting point here (e.g. set_io, wait_for_io)
                     move_joint_ptp(approach),
                 ],
             )

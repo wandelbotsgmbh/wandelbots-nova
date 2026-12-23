@@ -63,6 +63,25 @@ def motion_group_setup_from_motion_group_description(
     )
 
 
+def with_collision_setup(
+    motion_group_setup: api.models.MotionGroupSetup,
+    key: str,
+    collision_setup: api.models.CollisionSetup | None,
+) -> api.models.MotionGroupSetup:
+    """Return a copy of the setup with ``collision_setup`` added under ``key``.
+
+    Existing collision setups (e.g. the robot's ``"safety"`` setup from
+    ``MotionGroup.get_setup()``) are kept. If ``collision_setup`` is None, the copy is otherwise
+    unchanged. The input setup is deep-copied so the caller's instance is not mutated.
+    """
+    motion_group_setup = motion_group_setup.model_copy(deep=True)
+    if motion_group_setup.collision_setups is None:
+        motion_group_setup.collision_setups = {}
+    if collision_setup is not None:
+        motion_group_setup.collision_setups[key] = collision_setup
+    return motion_group_setup
+
+
 def get_joint_position_limits_from_motion_group_setup(
     motion_group_setup: api.models.MotionGroupSetup,
 ) -> api.models.JointPositionLimits | None:

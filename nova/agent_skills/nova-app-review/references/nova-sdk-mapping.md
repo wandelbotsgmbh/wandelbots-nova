@@ -120,6 +120,11 @@ routine's `tcp`) and `nova.types.MotionSettings`, of which only the fields set a
 `CommandRoutine.resolve` (`nova/command_routines/command_routines.py`), `CommandRoutineRun.stop`
 (`nova/command_routines/run.py`). Example: `examples/command_routine.py`.
 
+A routine checks its motions against the collision setups of its `motion_group_setup`. Add a
+scene with `nova.utils.motion_group_setup.with_collision_setup(setup, key, scene)`, which keeps
+the robot's `"safety"` setup from `MotionGroup.get_setup()`; flag code that replaces
+`collision_setups` wholesale. Example: `examples/collision_setup.py`.
+
 ### MOT-002 · TCP validation
 
 ```python
@@ -151,7 +156,8 @@ Avoid `controller[0]` (`Controller.__getitem__`).
 `FAST.model_copy(update={...})`. The default `tcp_velocity_limit` is 50 mm/s. A command routine
 takes the same `MotionSettings` as `default_motion_settings` and per command, but sends only the
 fields set: it has no default speed, and fields a command leaves out come from the routine's
-defaults, else the robot's limits. Flag a routine without a speed in `default_motion_settings`.
+defaults, else the robot's limits. Flag a routine where some motion has no speed, from
+neither `default_motion_settings` nor its own settings.
 
 ### MOT-007 · Datasets and frames
 

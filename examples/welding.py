@@ -7,6 +7,7 @@ from nova import Nova, api, run_program
 from nova.cell import virtual_controller
 from nova.command_routines import command_routine, generated_motion, move_linear, set_io
 from nova.types import MotionSettings, Pose
+from nova.utils.motion_group_setup import with_collision_setup
 
 """
 Simple example to demonstrate how to add a welding part to the collision world and move the robot to a two seams.
@@ -251,7 +252,7 @@ async def test(ctx: nova.ProgramContext):
     # The torch touches the part while welding, so the moves between the seams are planned with
     # the collision setup and the seams without it, each phase starting where the last one ended.
     setup = await motion_group.get_setup(tcp_name)
-    checked = setup.model_copy(update={"collision_setups": {collision_setup_id: collision_setup}})
+    checked = with_collision_setup(setup, collision_setup_id, collision_setup)
     home = [0, -np.pi / 2, np.pi / 2, 0, 0, 0]
 
     async def plan(

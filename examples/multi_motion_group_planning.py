@@ -1,3 +1,4 @@
+# Stays on action lists: a command routine drives one motion group, not a synchronized set.
 """Plan and execute one synchronized ensemble with MultiMotionGroup.
 
 ``MultiMotionGroup`` is to several motion groups what ``MotionGroup`` is to one:
