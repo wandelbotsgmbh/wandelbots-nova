@@ -205,6 +205,20 @@ class MotionSettings(pydantic.BaseModel):
             min_velocity_in_percent=self._get_blending_auto(), blending_name="BlendingAuto"
         )
 
+    def as_routine_settings(self) -> api.models.MotionSettings:
+        """These settings as a command routine takes them: only the fields set on them.
+
+        A field left out inherits the routine's default (``default_motion_settings``), and without
+        one the robot's limits. The default TCP velocity of action lists does not apply.
+        """
+        limits = self.as_limits_settings().model_dump(
+            include=self.model_fields_set, exclude_none=True
+        )
+        return api.models.MotionSettings(
+            blending=self.as_blending_setting() if self.has_blending_settings() else None,
+            limits_override=api.models.LimitsOverride(**limits) if limits else None,
+        )
+
     def as_tcp_cartesian_limits(self) -> api.models.CartesianLimits:
         return api.models.CartesianLimits(
             velocity=self.tcp_velocity_limit,

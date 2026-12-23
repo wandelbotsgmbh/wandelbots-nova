@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ConfigDict, PrivateAttr, model_validator
 
 from nova import api
-from nova.command_routines.commands import PoseTarget, Settings, as_api_settings
+from nova.command_routines.commands import Settings, _as_api_settings, _PoseTarget
 
 if TYPE_CHECKING:
     from nova.datasets.types import Dataset
@@ -78,7 +78,7 @@ def command_routine(
         start_joint_position=list(start_joint_position)
         if start_joint_position is not None
         else None,
-        default_motion_settings=as_api_settings(default_motion_settings),
+        default_motion_settings=_as_api_settings(default_motion_settings),
         commands=commands,
         metadata=metadata,
     )
@@ -86,7 +86,7 @@ def command_routine(
 
 def _complete(target: Any, index: int, tcp: str | None) -> Any:
     """``target`` as NOVA takes it: an SDK ``Pose`` target with its TCP (its own, else ``tcp``)."""
-    if not isinstance(target, PoseTarget):
+    if not isinstance(target, _PoseTarget):
         return target
     effective = target.tcp or tcp
     if effective is None:
@@ -134,7 +134,7 @@ def with_settings(
     >>> commands_with_settings[0].motion_settings is not None
     True
     """
-    api_settings = as_api_settings(settings)
+    api_settings = _as_api_settings(settings)
     result: list[api.models.Command] = []
     for command in commands:
         if isinstance(command, _MOTION_COMMANDS) and command.motion_settings is None:
