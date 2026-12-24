@@ -12,22 +12,38 @@ import asyncio
 
 import nova
 from nova import Controller, api, run_program
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
-from nova.types import Pose
+from nova.command_routines import (
+    CommandRoutine,
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+)
+from nova.types import MotionSettings, Pose
 
 
-async def move_robot(controller: Controller):
+async def routine_for(controller: Controller) -> CommandRoutine:
+    """A routine of the controller's robot: to a pose 100 mm away and back."""
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp_names = await motion_group.tcp_names()
     tcp = tcp_names[0]
 
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
-    actions = [joint_ptp(home_joints), cartesian_ptp(target_pose), joint_ptp(home_joints)]
-
-    await motion_group.plan_and_execute(actions=actions, tcp=tcp)
+    return command_routine(
+        "move-robot",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
+        commands=[
+            move_joint_ptp(home_joints),
+            move_cartesian_ptp(target_pose),
+            move_joint_ptp(home_joints),
+        ],
+    )
 
 
 @nova.program(
@@ -54,7 +70,18 @@ async def move_multiple_robots(ctx: nova.ProgramContext):
     cell = ctx.nova.cell()
     ur10 = await cell.controller("ur10")
     ur5 = await cell.controller("ur5")
-    await asyncio.gather(move_robot(ur5), move_robot(ur10))
+    robots = [ur5, ur10]
+    routines = await asyncio.gather(*(routine_for(robot) for robot in robots))
+
+    # Plan both first, so both robots start at once instead of one planning time apart; each
+    # controller then runs its plan without planning again. If one run fails, the task group
+    # cancels the other `execute_routine`, which stops that robot too.
+    plans = await asyncio.gather(
+        *(robot.plan_routine(routine) for robot, routine in zip(robots, routines))
+    )
+    async with asyncio.TaskGroup() as group:
+        for robot, routine, plan in zip(robots, routines, plans):
+            group.create_task(robot.execute_routine(routine, plan))
 
 
 if __name__ == "__main__":

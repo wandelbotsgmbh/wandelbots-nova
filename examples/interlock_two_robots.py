@@ -54,8 +54,8 @@ import math
 
 import nova
 from nova import Controller, api, run_program
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
 from nova.interlock import InterlockClient, LockId, RobotOwnership
 from nova.types import MotionSettings, Pose
 
@@ -162,6 +162,27 @@ async def place_robot(ctx: nova.ProgramContext, cell_id: str, name: str) -> None
     raise TimeoutError(f"{name} did not come back after the mounting change")
 
 
+async def run(
+    controller: Controller, tcp: str, name: str, commands: list[api.models.Command]
+) -> None:
+    """Plan and run ``commands`` as one routine, starting where the robot is now.
+
+    Planned right before it runs, not ahead: the wall-clock viewer places a routine at the
+    time it was planned, and a robot that waits for the zone must not be drawn moving.
+    """
+    motion_group = controller[0]
+    routine = command_routine(
+        name,
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=list(await motion_group.joints()),
+        default_motion_settings=SPEED,
+        commands=commands,
+    )
+    await controller.execute_routine(routine)
+
+
 async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
     """One robot's program: approach, visit the meeting point, retreat, repeated."""
     motion_group = controller[0]
@@ -180,7 +201,7 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
 
     approach = turned_by(APPROACH_ANGLE)  # 45° toward the partner, still clear of the zone
 
-    await motion_group.plan_and_execute([joint_ptp(home, settings=SPEED)], tcp=tcp)
+    await run(controller, tcp, "to-home", [move_joint_ptp(home)])
 
     # The meeting point keeps the home pose's orientation — flange pointing down.
     orientation = (await motion_group.tcp_pose(tcp)).to_tuple()[3:]
@@ -196,28 +217,35 @@ async def robot_cycle(controller: Controller, locks: InterlockClient) -> None:
 
     for cycle in range(1, CYCLES + 1):
         # The approach point does not touch the shared zone and needs no lock.
-        await motion_group.plan_and_execute([joint_ptp(approach, settings=SPEED)], tcp=tcp)
+        await run(controller, tcp, "approach", [move_joint_ptp(approach)])
         if cycle == 1:
             await _check_turn_direction(motion_group, tcp, locks.robot)
 
         # Rule 1 — everything this step needs, in one call, robot stationary at
         # the approach point.  `acquire` blocks until the zone is free; only
-        # then is the motion to the meeting point planned.
+        # then is the visit of the meeting point planned and run.
         log.info("[%s] cycle %d: at approach, requesting %s", locks.robot, cycle, SHARED_ZONE.key)
         async with locks.hold([SHARED_ZONE], label=f"cycle {cycle}") as grant:
             log.info("[%s] cycle %d: moving to the meeting point", locks.robot, cycle)
-            await motion_group.plan_and_execute(
-                [cartesian_ptp(meeting_point, settings=SPEED)], tcp=tcp
+            # The whole stay in the zone is one routine: NOVA plans the way in and out together
+            # and the robot leaves the zone without stopping to plan.
+            await run(
+                controller,
+                tcp,
+                "visit-meeting-point",
+                [
+                    move_cartesian_ptp(meeting_point),
+                    # Add the work commands at the meeting point here (e.g. set_io, wait_for_io)
+                    move_joint_ptp(approach),
+                ],
             )
-            # … the actual work at the meeting point happens here …
-            await motion_group.plan_and_execute([joint_ptp(approach, settings=SPEED)], tcp=tcp)
             log.info(
                 "[%s] cycle %d: back at approach, releasing %s", locks.robot, cycle, grant.keys
             )
         # Rule 2 — the clean exit above is the release.  Had anything raised
         # inside the block, the lock would still be held now.
 
-        await motion_group.plan_and_execute([joint_ptp(home, settings=SPEED)], tcp=tcp)
+        await run(controller, tcp, "retreat", [move_joint_ptp(home)])
 
     log.info("[%s] done, holding %s", locks.robot, locks.held or "nothing")
 

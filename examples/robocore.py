@@ -10,11 +10,18 @@ from dataclasses import dataclass
 from math import pi
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 import nova
 from nova import Controller, api, run_program
-from nova.actions import Action, cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import (
+    CommandRoutine,
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+)
+from nova.types import MotionSettings, Pose
 
 
 @dataclass
@@ -74,71 +81,129 @@ ROBOT_POSITIONS = {
 }
 
 
+@dataclass
+class Step:
+    """A planned routine of one robot, ready to run."""
+
+    controller: Controller
+    routine: CommandRoutine
+    plan: api.models.PlanCommandRoutineResponse
+
+
+async def plan_step(
+    controller: Controller, motion_group_id: int, commands: list[api.models.Command], tcp: str
+) -> Step:
+    """Let NOVA plan ``commands`` for the robot, starting where it is now; nothing moves."""
+    motion_group = controller[motion_group_id]
+    routine = command_routine(
+        "robocore",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=list(await motion_group.joints()),
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
+        commands=commands,
+    )
+    return Step(controller, routine, await controller.plan_routine(routine))
+
+
+async def run_together(*steps: Step) -> None:
+    """Run the planned steps of several robots at the same time and wait until all are done.
+
+    They were planned before, so the robots start at once, not one planning time apart. If one
+    run fails, the task group cancels the others, which stops those robots too.
+    """
+    async with asyncio.TaskGroup() as group:
+        for step in steps:
+            group.create_task(step.controller.execute_routine(step.routine, step.plan))
+
+
 async def pick_and_pass_cube(
-    controller: Controller,
-    pos_config: RobotPosition,
-    action: str,
-    motion_group_id: int = 0,
-    sync: bool = False,
-):
-    """Handle cube picking and passing for a single robot"""
-    async with controller[motion_group_id] as motion_group:
-        tcp = (await motion_group.tcp_names())[0]
+    controller: Controller, pos_config: RobotPosition, action: str, motion_group_id: int = 0
+) -> Step:
+    """Plan the routine of one robot for ``action`` of the cube handover."""
+    tcp = (await controller[motion_group_id].tcp_names())[0]
 
-        # Calculate handover position with orientation
-        handover_pos = list(pos_config.handover_position)
-        if action in ["pickup_and_handover", "go_to_handover"]:
-            handover_pos[3:] = calculate_handover_orientation(
-                pos_config.mounting, tuple(handover_pos), is_receiver=(action == "go_to_handover")
-            )
-        handover_target: tuple[float, float, float, float, float, float] = (
-            handover_pos[0],
-            handover_pos[1],
-            handover_pos[2],
-            handover_pos[3],
-            handover_pos[4],
-            handover_pos[5],
+    # Calculate handover position with orientation
+    handover_pos = list(pos_config.handover_position)
+    if action in ["pickup_and_handover", "go_to_handover"]:
+        handover_pos[3:] = calculate_handover_orientation(
+            pos_config.mounting, tuple(handover_pos), is_receiver=(action == "go_to_handover")
         )
+    handover_target = tuple(handover_pos)
 
-        # Define actions based on robot state
-        actions_map: dict[str, list[Action]] = {
-            "pickup_and_handover": [
-                cartesian_ptp(pos_config.cube_position),
-                cartesian_ptp(handover_target),
-            ],
-            "go_to_handover": [cartesian_ptp(handover_target)],
-            "go_home_with_cube": [joint_ptp(pos_config.home_position)],
-            "place_cube": [
-                cartesian_ptp(pos_config.cube_position),
-                joint_ptp(pos_config.home_position),
-            ],
-        }
-
-        joint_trajectory = await motion_group.plan(actions_map[action], tcp)
-        await motion_group.execute(joint_trajectory, tcp, actions_map[action])
+    # Define commands based on robot state
+    commands_map: dict[str, list[api.models.Command]] = {
+        "pickup_and_handover": [
+            move_cartesian_ptp(Pose(pos_config.cube_position)),
+            move_cartesian_ptp(Pose(handover_target)),
+        ],
+        "go_to_handover": [move_cartesian_ptp(Pose(handover_target))],
+        "go_home_with_cube": [move_joint_ptp(list(pos_config.home_position))],
+        "place_cube": [
+            move_cartesian_ptp(Pose(pos_config.cube_position)),
+            move_joint_ptp(list(pos_config.home_position)),
+        ],
+    }
+    return await plan_step(controller, motion_group_id, commands_map[action], tcp)
 
 
 async def move_to_initial_positions(
     robots: dict[str, Controller], positions: dict[str, RobotPosition]
 ) -> None:
-    """Move all robots to their initial pickup positions"""
-    tasks = []
-    for robot_name, pos_config in positions.items():
+    """Move all robots home, all at the same time."""
 
-        async def move_robot(robot_name=robot_name, pos_config=pos_config):
-            async with robots[robot_name][pos_config.motion_group_id] as motion_group:
-                tcp_names = await motion_group.tcp_names()
-                tcp = tcp_names[0]
+    async def go_home(name: str, pos: RobotPosition) -> Step:
+        tcp = (await robots[name][pos.motion_group_id].tcp_names())[0]
+        return await plan_step(
+            robots[name], pos.motion_group_id, [move_joint_ptp(list(pos.home_position))], tcp
+        )
 
-                # Move to home, then to cube position
-                actions = [joint_ptp(pos_config.home_position)]
+    steps = await asyncio.gather(*(go_home(name, pos) for name, pos in positions.items()))
+    await run_together(*steps)
 
-                joint_trajectory = await motion_group.plan(actions, tcp)
-                await motion_group.execute(joint_trajectory, tcp, actions=actions)
 
-        tasks.append(move_robot())
+def is_mounted(description: api.models.MotionGroupDescription, pos: RobotPosition) -> bool:
+    """Whether the robot reports ``pos``'s mounting and its TCPs, i.e. is up with it."""
+    mounting = description.mounting
+    if mounting is None or not description.tcps:
+        return False
+    orientation = Rotation.from_rotvec(list(mounting.orientation)).as_matrix()
+    return bool(
+        np.allclose(list(mounting.position), pos.mounting, atol=1e-3)
+        and np.allclose(
+            orientation, Rotation.from_euler("xyz", pos.orientation).as_matrix(), atol=1e-6
+        )
+    )
 
-    await asyncio.gather(*tasks)
+
+async def mount(
+    ctx: nova.ProgramContext, cell_id: str, robot: Controller, pos: RobotPosition
+) -> None:
+    """Mount ``robot`` at ``pos`` unless it is mounted there, and wait until it is back."""
+    motion_group = robot[pos.motion_group_id]
+    if is_mounted(await motion_group.get_description(), pos):
+        return
+    await ctx.nova.api.virtual_robot_setup_api.set_virtual_controller_mounting(
+        cell=cell_id,
+        controller=robot.id,
+        motion_group=motion_group.id,
+        coordinate_system=api.models.CoordinateSystem(
+            coordinate_system="world",
+            name="mounting",
+            position=pos.mounting,
+            orientation=pos.orientation,
+            orientation_type=api.models.OrientationType.EULER_ANGLES_EXTRINSIC_XYZ,
+        ),
+    )
+    async with asyncio.timeout(120):
+        while True:
+            await asyncio.sleep(1)
+            try:
+                if is_mounted(await motion_group.get_description(), pos):
+                    return
+            except api.ApiException:
+                pass  # restarting
 
 
 def calculate_handover_orientation(
@@ -175,13 +240,13 @@ def calculate_handover_orientation(
             virtual_controller(
                 name="fanuc",
                 manufacturer=api.models.Manufacturer.FANUC,
-                type="fanuc-lrmate200id_7l",
+                type="fanuc-lr_mate_200iD7L",
             ),
             virtual_controller(
                 name="kuka", manufacturer=api.models.Manufacturer.KUKA, type="kuka-kr6_r700_2"
             ),
             virtual_controller(
-                name="abb", manufacturer=api.models.Manufacturer.ABB, type="abb-irb1200_7"
+                name="abb", manufacturer=api.models.Manufacturer.ABB, type="abb-irb1200_07_7"
             ),
             virtual_controller(
                 name="yaskawa", manufacturer=api.models.Manufacturer.YASKAWA, type="yaskawa-gp7"
@@ -199,27 +264,14 @@ async def main(ctx: nova.ProgramContext):
     abb = await cell.controller("abb")
     yaskawa = await cell.controller("yaskawa")
 
-    # Set robot mountings
-    for robot, pos in [
-        (fanuc, ROBOT_POSITIONS["FANUC"]),
-        (kuka, ROBOT_POSITIONS["KUKA"]),
-        (abb, ROBOT_POSITIONS["ABB"]),
-        (yaskawa, ROBOT_POSITIONS["YASKAWA"]),
-    ]:
-        await ctx.nova.api.virtual_robot_setup_api.set_virtual_controller_mounting(
-            cell=cell.id,
-            controller=robot.id,
-            motion_group=f"{pos.motion_group_id}@{robot.id}",
-            coordinate_system=api.models.CoordinateSystem(
-                coordinate_system="world",
-                name="mounting",
-                position=pos.mounting,
-                orientation=pos.orientation,
-                orientation_type=api.models.OrientationType.EULER_ANGLES_EXTRINSIC_XYZ,
-            ),
-        )
-
-    await asyncio.sleep(3)  # Wait for setup
+    # Set robot mountings. A new mounting restarts the virtual robot, so it is written only when
+    # it differs, and then the robot is waited for until it reports the new mounting.
+    await asyncio.gather(
+        mount(ctx, cell.id, fanuc, ROBOT_POSITIONS["FANUC"]),
+        mount(ctx, cell.id, kuka, ROBOT_POSITIONS["KUKA"]),
+        mount(ctx, cell.id, abb, ROBOT_POSITIONS["ABB"]),
+        mount(ctx, cell.id, yaskawa, ROBOT_POSITIONS["YASKAWA"]),
+    )
 
     robots = {"FANUC": fanuc, "KUKA": kuka, "ABB": abb, "YASKAWA": yaskawa}
     robot_sequence = ["FANUC", "KUKA", "YASKAWA", "ABB", "FANUC"]  # Complete circle
@@ -231,41 +283,35 @@ async def main(ctx: nova.ProgramContext):
         current_pos = ROBOT_POSITIONS[robot_sequence[i]]
         next_pos = ROBOT_POSITIONS[robot_sequence[i + 1]]
 
-        # Step 1: First robot picks up cube and moves to handover
-        await asyncio.gather(
-            pick_and_pass_cube(
-                current_robot,
-                current_pos,
-                "pickup_and_handover",
-                current_pos.motion_group_id,
-                sync=True,
-            ),
-            # Step 2: Next robot moves to handover position
-            pick_and_pass_cube(
-                next_robot,
-                current_pos,  # Use current robot's handover position
-                "go_to_handover",
-                next_pos.motion_group_id,
-                sync=True,
-            ),
+        # Steps 1 and 2: the first robot picks up the cube and moves to the handover, while the
+        # next robot moves to the handover position (the current robot's)
+        await run_together(
+            *await asyncio.gather(
+                pick_and_pass_cube(
+                    current_robot, current_pos, "pickup_and_handover", current_pos.motion_group_id
+                ),
+                pick_and_pass_cube(
+                    next_robot, current_pos, "go_to_handover", next_pos.motion_group_id
+                ),
+            )
         )
 
         # Step 3: Both robots move to home (after handover)
-        await asyncio.gather(
-            pick_and_pass_cube(
-                current_robot,
-                current_pos,
-                "go_home_with_cube",
-                current_pos.motion_group_id,
-                sync=True,
-            ),
-            pick_and_pass_cube(
-                next_robot, next_pos, "go_home_with_cube", next_pos.motion_group_id, sync=True
-            ),
+        await run_together(
+            *await asyncio.gather(
+                pick_and_pass_cube(
+                    current_robot, current_pos, "go_home_with_cube", current_pos.motion_group_id
+                ),
+                pick_and_pass_cube(
+                    next_robot, next_pos, "go_home_with_cube", next_pos.motion_group_id
+                ),
+            )
         )
 
         # Step 4: Next robot places cube and returns home
-        await pick_and_pass_cube(next_robot, next_pos, "place_cube", next_pos.motion_group_id)
+        await run_together(
+            await pick_and_pass_cube(next_robot, next_pos, "place_cube", next_pos.motion_group_id)
+        )
 
         await asyncio.sleep(1)  # Small delay between transfers
 

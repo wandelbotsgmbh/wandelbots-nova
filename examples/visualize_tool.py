@@ -2,9 +2,9 @@ import asyncio
 
 import nova
 from nova import api, run_program
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
-from nova.types import Pose
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
+from nova.types import MotionSettings, Pose
 
 TOOL_ASSET = "nova_rerun_bridge/example_data/tool.stl"
 robot_tcp_data = api.models.RobotTcpData(
@@ -49,23 +49,38 @@ async def test(ctx: nova.ProgramContext):
             robot_tcp_data=robot_tcp_data,
         )
 
+        # Adding a TCP restarts the virtual robot: until it is back, NOVA rejects requests for
+        # the motion group or reports its state without the new TCP. Wait for the TCP.
+        async with asyncio.timeout(120):
+            while True:
+                try:
+                    await motion_group.tcp_pose(tcp_id)
+                    break
+                except (api.ApiException, KeyError):
+                    await asyncio.sleep(0.5)
+
         tcps = await motion_group.tcps()
         print(tcps)
-
-        # Wait for tcp configuration to be applied
-        while True:
-            try:
-                await motion_group.tcp_pose(tcp_id)
-                break
-            except api.exceptions.NotFoundException:
-                await asyncio.sleep(0.5)
 
         # Get current TCP pose and offset it slightly along the x-axis
         current_pose = await motion_group.tcp_pose(tcp_id)
         target_pose = current_pose @ Pose((0, 0, 1, 0, 0, 0))
 
-        actions = [joint_ptp(home_joints), cartesian_ptp(target_pose), joint_ptp(home_joints)]
-        await motion_group.plan(actions, tcp_id)
+        routine = command_routine(
+            "visualize-tool",
+            motion_group=motion_group.id,
+            tcp=tcp_id,
+            motion_group_setup=await motion_group.get_setup(tcp_id),
+            start_joint_position=list(home_joints),
+            default_motion_settings=MotionSettings(tcp_velocity_limit=50),
+            commands=[
+                move_joint_ptp(list(home_joints)),
+                move_cartesian_ptp(target_pose),
+                move_joint_ptp(list(home_joints)),
+            ],
+        )
+        # The viewer draws the planned routine with the tool mesh on the "vacuum" TCP
+        await controller.plan_routine(routine)
 
 
 if __name__ == "__main__":

@@ -4,13 +4,19 @@ import trimesh
 
 import nova
 from nova import Nova, api, run_program
-from nova.actions import collision_free, linear
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, generated_motion, move_linear, set_io
 from nova.types import MotionSettings, Pose
 
 """
 Simple example to demonstrate how to add a welding part to the collision world and move the robot to a two seams.
+
+The torch is a digital output the routines switch on at the start of each seam and off at its end.
+The example only plans; it prints where NOVA placed the torch switches on the planned trajectory.
 """
+
+# The torch's digital output on the UR controller
+TORCH_IO = "tool_out[0]"
 
 
 async def load_and_transform_mesh(filepath: str, pose: api.models.Pose) -> trimesh.Trimesh:
@@ -227,57 +233,88 @@ async def test(ctx: nova.ProgramContext):
     seam2_approach = seam2_start @ approach_offset
     seam2_departure = seam2_end @ approach_offset
 
-    welding_actions = [
-        # First seam
-        collision_free(
-            target=seam1_approach,
-            collision_setup=collision_setup,
+    # Collision-free moves between the seams, welding along them with a blended linear move
+    def collision_free(
+        target: Pose | list[float], algorithm: api.models.CollisionFreeAlgorithm
+    ) -> api.models.GeneratedPathMotionCommand:
+        return generated_motion(
+            target,
+            api.models.MotionGenerator(algorithm=algorithm),
             settings=MotionSettings(tcp_velocity_limit=500),
-            algorithm=api.models.MidpointInsertionAlgorithm(),
-        ),
-        linear(
-            target=seam1_start,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam1_end,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam1_departure,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        # Move to second seam
-        collision_free(
-            target=seam2_approach,
-            collision_setup=collision_setup,
-            settings=MotionSettings(tcp_velocity_limit=500),
-            algorithm=api.models.RRTConnectAlgorithm(),
-        ),
-        # Second seam with collision checking
-        linear(
-            target=seam2_start,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam2_end,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        linear(
-            target=seam2_departure,
-            settings=MotionSettings(tcp_velocity_limit=30, position_zone_radius=10),
-        ),
-        collision_free(
-            target=(0, -np.pi / 2, np.pi / 2, 0, 0, 0),
-            collision_setup=collision_setup,
-            settings=MotionSettings(tcp_velocity_limit=500),
-            algorithm=api.models.RRTConnectAlgorithm(),
-        ),
-    ]
+        )
 
-    await motion_group.plan(
-        welding_actions, tcp=tcp_name, start_joint_position=(0, -np.pi / 2, np.pi / 2, 0, 0, 0)
+    weld = MotionSettings(
+        tcp_velocity_limit=30, blending=api.models.BlendingPosition(position_zone_radius=10)
     )
+
+    # A routine checks every motion against the collision setups of its motion group setup.
+    # The torch touches the part while welding, so the moves between the seams are planned with
+    # the collision setup and the seams without it, each phase starting where the last one ended.
+    setup = await motion_group.get_setup(tcp_name)
+    # The robot's own "safety" collision setup stays next to the part
+    checked = setup.model_copy(
+        update={
+            "collision_setups": {
+                **(setup.collision_setups or {}),
+                collision_setup_id: collision_setup,
+            }
+        }
+    )
+    home = [0, -np.pi / 2, np.pi / 2, 0, 0, 0]
+
+    async def plan(
+        name: str,
+        start: list[float],
+        commands: list[api.models.Command],
+        motion_group_setup: api.models.MotionGroupSetup,
+    ) -> list[float]:
+        """Let NOVA plan a phase from ``start``; returns the joints it ends at."""
+        planned = await controller.plan_routine(
+            command_routine(
+                name,
+                motion_group=motion_group.id,
+                tcp=tcp_name,
+                motion_group_setup=motion_group_setup,
+                start_joint_position=start,
+                commands=commands,
+            )
+        )
+        assert planned.joint_trajectory is not None
+        # The plan says where on the trajectory each command happens, e.g. the torch switches
+        for placed in planned.commands:
+            if isinstance(placed.command, api.models.SetIOCommand):
+                state = "on" if placed.command.io_value.value else "off"
+                print(f"{name}: torch {state} at location {placed.location:.2f}")
+        return list(planned.joint_trajectory.joint_positions[-1])
+
+    # First seam
+    joints = await plan(
+        "to-seam-1",
+        home,
+        [collision_free(seam1_approach, api.models.MidpointInsertionAlgorithm())],
+        checked,
+    )
+
+    def seam(start: Pose, end: Pose, departure: Pose) -> list[api.models.Command]:
+        """Weld from ``start`` to ``end``, with the torch on from the seam start to the seam end."""
+        return [
+            move_linear(start, settings=weld),
+            set_io(TORCH_IO, True),  # at the seam start, when the weld motion begins
+            move_linear(end, settings=weld),
+            set_io(TORCH_IO, False),  # at the seam end
+            move_linear(departure, settings=weld),
+        ]
+
+    joints = await plan("seam-1", joints, seam(seam1_start, seam1_end, seam1_departure), setup)
+    # Move to second seam
+    joints = await plan(
+        "to-seam-2",
+        joints,
+        [collision_free(seam2_approach, api.models.RRTConnectAlgorithm())],
+        checked,
+    )
+    joints = await plan("seam-2", joints, seam(seam2_start, seam2_end, seam2_departure), setup)
+    await plan("to-home", joints, [collision_free(home, api.models.RRTConnectAlgorithm())], checked)
 
 
 if __name__ == "__main__":

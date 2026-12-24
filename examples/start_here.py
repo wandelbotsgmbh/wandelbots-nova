@@ -4,14 +4,15 @@ This example shows how to use the Python SDK to control a virtual KUKA KR16 R201
 This demonstrates:
 - Setting up a virtual robot controller
 - Connecting to the robot
-- Planning and executing basic movements
-- Using joint and point-to-point motion types
+- Writing a command routine and letting NOVA plan and execute it
+- Using joint, point-to-point, linear and circular motions
 
 Key robotics concepts:
 - Motion groups: Controllable robot parts (usually the arm)
 - TCP (Tool Center Point): The point you control on the robot
-- Joint movement (jnt): Move by specifying joint angles in radians
-- Point-to-point movement (ptp): Move to a specific position/orientation (x,y,z, rotation angle in radians)
+- Command routine: An ordered list of commands (motions, IO writes, waits) that NOVA plans and runs
+- Joint movement (move_joint_ptp): Move by specifying joint angles in radians
+- Point-to-point movement (move_cartesian_ptp): Move to a specific position/orientation (x,y,z, rotation angle in radians)
 - Pose: Position (x,y,z) and orientation (rx,ry,rz) in 3D space
 """
 
@@ -21,8 +22,14 @@ from pydantic import Field
 
 import nova
 from nova import api, run_program
-from nova.actions import cartesian_ptp, circular, joint_ptp, linear
 from nova.cell import virtual_controller
+from nova.command_routines import (
+    command_routine,
+    move_cartesian_ptp,
+    move_circular,
+    move_joint_ptp,
+    move_linear,
+)
 from nova.types import MotionSettings, Pose
 
 
@@ -57,7 +64,7 @@ async def start(
     fast = MotionSettings(tcp_velocity_limit=250)
 
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp_names = await motion_group.tcp_names()
     tcp = tcp_names[0]
 
@@ -65,38 +72,47 @@ async def start(
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
 
-    # Actions define the sequence of movements and other actions to be executed by the robot
-    actions = [
-        joint_ptp(home_joints, settings=normal),  # Move to home position slowly
-        cartesian_ptp(target_pose, settings=fast),  # Move to target pose
-        cartesian_ptp(
-            target_pose @ Pose([200, 0, 0, 0, 0, 0]), settings=fast
-        ),  # Move 100mm in target pose's local x-axis
-        linear(
-            target_pose @ Pose(200, 200, 0, 0, 0, 0), settings=fast
-        ),  # Move 100mm in local x and y axes
-        joint_ptp(home_joints, settings=normal),
-        cartesian_ptp(target_pose @ Pose((0, 200, 0, 0, 0, 0)), settings=fast),
-        circular(
-            target_pose @ Pose((0, 200, 0, 0, 0, 0)),
-            intermediate=target_pose @ Pose((0, 200, 0, 0, 0, 0)),
-            settings=fast,
-        ),
-        joint_ptp(home_joints, settings=normal),
-    ]
+    # A command routine is the sequence of movements and other commands the robot executes.
+    # It carries its own context: the motion group, the TCP, the motion group setup and the
+    # joint position it starts from, which is where the robot is now.
+    routine = command_routine(
+        "start-here",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        default_motion_settings=fast,  # used by every motion without its own settings
+        commands=[
+            move_joint_ptp(home_joints, settings=normal),  # Move to home position slowly
+            move_cartesian_ptp(target_pose),  # Move to target pose
+            move_cartesian_ptp(
+                target_pose @ Pose((200, 0, 0, 0, 0, 0))
+            ),  # Move 200mm in target pose's local x-axis
+            move_linear(
+                target_pose @ Pose((200, 200, 0, 0, 0, 0))
+            ),  # Move 200mm in local x and y axes
+            move_joint_ptp(home_joints, settings=normal),
+            move_cartesian_ptp(target_pose @ Pose((0, 200, 0, 0, 0, 0))),
+            move_circular(
+                target_pose @ Pose((200, 0, 0, 0, 0, 0)),
+                via_pose=target_pose @ Pose((200, 200, 0, 0, 0, 0)),
+            ),  # Move on a circle through the via pose
+            move_joint_ptp(home_joints, settings=normal),
+        ],
+    )
 
     # Start the cycle
     await cycle.start()
 
-    # Plan the movements (shows in 3D viewer or creates an rrd file)
-    joint_trajectory = await motion_group.plan(actions, tcp)
+    # Let NOVA plan the routine (shows in 3D viewer or creates an rrd file)
+    plan = await controller.plan_routine(routine)
 
-    # OPTIONAL: Execute the planned movements
+    # OPTIONAL: Execute the planned routine; NOVA runs the plan without planning again
     # You can comment out the lines below to only see the plan in Rerun
     print("Executing planned movements...")
     for i in range(count):
         print(f"Executing movement {i + 1} of {count}")
-        await motion_group.execute(joint_trajectory, tcp, actions=actions)
+        await controller.execute_routine(routine, plan)
         print(f"Movement {i + 1} completed")
         await asyncio.sleep(1)
 

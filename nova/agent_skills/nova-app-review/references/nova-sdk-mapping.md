@@ -120,6 +120,10 @@ routine's `tcp`) and `nova.types.MotionSettings`, of which only the fields set a
 `CommandRoutine.resolve` (`nova/command_routines/command_routines.py`), `CommandRoutineRun.stop`
 (`nova/command_routines/run.py`). Example: `examples/command_routine.py`.
 
+A routine checks its motions against the collision setups of its `motion_group_setup`. Add a
+scene next to the robot's `"safety"` setup from `MotionGroup.get_setup()`; flag code that
+replaces `collision_setups` wholesale. Example: `examples/collision_setup.py`.
+
 ### MOT-002 · TCP validation
 
 ```python
@@ -148,7 +152,11 @@ Avoid `controller[0]` (`Controller.__getitem__`).
 `nova.types.MotionSettings` fields: `tcp_velocity_limit` (mm/s), `tcp_acceleration_limit`
 (mm/s²), `tcp_orientation_velocity_limit` (rad/s), `joint_velocity_limits` (rad/s per joint),
 `joint_acceleration_limits`, `blending`. Instances are immutable; derive variants with
-`FAST.model_copy(update={...})`. The default `tcp_velocity_limit` is 50 mm/s.
+`FAST.model_copy(update={...})`. The default `tcp_velocity_limit` is 50 mm/s. A command routine
+takes the same `MotionSettings` as `default_motion_settings` and per command, but sends only the
+fields set: it has no default speed, and fields a command leaves out come from the routine's
+defaults, else the robot's limits. Flag a routine where some motion has no speed, from
+neither `default_motion_settings` nor its own settings.
 
 ### MOT-007 · Datasets and frames
 
@@ -165,7 +173,9 @@ the reference frame. Example: `examples/pose_transformations.py`.
 
 `MotionSettings(blending=api.models.BlendingPosition(position_zone_radius=10))` or
 `api.models.BlendingAuto(min_velocity_in_percent=...)`. `blending_radius` / `blending_auto` are
-deprecated. Not supported on `collision_free` motions. Example: `examples/blending.py`.
+deprecated. Not supported on `collision_free` motions. In a command routine the same
+`MotionSettings(blending=...)` goes on a command. Example (command routine):
+`examples/blending.py`.
 
 ### MOT-011 · Payload
 
@@ -275,8 +285,13 @@ span controllers. Per-group signals are for groups that move independently.
 
 Symbols: `nova.cell.motion_enable_signal`, `nova.cell.IOConditionWatcher` (gate non-motion steps
 on the same signal), `nova.cell.io_condition.IOConditionUnavailable`, `resume_on_io_release` on
-`MotionGroup.execute` / `plan_and_execute` / `MultiMotionGroup.execute`. Example:
-`examples/pause_on_signal.py`.
+`MotionGroup.execute` / `plan_and_execute` / `MultiMotionGroup.execute`.
+
+In a command routine, a `pause_on_io` command (`nova.command_routines.pause_on_io`, condition an
+`api.models.IOConditionExpression`) pauses the robot while the condition holds and NOVA drives on
+once it clears; the run completes at the end of the path. NOVA runs it, so the SDK's resume
+window and its bus-IO safeguards (`IOConditionUnavailable`) above do not apply. Example (command
+routine): `examples/pause_on_signal.py`.
 
 ### IO-003 / SAF-009 · Bulk IO
 
@@ -307,7 +322,22 @@ actions = [
 ```
 
 Helpers: `after_start(seconds=|millimeters=)`, `before_target(seconds=|millimeters=)`,
-`at_path_fraction(f)`. Example: `examples/path_triggers.py`.
+`at_path_fraction(f)`.
+
+In a command routine the triggered `set_io` follows the motion it belongs to:
+
+```python
+from nova.command_routines import before_target, move_linear, set_io
+
+commands = [
+    move_linear(pick_approach),
+    set_io("gripper_open", True, at=before_target(millimeters=50)),
+]
+```
+
+The same helpers come from `nova.command_routines`; a trigger counts in the motion before the
+`set_io`. Example (command routine):
+`examples/path_triggers.py`.
 
 ### LIFE-003 / LIFE-004 · Connect and close
 

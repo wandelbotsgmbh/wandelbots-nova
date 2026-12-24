@@ -1,8 +1,8 @@
 import nova
 from nova import Nova, api, run_program
-from nova.actions import cartesian_ptp
 from nova.cell import virtual_controller
-from nova.types import Pose
+from nova.command_routines import command_routine, move_cartesian_ptp
+from nova.types import MotionSettings, Pose
 
 
 async def build_and_store_collision_world(
@@ -170,14 +170,31 @@ async def test(ctx: nova.ProgramContext):
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
 
-    actions = [
-        cartesian_ptp(target=target_pose, collision_setup=collision_setup),
-        cartesian_ptp(target=current_pose, collision_setup=collision_setup),
-    ]
+    # The motion group setup carries the collision setups every motion of the routine is
+    # checked against; add the scene next to the robot's own "safety" collision setup.
+    setup = await motion_group.get_setup(tcp)
+    setup = setup.model_copy(
+        update={
+            "collision_setups": {
+                **(setup.collision_setups or {}),
+                collision_setup_id: collision_setup,
+            }
+        }
+    )
 
-    joint_trajectory = await motion_group.plan(actions=actions, tcp=tcp)
+    routine = command_routine(
+        "collision-setup",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=setup,
+        start_joint_position=list(await motion_group.joints()),
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
+        commands=[move_cartesian_ptp(target_pose), move_cartesian_ptp(current_pose)],
+    )
 
-    await motion_group.execute(joint_trajectory, tcp, actions)
+    plan = await controller.plan_routine(routine)
+
+    await controller.execute_routine(routine, plan)
 
 
 if __name__ == "__main__":

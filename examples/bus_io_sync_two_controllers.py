@@ -10,8 +10,8 @@ cell runs; a cell without a bus IO service at all gets NOVA's virtual MODBUS one
 """
 
 import asyncio
-import json
 from datetime import datetime
+from functools import partial
 
 import nova
 from nova import api, run_program
@@ -26,36 +26,24 @@ RAMP_SECONDS = 2.0
 RAMP_SAMPLES = 21
 
 
-async def bus_io_service(ctx: nova.ProgramContext, gateway, cell: str) -> api.models.BusIOType:
+async def bus_io_service(gateway, cell: str) -> api.models.BusIOType:
     """The cell's bus IO service, adding the virtual MODBUS one if it has none."""
     try:
         return await gateway.bus_ios_api.get_bus_io_service(cell=cell)
-    except Exception:
+    except api.ApiException:
         pass
-
-    connected = asyncio.Event()
-
-    async def on_status(message) -> None:
-        state = json.loads(message.data)["state"]
-        if state == api.models.BusIOsStateEnum.BUS_IOS_STATE_CONNECTED.value:
-            connected.set()
-
-    await ctx.nova.nats.subscribe(f"nova.v2.cells.{cell}.bus-ios.status", cb=on_status)
     service = api.models.BusIOModbusVirtual()
     await gateway.bus_ios_api.add_bus_io_service(cell=cell, bus_io_type=service)
-    # A service that just reported itself connected still rejects the first
-    # requests, so the settle is on top of waiting for the state.
-    await asyncio.wait_for(connected.wait(), timeout=60)
-    await asyncio.sleep(5)
     return service
 
 
-async def declare_bus_trigger(ctx: nova.ProgramContext, gateway, cell: str) -> None:
+async def declare_bus_trigger(gateway, cell: str) -> None:
     """Declare the trigger as a boolean on whichever bus the cell runs."""
-    service = await bus_io_service(ctx, gateway, cell)
+    service = await bus_io_service(gateway, cell)
     match service:
         case api.models.BusIOProfinet() | api.models.BusIOProfinetVirtual():
-            await gateway.bus_ios_api.add_profinet_io(
+            declare = partial(
+                gateway.bus_ios_api.add_profinet_io,
                 cell=cell,
                 io=SYNC_IO,
                 profinet_io_data=api.models.ProfinetIOData(
@@ -67,7 +55,8 @@ async def declare_bus_trigger(ctx: nova.ProgramContext, gateway, cell: str) -> N
                 ),
             )
         case _:
-            await gateway.bus_ios_api.add_modbus_io(
+            declare = partial(
+                gateway.bus_ios_api.add_modbus_io,
                 cell=cell,
                 io=SYNC_IO,
                 modbus_io_data=api.models.ModbusIOData(
@@ -78,6 +67,15 @@ async def declare_bus_trigger(ctx: nova.ProgramContext, gateway, cell: str) -> N
                     area=api.models.ModbusIOArea.MODBUS_IO_AREA_COILS,
                 ),
             )
+    # A bus IO service that was just added rejects IOs (404) until it is up, which takes
+    # anything from a few seconds to half a minute; declare the trigger once it accepts it.
+    async with asyncio.timeout(120):
+        while True:
+            try:
+                await declare()
+                return
+            except api.exceptions.NotFoundException:
+                await asyncio.sleep(2)
 
 
 async def ramp_from_here(
@@ -130,7 +128,7 @@ async def bus_io_sync_two_controllers(ctx: nova.ProgramContext):
         groups[f"0@{name}"] = controller.motion_group(f"0@{name}")
 
     gateway = next(iter(groups.values()))._api_client
-    await declare_bus_trigger(ctx, gateway, cell.cell_id)
+    await declare_bus_trigger(gateway, cell.cell_id)
 
     trajectory = await ramp_from_here(groups)
     ensemble = (

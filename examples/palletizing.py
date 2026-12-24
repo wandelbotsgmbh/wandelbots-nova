@@ -8,6 +8,9 @@ turns every slot into a world pose with a single `@`.
 Because the pallet is only dropped roughly into place, its frame is replaced at runtime with
 what a camera measured. `set_frame()` rebinds it in the in-memory dataset and every slot -
 and anything else taught on the pallet - follows. The grid never changes.
+
+The whole job is one command routine: NOVA plans every move, gripper switch and wait of all
+slots at once, and the robot runs it without stopping to plan.
 """
 
 import numpy as np
@@ -15,8 +18,16 @@ import numpy as np
 import nova
 from nova import api, run_program
 from nova import datasets as ds
-from nova.actions import Action, cartesian_ptp, joint_ptp, linear
 from nova.cell import virtual_controller
+from nova.command_routines import (
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+    move_linear,
+    set_io,
+    wait_for_time,
+    with_settings,
+)
 from nova.types import MotionSettings, Pose
 
 COLS, ROWS, LAYERS = 4, 3, 2
@@ -26,6 +37,11 @@ APPROACH = 100.0
 # Parts are gripped from above, so the tool points down the pallet's -Z axis.
 GRIP = Pose((0, 0, 0, np.pi, 0, 0))
 RETREAT = Pose((0, 0, -APPROACH, 0, 0, 0))
+
+# The gripper: closed while this output is True. It takes this long to close or open; a cell
+# with a gripper feedback input waits for that instead, with `wait_for_io(..., timeout_ms=...)`.
+GRIPPER_IO = "OUT#2"
+GRIPPER_MS = 200
 
 
 def pallet_grid() -> list[Pose]:
@@ -76,9 +92,10 @@ async def palletize(ctx: nova.ProgramContext):
     """Pick from the "pick" pose and fill the pallet grid, slot by slot."""
     assert ctx.dataset is not None, "This program requires the palletizing dataset."
 
-    motion_group = (await ctx.cell.controller("kuka-kr16-r2010"))[0]
+    controller = await ctx.cell.controller("kuka-kr16-r2010")
+    motion_group = controller[0]
     tcp = (await motion_group.tcp_names())[0]
-    home = await motion_group.joints()
+    home = list(await motion_group.joints())
     fast = MotionSettings(tcp_velocity_limit=500)
     slow = MotionSettings(tcp_velocity_limit=80)
 
@@ -86,22 +103,48 @@ async def palletize(ctx: nova.ProgramContext):
     pallet = rebind_pallet_frame(ctx.dataset)
     slots = [pallet @ slot for slot in pallet_grid()]
 
-    actions: list[Action] = [joint_ptp(home, settings=fast)]
+    # Fast moves use the routine's default settings; `with_settings` slows down the moves of a
+    # pick and of a place, and leaves the gripper's commands in between as they are. The
+    # gripper switches where the robot stands, between two moves.
+    commands: list[api.models.Command] = [set_io(GRIPPER_IO, False), move_joint_ptp(home)]
     for place in slots:
         above = place @ RETREAT
-        actions += [
-            cartesian_ptp(pick @ RETREAT, settings=fast),
-            linear(pick, settings=slow),
-            linear(pick @ RETREAT, settings=slow),
-            cartesian_ptp(above, settings=fast),
-            linear(place, settings=slow),
-            linear(above, settings=slow),
+        commands += [
+            move_cartesian_ptp(pick @ RETREAT),
+            *with_settings(
+                slow,
+                [
+                    move_linear(pick),
+                    set_io(GRIPPER_IO, True),
+                    wait_for_time(GRIPPER_MS),
+                    move_linear(pick @ RETREAT),
+                ],
+            ),
+            move_cartesian_ptp(above),
+            *with_settings(
+                slow,
+                [
+                    move_linear(place),
+                    set_io(GRIPPER_IO, False),
+                    wait_for_time(GRIPPER_MS),
+                    move_linear(above),
+                ],
+            ),
         ]
-    actions.append(joint_ptp(home, settings=fast))
+    commands.append(move_joint_ptp(home))
+
+    routine = command_routine(
+        "palletize",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home,
+        default_motion_settings=fast,
+        commands=commands,
+    )
 
     print(f"Palletizing {len(slots)} slots ({COLS}x{ROWS} per layer, {LAYERS} layers)")
-    trajectory = await motion_group.plan(actions, tcp)
-    await motion_group.execute(trajectory, tcp, actions=actions)
+    await controller.execute_routine(routine)
     print("Pallet complete")
 
 

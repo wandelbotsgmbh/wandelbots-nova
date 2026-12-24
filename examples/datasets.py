@@ -21,8 +21,8 @@ import asyncio
 import nova
 from nova import api, run_program
 from nova import datasets as ds
-from nova.actions import cartesian_ptp, joint_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp
 from nova.types import MotionSettings, Pose
 
 APPROACH = Pose((0, 0, -100, 0, 0, 0))
@@ -82,7 +82,7 @@ async def _move_through_dataset_poses(ctx: nova.ProgramContext, count: int):
     normal = MotionSettings(tcp_velocity_limit=100)
 
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp_names = await motion_group.tcp_names()
     tcp = tcp_names[0]
 
@@ -92,27 +92,35 @@ async def _move_through_dataset_poses(ctx: nova.ProgramContext, count: int):
     pick_pose = ctx.dataset.poses["pick"].as_world()
     place_pose = ctx.dataset.poses["place"].as_world()
 
-    # Actions define the sequence of movements and other actions to be executed by the robot
-    actions = [
-        joint_ptp(home_joints, settings=normal),  # Move to home position
-        cartesian_ptp(pick_pose @ APPROACH, settings=normal),  # Approach above "pick"
-        cartesian_ptp(pick_pose, settings=normal),  # Move to the dataset's "pick" pose
-        cartesian_ptp(place_pose, settings=normal),  # Move to the dataset's "place" pose
-        joint_ptp(home_joints, settings=normal),  # Return to home
-    ]
+    # The command routine is the sequence of movements the robot executes
+    routine = command_routine(
+        "pick-and-place",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        default_motion_settings=normal,
+        commands=[
+            move_joint_ptp(home_joints),  # Move to home position
+            move_cartesian_ptp(pick_pose @ APPROACH),  # Approach above "pick"
+            move_cartesian_ptp(pick_pose),  # Move to the dataset's "pick" pose
+            move_cartesian_ptp(place_pose),  # Move to the dataset's "place" pose
+            move_joint_ptp(home_joints),  # Return to home
+        ],
+    )
 
     # Start the cycle
     await cycle.start()
 
-    # Plan the movements (shows in 3D viewer or creates an rrd file)
-    joint_trajectory = await motion_group.plan(actions, tcp)
+    # Let NOVA plan the routine (shows in 3D viewer or creates an rrd file)
+    plan = await controller.plan_routine(routine)
 
-    # OPTIONAL: Execute the planned movements
+    # OPTIONAL: Execute the planned routine; NOVA runs the plan without planning again
     # You can comment out the lines below to only see the plan in Rerun
     print("Executing planned movements...")
     for i in range(count):
         print(f"Executing movement {i + 1} of {count}")
-        await motion_group.execute(joint_trajectory, tcp, actions=actions)
+        await controller.execute_routine(routine, plan)
         print(f"Movement {i + 1} completed")
         await asyncio.sleep(1)
 

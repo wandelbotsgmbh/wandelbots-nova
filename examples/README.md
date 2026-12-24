@@ -5,7 +5,7 @@ Examples on how to use the wandelbots-nova library.
 ## Examples
 
 1. [Starter program](start_here.py)
-2. [Plan and execute a trajectory](plan_and_execute.py)
+2. [Plan and execute a command routine](plan_and_execute.py)
 3. [Move multiple robots](move_multiple_robots.py)
 4. [Coordinate multiple motion groups](multi_motion_group.py)
 5. [Multi-step collision free movement](multi_step_movement_with_collision_free.py)

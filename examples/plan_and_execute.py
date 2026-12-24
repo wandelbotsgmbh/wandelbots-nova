@@ -1,5 +1,5 @@
 """
-Example: Perform relative movements with a robot.
+Example: Plan a command routine, then execute the plan and follow the run on NATS.
 
 Prerequisites:
 - Create an NOVA instance
@@ -10,8 +10,14 @@ Prerequisites:
 
 import nova
 from nova import api, run_program, viewers
-from nova.actions import TrajectoryBuilder, cartesian_ptp, io_write, joint_ptp
 from nova.cell import virtual_controller
+from nova.command_routines import (
+    command_routine,
+    move_cartesian_ptp,
+    move_joint_ptp,
+    set_io,
+    with_settings,
+)
 from nova.types import MotionSettings, Pose
 
 
@@ -36,7 +42,7 @@ async def plan_and_execute(ctx: nova.ProgramContext):
 
     # Connect to the controller and activate motion groups
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
     tcp_names = await motion_group.tcp_names()
     tcp = tcp_names[0]
 
@@ -50,42 +56,81 @@ async def plan_and_execute(ctx: nova.ProgramContext):
         tcp_velocity_limit=500, blending=api.models.BlendingPosition(position_zone_radius=10)
     )
 
-    # The trajectory builder is a context manager that can be used to build a trajectory with fine-grained control over the settings
-    t = TrajectoryBuilder(settings=normal)
-
-    # First move to the home position, since we passed "slow" settings to the motion it will override the one from the trajectory builder
-    t.move(joint_ptp(home_joints, settings=slow))
-
-    # It's possible to use the sequence method to add multiple actions to the trajectory. Since no settings are specified it takes
-    #   the settings from the trajectory builder
-    t.sequence(
-        cartesian_ptp(target_pose),
-        joint_ptp(home_joints),
-        cartesian_ptp(target_pose @ Pose((0, 100, 100, 0, 0, 0))),
-        cartesian_ptp(
-            target_pose @ Pose.from_euler((0, 100, 200), (0, 45, 0), "xyz", degrees=True)
-        ),  # used from_euler util function to specify orientation in euler angles
-        io_write(key="tool_out[0]", value=False),
+    routine = command_routine(
+        "plan-and-execute",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        # The routine's default settings apply to every motion without its own
+        default_motion_settings=normal,
+        commands=[
+            # First move to the home position; the "slow" settings of the motion override the
+            # routine's default settings
+            move_joint_ptp(home_joints, settings=slow),
+            move_cartesian_ptp(target_pose),
+            move_joint_ptp(home_joints),
+            move_cartesian_ptp(target_pose @ Pose((0, 100, 100, 0, 0, 0))),
+            move_cartesian_ptp(
+                target_pose @ Pose.from_euler((0, 100, 200), (0, 45, 0), "xyz", degrees=True)
+            ),  # used from_euler util function to specify orientation in euler angles
+            set_io("tool_out[0]", False),
+            # with_settings gives a group of motions the same settings, except for motions
+            # that have their own
+            *with_settings(
+                fast,
+                [
+                    move_cartesian_ptp(
+                        target_pose @ Pose.from_euler((0, 0, 200), (0, 45, 0), "xyz", degrees=True),
+                        settings=slow,
+                    ),  # moving with slow setting
+                    move_joint_ptp(home_joints),
+                    move_cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))),
+                ],
+            ),
+            move_joint_ptp(home_joints, settings=slow),
+        ],
     )
 
-    # You can use the set(...) context manager to set settings for a block of actions
-    with t.set(settings=fast):
-        t.move(
-            cartesian_ptp(
-                target_pose @ Pose.from_euler((0, 0, 200), (0, 45, 0), "xyz", degrees=True),
-                settings=slow,
-            )
-        )  # moving with slow setting
-        t.move(joint_ptp(home_joints))
-        t.move(cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))))
+    # NOVA plans the whole routine; the plan holds the joint trajectory, e.g. to inspect it
+    plan = await controller.plan_routine(routine)
 
-    t.move(joint_ptp(home_joints, settings=slow))
+    # NOVA runs the plan without planning again. `start_routine` returns once NOVA accepted the
+    # run, while the robot moves; `await run` waits until it has completed (`execute_routine`
+    # does both in one call and stops the run if the call fails or is cancelled).
+    run = await controller.start_routine(routine, plan)
 
-    joint_trajectory = await motion_group.plan(t.actions, tcp)
-    motion_iter = motion_group.stream_execute(joint_trajectory, tcp, actions=t.actions)
-    async for motion_state in motion_iter:
-        pass
-        # print(motion_state)
+    # While the run moves, NOVA publishes it on NATS about every 100 ms: its state, the command
+    # it is at and where on the planned trajectory it is. NATS does not replay messages, so this
+    # sees the run from the moment it subscribes; each command is printed when first seen.
+    seen: set[int] = set()
+
+    async def on_update(message) -> None:
+        update = api.models.CommandRoutineRun.model_validate_json(message.data)
+        index = update.current_command_index
+        if index is None or index in seen or update.current_location is None:
+            return
+        seen.add(index)
+        print(
+            f"command {index} ({routine.commands[index].type}) "
+            f"at location {update.current_location:.2f}"
+        )
+
+    try:
+        subscription = await nova.nats.subscribe(
+            f"nova.v2.cells.{cell.cell_id}.controllers.{controller.id}"
+            f".command-routines.runs.{run.run}",
+            cb=on_update,
+        )
+        try:
+            completed = await run
+        finally:
+            await subscription.unsubscribe()
+    except BaseException:
+        # Unlike `execute_routine`, a started run goes on when its caller fails or is cancelled
+        await run.stop()
+        raise
+    print(f"run {completed.run} {completed.state.value}")
 
     # Read and write IO values
     io_value = await controller.read("tool_out[0]")

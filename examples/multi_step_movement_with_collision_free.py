@@ -1,5 +1,8 @@
 """
-Example: Perform a multi-step trajectory with collision avoidance.
+Example: Perform a multi-step command routine with an IO write.
+
+NOVA checks every motion of the routine against the collision setups of its motion group setup
+(here the safety setup the controller reports: the robot, its tool and the safety zones).
 
 Prerequisites:
 - Create an NOVA instance
@@ -10,10 +13,10 @@ Prerequisites:
 
 import nova
 from nova import run_program
-from nova.actions import cartesian_ptp, io_write, joint_ptp
 from nova.api import models
 from nova.cell import virtual_controller
-from nova.types import Pose
+from nova.command_routines import command_routine, move_cartesian_ptp, move_joint_ptp, set_io
+from nova.types import MotionSettings, Pose
 
 
 @nova.program(
@@ -35,7 +38,7 @@ async def multi_step_movement_with_collision_free(ctx: nova.ProgramContext):
 
     # Connect to the controller and activate motion groups
     motion_group = controller[0]
-    home_joints = await motion_group.joints()
+    home_joints = list(await motion_group.joints())
 
     tcp_names = await motion_group.tcp_names()
     tcp = tcp_names[0]
@@ -44,22 +47,25 @@ async def multi_step_movement_with_collision_free(ctx: nova.ProgramContext):
     current_pose = await motion_group.tcp_pose(tcp)
     target_pose = current_pose @ Pose((100, 0, 0, 0, 0, 0))
 
-    actions = [
-        cartesian_ptp(target_pose),
-        # collision_free(home_joints),
-        cartesian_ptp(target_pose @ Pose([50, 0, 0, 0, 0, 0])),
-        io_write(key="digital_out[0]", value=True),
-        joint_ptp(home_joints),
-        cartesian_ptp(target_pose @ Pose((50, 100, 0, 0, 0, 0))),
-        # collision_free(home_pose),
-        cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))),
-        joint_ptp(home_joints),
-    ]
-
-    joint_trajectory = await motion_group.plan(
-        actions, tcp, start_joint_position=(-0.0429, -1.8781, 1.8464, -2.1366, -1.4861, 1.0996)
+    routine = command_routine(
+        "multi-step",
+        motion_group=motion_group.id,
+        tcp=tcp,
+        motion_group_setup=await motion_group.get_setup(tcp),
+        start_joint_position=home_joints,
+        default_motion_settings=MotionSettings(tcp_velocity_limit=50),
+        commands=[
+            move_cartesian_ptp(target_pose),
+            move_cartesian_ptp(target_pose @ Pose((50, 0, 0, 0, 0, 0))),
+            set_io("digital_out[0]", True),
+            move_joint_ptp(home_joints),
+            move_cartesian_ptp(target_pose @ Pose((50, 100, 0, 0, 0, 0))),
+            move_cartesian_ptp(target_pose @ Pose((0, 50, 0, 0, 0, 0))),
+            move_joint_ptp(home_joints),
+        ],
     )
-    await motion_group.execute(joint_trajectory, tcp, actions=actions)
+
+    await controller.execute_routine(routine)
 
     value = await controller.read("digital_out[0]")
     print(f"digital out: {value}")
