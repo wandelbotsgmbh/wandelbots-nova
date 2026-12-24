@@ -73,14 +73,15 @@ Strong success criteria allow independent iteration. Weak criteria (“make it w
 
 ## Contributor setup: agent skills
 
-The development-process skills (`pr`, `ci`, `code-review`, `ticket`) are shared with other
+The development-process skills (`pr`, `ci`, `code-review`, `ticket`, `knowledge-search`,
+`hindsight`) are shared with other
 Wandelbots repositories and maintained in [`wb-int/ndx-skills`](https://github.com/wb-int/ndx-skills).
 **Before contributing with a coding agent, install them locally** (re-run to update to the latest
 release; needs GitHub CLI ≥ 2.90 with access to `wb-int/ndx-skills`):
 
 ```bash
 gh api repos/wb-int/ndx-skills/contents/install.sh -H 'Accept: application/vnd.github.raw' \
-  | bash -s -- --hooks dev-loop pr ci code-review ticket
+  | bash -s -- --hooks dev-loop pr ci code-review ticket knowledge-search hindsight
 ```
 
 They land in `.agents/skills/` (Copilot, Codex, Cursor, OpenCode) and `.claude/skills/` (Claude)
@@ -112,6 +113,12 @@ Repo specifics the shared skills read:
 - `pr`: PR titles may only use `chore`, `feat` or `fix` (`chore|feat|fix[(NDX-123)][!]: …`);
   other Conventional Commits types fail the `validate-title` check. This repo has no UI, so PRs
   rarely need screenshots.
+- `knowledge-search`: the two lines below. Hindsight is Wandelbots' shared engineering memory;
+  connect it only in agent tools under a Wandelbots account (setup: the README of the installed
+  `hindsight` skill; VS Code Copilot is the default). Without its tools, agents skip the memory.
+
+Knowledge source: this repository's checkout
+Memory source: hindsight
 
 ## Jira
 
