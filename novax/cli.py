@@ -3,11 +3,12 @@
 import argparse
 import os
 from collections.abc import Sequence
+from pathlib import Path
 
 from decouple import config
 from fastapi import FastAPI
 
-from novax.novax import Novax
+from novax.novax import UVICORN_OPTIONS, Novax
 
 # Passed from `novax serve --reload` to the app factory, which uvicorn imports in a subprocess
 _PROGRAMS_DIR_ENV = "NOVAX_PROGRAMS_DIR"
@@ -49,17 +50,27 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--reload",
         action=argparse.BooleanOptionalAction,
-        default=config("DEV_RELOAD", default=False, cast=bool),
+        default=None,
         help="restart when a program file changes (needs watchfiles); default: $DEV_RELOAD",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+
+    if args.reload is None:
+        try:
+            args.reload = config("DEV_RELOAD", default=False, cast=bool)
+        except ValueError as exc:
+            parser.error(f"DEV_RELOAD: {exc}")
 
     if args.reload:
         import uvicorn
+
+        if not Path(args.programs_dir).is_dir():
+            parser.error(f"--reload: programs directory {args.programs_dir!r} does not exist")
 
         os.environ[_PROGRAMS_DIR_ENV] = args.programs_dir
         os.environ[_STATIC_DIR_ENV] = args.static_dir
@@ -70,9 +81,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             port=args.port,
             reload=True,
             reload_dirs=[args.programs_dir],
-            log_level="info",
-            proxy_headers=True,
-            forwarded_allow_ips="*",
+            **UVICORN_OPTIONS,
         )
         return
 

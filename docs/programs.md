@@ -254,8 +254,9 @@ uv run novax serve    # serves ./programs; API docs at http://localhost:3000/
 ```
 
 `novax serve [--programs-dir programs] [--host 0.0.0.0] [--port 3000] [--static-dir static]
-[--reload]` reads `NOVA_API`, `CELL_NAME` and `BASE_PATH` from the environment or a `.env`
-file, the same variables NOVA sets for an installed app. It uses `BASE_PATH` as the app's
+[--reload]` reads `NOVA_API`, `CELL_NAME` and `BASE_PATH` from the environment or the project's
+`.env` file (found when the SDK is installed in the project's virtual environment, as with
+`uv run`), the same variables NOVA sets for an installed app. It uses `BASE_PATH` as the app's
 root path, serves `static/` under `/static` and its `app_icon.png` at `/app_icon.png`, and
 with `--reload` (or `DEV_RELOAD=true`) restarts when a program file changes.
 

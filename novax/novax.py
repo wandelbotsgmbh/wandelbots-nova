@@ -19,6 +19,13 @@ from novax.program_manager import ProgramManager
 # Sentinel so ``serve(programs_dir=...)`` can tell "not passed" apart from ``None`` (disable).
 _UNSET: Any = object()
 
+# uvicorn options for serving an app, shared by `Novax.serve()` and `novax serve --reload`
+UVICORN_OPTIONS: dict[str, Any] = {
+    "log_level": "info",
+    "proxy_headers": True,
+    "forwarded_allow_ips": "*",
+}
+
 
 class Novax:
     def __init__(
@@ -55,6 +62,7 @@ class Novax:
             cell_id=CELL_NAME, app_name=app_name, nova_config=nova.config
         )
         self._app: FastAPI | None = None
+        self._built_app: FastAPI | None = None
 
         if app is not None:
             self.include_programs_router(app)
@@ -329,9 +337,7 @@ class Novax:
         app = self.build_app(
             title=title, version=version, root_path=root_path, static_dir=static_dir
         )
-        uvicorn.run(
-            app, host=host, port=port, log_level="info", proxy_headers=True, forwarded_allow_ips="*"
-        )
+        uvicorn.run(app, host=host, port=port, **UVICORN_OPTIONS)
 
     def build_app(
         self,
@@ -343,9 +349,13 @@ class Novax:
     ) -> FastAPI:
         """Build the app `serve()` runs, without running it (e.g. for an ASGI server of your own).
 
-        See `serve()` for the arguments.
+        See `serve()` for the arguments. The app is built once; later calls return it
+        unchanged and ignore their arguments.
         """
         from fastapi.middleware.cors import CORSMiddleware
+
+        if self._built_app is not None:
+            return self._built_app
 
         app = self.create_app(title=title, version=version, root_path=root_path)
         self.include_programs_router(app)
@@ -372,6 +382,7 @@ class Novax:
             allow_methods=["*"],
             allow_headers=["*"],
         )
+        self._built_app = app
         return app
 
 
