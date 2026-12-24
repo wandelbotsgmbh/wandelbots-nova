@@ -12,15 +12,15 @@ build:
       docker:
         dockerfile: Dockerfile
         buildArgs:
-          # Include the dev group (watchfiles) so uvicorn --reload works in-cluster.
+          # Include the dev group (watchfiles) so `novax serve --reload` works in-cluster.
           INSTALL_DEV: "true"
       platforms: ["linux/amd64"]
       sync:
         # Copy changed program files straight into the running pod (no rebuild).
-        # app/foo.py -> /app/app/foo.py (matches the image layout,
-        # and uvicorn --reload watches this dir).
+        # programs/foo.py -> /app/programs/foo.py (matches the image layout,
+        # and `novax serve --reload` watches this dir).
         manual:
-          - src: "app/**/*.py"
+          - src: "programs/**/*.py"
             dest: /app
 manifests:
   rawYaml:
