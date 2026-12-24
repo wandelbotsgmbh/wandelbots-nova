@@ -5,7 +5,7 @@ from nova import api
 from nova.cell.simulation import SimulatedRobotCell
 from nova.program.runner import PythonProgramRunner
 
-_PROGRAMS = Path(__file__).parents[2] / "examples" / "your-nova-app" / "app" / "programs"
+_PROGRAMS = Path(__file__).parents[2] / "examples" / "your-nova-app" / "programs"
 
 
 def _load(name: str):
