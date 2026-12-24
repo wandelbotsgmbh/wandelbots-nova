@@ -325,7 +325,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
     def __repr__(self) -> str:
         if self.input_model:
             input_fields = ", ".join(
-                f"{k}: {v.annotation.__name__}" for k, v in self.input_model.model_fields.items()
+                f"{k}: {_type_name(v.annotation)}" for k, v in self.input_model.model_fields.items()
             )
         else:
             input_fields = "none"
@@ -334,10 +334,8 @@ class Program(BaseModel, Generic[Parameters, Return]):
         if hasattr(self.output_model, "model_fields") and "root" in self.output_model.model_fields:
             root_annotation = self.output_model.model_fields["root"].annotation
             # If it's a TypeVar, get its bound type
-            if hasattr(root_annotation, "__bound__") and root_annotation.__bound__:
-                output_type = root_annotation.__bound__.__name__
-            else:
-                output_type = root_annotation.__name__
+            bound = getattr(root_annotation, "__bound__", None)
+            output_type = _type_name(bound or root_annotation)
         else:
             output_type = self.output_model.__name__
 
@@ -376,7 +374,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
             # Handle optional fields
             is_optional = False
             if hasattr(field_type, "__origin__") and field_type.__origin__ is Union:
-                field_type = field_type.__args__[0]
+                field_type = get_args(field_type)[0]
                 is_optional = True
 
             # For complex types (like Pydantic models), use JSON parsing
@@ -394,7 +392,7 @@ class Program(BaseModel, Generic[Parameters, Return]):
                 parser.add_argument(
                     f"--{name}",
                     dest=name,
-                    type=field_type,
+                    type=cast(Callable[[str], Any], field_type),
                     default=field.default if field.default is not None else None,
                     required=not is_optional and field.default is None,
                     help=field.description or f"{name} parameter",
@@ -416,6 +414,10 @@ class Program(BaseModel, Generic[Parameters, Return]):
 
 def _strip_annotated(annotation: Any) -> Any:
     return get_args(annotation)[0] if get_origin(annotation) is Annotated else annotation
+
+
+def _type_name(annotation: Any) -> str:
+    return getattr(annotation, "__name__", str(annotation))
 
 
 def input_and_output_types(
