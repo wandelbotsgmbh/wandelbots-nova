@@ -2,20 +2,22 @@
 
 Build a routine by passing an ordered list of commands to :func:`command_routine`.
 The command, pose, path and trigger factories in :mod:`nova.command_routines.commands`
-construct the individual pieces; :func:`with_settings` shares motion settings across a
-group of motions. A routine of a Dataset fetched from NOVA is resolved with
-:meth:`CommandRoutine.resolve`. A controller plans and runs routines
-(``Controller.plan_routine``, ``execute_routine``, ``start_routine``); ``start_routine`` returns a
-:class:`CommandRoutineRun` to await or stop. NOVA's rejections are raised as
-:class:`CommandRoutineError`, or :class:`UnsupportedRoutineCommand` for a feature it does not
-implement yet.
+construct the individual pieces; motion targets may be SDK ``Pose`` objects and settings SDK
+``MotionSettings``. :func:`with_settings` shares motion settings across a group of motions. A
+routine of a Dataset fetched from NOVA is resolved with :meth:`CommandRoutine.resolve`. A
+controller plans and runs routines (``Controller.plan_routine``, ``execute_routine``,
+``start_routine``); ``start_routine`` returns a :class:`CommandRoutineRun` to await or stop.
+NOVA's rejections are raised as :class:`CommandRoutineError`, or
+:class:`UnsupportedRoutineCommand` for a feature it does not implement yet.
 """
 
 from nova.command_routines.command_routines import CommandRoutine, command_routine, with_settings
 from nova.command_routines.commands import (
+    after_start,
     at_distance,
     at_path_fraction,
     at_time,
+    before_target,
     generated_motion,
     io_value,
     joint_position,
@@ -66,4 +68,6 @@ __all__ = [
     "at_path_fraction",
     "at_distance",
     "at_time",
+    "after_start",
+    "before_target",
 ]

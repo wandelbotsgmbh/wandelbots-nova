@@ -44,10 +44,8 @@ has no motion to move into and collapses to the trajectory end. See
 
 from __future__ import annotations
 
-from datetime import timedelta
-
 from nova import api
-from nova.command_routines.commands import at_distance, at_path_fraction, at_time
+from nova.command_routines.commands import after_start, at_path_fraction, before_target
 
 AtReference = api.models.AtReference
 AtTrigger = api.models.AtTrigger
@@ -65,37 +63,3 @@ __all__ = [
     "at_path_fraction",
     "before_target",
 ]
-
-
-def after_start(
-    *, seconds: float | timedelta | None = None, millimeters: float | None = None
-) -> TimeTrigger | DistanceTrigger:
-    """Trigger ``seconds`` or ``millimeters`` of TCP travel after the upcoming motion starts.
-
-    Pass exactly one of the two keywords.
-    """
-    return _relative_trigger(AtReference.PREVIOUS, seconds, millimeters)
-
-
-def before_target(
-    *, seconds: float | timedelta | None = None, millimeters: float | None = None
-) -> TimeTrigger | DistanceTrigger:
-    """Trigger ``seconds`` or ``millimeters`` of TCP travel before the upcoming motion
-    reaches its target.
-
-    Pass exactly one of the two keywords.
-    """
-    return _relative_trigger(AtReference.NEXT, seconds, millimeters)
-
-
-def _relative_trigger(
-    reference: api.models.AtReference, seconds: float | timedelta | None, millimeters: float | None
-) -> TimeTrigger | DistanceTrigger:
-    if (seconds is None) == (millimeters is None):
-        raise ValueError("pass exactly one of seconds= or millimeters=")
-    if seconds is not None:
-        if isinstance(seconds, timedelta):
-            seconds = seconds.total_seconds()
-        return at_time(seconds, reference)
-    assert millimeters is not None
-    return at_distance(millimeters, reference)
