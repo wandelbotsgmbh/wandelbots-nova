@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 
 import pytest
 
@@ -44,3 +45,10 @@ def novax_app():
     novax.register_program(long_running_program)
 
     yield app
+
+    # TestClient without `with` skips the app's shutdown; stop what a test left running
+    for runner in novax.program_manager._runners.values():
+        with contextlib.suppress(RuntimeError):
+            runner.stop()
+        with contextlib.suppress(Exception):
+            runner.join()

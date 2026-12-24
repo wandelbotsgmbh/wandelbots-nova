@@ -1,15 +1,14 @@
 import asyncio
-import contextlib
 import contextvars
 import io
 import signal
-import sys
 import threading
 import traceback as tb
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Coroutine, Optional
 
@@ -27,7 +26,7 @@ from nova.config import CELL_NAME
 from nova.exceptions import ControllerCreationFailed, PlanTrajectoryFailed
 from nova.program.exceptions import NotPlannableError
 from nova.program.function import Program
-from nova.program.utils import Tee, stoppable_run
+from nova.program.utils import capture_stdout, stoppable_run
 from nova.types import MotionState
 from nova.utils import timestamp
 
@@ -36,6 +35,46 @@ from .function import ProgramPreconditions
 current_execution_context_var: contextvars.ContextVar = contextvars.ContextVar(
     "current_execution_context_var"
 )
+
+# Run id of the program run in the current context; keeps the logs of parallel runs apart
+current_run_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("current_run_id_var")
+
+_log_capture_lock = threading.Lock()
+_log_capturing_run_ids: list[str] = []
+# The only run that captures logs, if exactly one does; read without the lock
+_sole_log_capturing_run_id: str | None = None
+
+
+def _set_sole_log_capturing_run_id() -> None:
+    global _sole_log_capturing_run_id
+    runs = _log_capturing_run_ids
+    _sole_log_capturing_run_id = runs[0] if len(runs) == 1 else None
+
+
+def _log_filter_for_run(run_id: str) -> Callable[[Any], bool]:
+    """Begin capturing logs for a run and return the filter of its sink.
+
+    Logs from a context without a run, e.g. a plain `threading.Thread` started by a program,
+    go to the run only while it is the only one that captures logs.
+    """
+    with _log_capture_lock:
+        _log_capturing_run_ids.append(run_id)
+        _set_sole_log_capturing_run_id()
+
+    def filter_(_record: Any) -> bool:
+        current = current_run_id_var.get(None)
+        if current is not None:
+            return current == run_id
+        return _sole_log_capturing_run_id == run_id
+
+    return filter_
+
+
+def _end_log_capture(run_id: str) -> None:
+    with _log_capture_lock:
+        _log_capturing_run_ids.remove(run_id)
+        _set_sole_log_capturing_run_id()
+
 
 # Context variable to track if running via operator/novax (for viewer optimization)
 # Set to True when app_name is provided (operator execution), False for local development
@@ -108,14 +147,78 @@ class ExecutionContext:
         return self._stop_event
 
 
+@dataclass
+class _ControllerUsage:
+    users: int = 0
+    cleanup: bool = False
+    deleted: threading.Event | None = None  # set once a pending delete has finished
+
+
+# Runs of different programs can share a controller, and each run has its own event loop in its
+# own thread. A run claims a controller before it ensures it and releases the claim after its
+# program ended. The last run to release a controller deletes it if any run asked for cleanup.
+# A run that claims a controller while it is being deleted waits for the delete to finish.
+_controller_usage: dict[str, _ControllerUsage] = {}
+_controller_usage_lock = threading.Lock()
+
+
+async def _claim_controller(name: str) -> None:
+    while True:
+        with _controller_usage_lock:
+            usage = _controller_usage.setdefault(name, _ControllerUsage())
+            if usage.deleted is None:
+                usage.users += 1
+                return
+            deleted = usage.deleted
+        await to_thread.run_sync(deleted.wait, abandon_on_cancel=True)
+
+
+async def _release_controllers(nova: Nova, names: list[str], cleanup: bool) -> None:
+    """Release the run's claims and delete the controllers that the last claim asked to clean up."""
+    to_delete: list[tuple[str, threading.Event]] = []
+    with _controller_usage_lock:
+        for name in names:
+            usage = _controller_usage[name]
+            usage.users -= 1
+            usage.cleanup |= cleanup
+            if usage.users > 0:
+                continue
+            if usage.cleanup:
+                usage.deleted = threading.Event()
+                to_delete.append((name, usage.deleted))
+            else:
+                del _controller_usage[name]
+
+    try:
+        for name, _ in to_delete:
+            try:
+                await nova.cell().delete_robot_controller(name)
+                logger.debug(f"Cleaned up controller '{name}'")
+            except Exception as e:
+                # WORKAROUND: {"code":9, "message":"Failed to 'Connect to Host' due the
+                #   following reason:\nConnection refused (2)!\nexception::CommunicationException: Configured robot connection is not reachable.", "details":[]}
+                # Log and suppress errors for individual controller cleanup
+                logger.debug(f"Error cleaning up controller '{name}': {e}")
+    finally:
+        # Also when cancelled, so runs that wait to claim these controllers go on
+        for name, deleted in to_delete:
+            with _controller_usage_lock:
+                del _controller_usage[name]
+            deleted.set()
+
+
 async def _ensure_preconditions(
     nova: Nova, preconditions: ProgramPreconditions | None
 ) -> list[str]:
-    """Ensure preconditions are met by creating controllers and setting up viewers"""
+    """Ensure preconditions are met by creating controllers and setting up viewers.
+
+    Returns the IDs of the controllers this run claimed; release them with
+    `_cleanup_preconditions`.
+    """
     if not preconditions or not preconditions.controllers:
         return []
 
-    created_controllers: list[str] = []
+    claimed: list[str] = []
     controller_config = None
     cell = nova.cell()
 
@@ -124,50 +227,44 @@ async def _ensure_preconditions(
         controller_name = controller_config.name or "unnamed_controller"
         logger.debug(f"Creating controller '{controller_name}'")
         try:
+            await _claim_controller(controller_config.name)
+            claimed.append(controller_config.name)
             controller = await cell.ensure_controller(controller_config=controller_config)
-            created_controllers.append(controller.id)
             logger.debug(f"Created controller '{controller_name}' with ID {controller.id}")
             return controller.id
         except Exception as e:
             raise ControllerCreationFailed(controller_name, str(e))
 
     try:
-        async with asyncio.TaskGroup() as tg:
-            for controller_config in preconditions.controllers:
-                tg.create_task(ensure_controller(controller_config))
+        try:
+            async with asyncio.TaskGroup() as tg:
+                for controller_config in preconditions.controllers:
+                    tg.create_task(ensure_controller(controller_config))
+        except Exception as e:
+            controller_name = controller_config.name if controller_config else "unnamed_controller"
+            raise ControllerCreationFailed(controller_name, str(e))
 
-    except Exception as e:
-        controller_name = controller_config.name if controller_config else "unnamed_controller"
-        raise ControllerCreationFailed(controller_name, str(e))
+        # Setup viewers after controllers are created and available
+        try:
+            from nova.viewers import _setup_active_viewers_after_preconditions
 
-    # Setup viewers after controllers are created and available
-    try:
-        from nova.viewers import _setup_active_viewers_after_preconditions
+            await _setup_active_viewers_after_preconditions()
+        except ImportError as e:
+            logger.error(f"Could not import viewers: {e}")
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            await _release_controllers(nova, claimed, cleanup=False)
+        raise
 
-        await _setup_active_viewers_after_preconditions()
-    except ImportError as e:
-        logger.error(f"Could not import viewers: {e}")
-
-    return created_controllers
+    return claimed
 
 
 async def _cleanup_preconditions(
     nova: Nova, preconditions: ProgramPreconditions | None, controller_ids: list[str]
 ) -> None:
-    """Clean up controllers by their IDs."""
-    if not preconditions or not preconditions.cleanup_controllers:
-        return
-
-    cell = nova.cell()
-    for controller_id in controller_ids:
-        try:
-            await cell.delete_robot_controller(controller_id)
-            logger.debug(f"Cleaned up controller with ID '{controller_id}'")
-        except Exception as e:
-            # WORKAROUND: {"code":9, "message":"Failed to 'Connect to Host' due the
-            #   following reason:\nConnection refused (2)!\nexception::CommunicationException: Configured robot connection is not reachable.", "details":[]}
-            # Log and suppress errors for individual controller cleanup
-            logger.debug(f"Error cleaning up controller '{controller_id}': {e}")
+    """Release the run's controllers; the last run that uses a controller cleans it up."""
+    cleanup = preconditions is not None and preconditions.cleanup_controllers
+    await _release_controllers(nova, controller_ids, cleanup=cleanup)
 
 
 class ProgramRunner(ABC):
@@ -297,9 +394,11 @@ class ProgramRunner(ABC):
         Returns:
             bool: True if a program is running, False otherwise
         """
-        return self._thread is not None and self.state in (
-            api.models.ProgramRunState.PREPARING,
-            api.models.ProgramRunState.RUNNING,
+        return (
+            self._thread is not None
+            and self._thread.is_alive()
+            and self.state
+            in (api.models.ProgramRunState.PREPARING, api.models.ProgramRunState.RUNNING)
         )
 
     def join(self):
@@ -357,19 +456,21 @@ class ProgramRunner(ABC):
                 from_thread.check_cancelled()
             from_thread.run_sync(async_stop_event.set)
 
+        # Created before the thread starts, so a stop() right after start() is not lost.
+        stop_event = self._stop_event = threading.Event()
+
         async def runner():
-            self._stop_event = threading.Event()
             async_stop_event = anyio.Event()
 
             # TODO potential memory leak if the the program is running for a long time
-            with contextlib.redirect_stdout(Tee(sys.stdout)) as stdout:
+            with capture_stdout() as stdout:
                 try:
                     await stoppable_run(
                         self._run_program(
                             stop_event=async_stop_event, on_state_change=_on_state_change
                         ),
                         to_thread.run_sync(
-                            stopper, self._stop_event, async_stop_event, abandon_on_cancel=True
+                            stopper, stop_event, async_stop_event, abandon_on_cancel=True
                         ),
                     )
                 except ExceptionGroup as eg:  # noqa: F821
@@ -469,7 +570,8 @@ class ProgramRunner(ABC):
         # Create a new logger sink to capture the output of the program execution
         # TODO potential memory leak if the the program is running for a long time
         log_capture = io.StringIO()
-        sink_id = logger.add(log_capture)
+        current_run_id_var.set(self._run_id)
+        sink_id = logger.add(log_capture, filter=_log_filter_for_run(self._run_id))
         created_controller_ids: list[str] = []
         robot_cell: RobotCell | None = None
 
@@ -585,10 +687,15 @@ class ProgramRunner(ABC):
                         f"Program {self.program_id} run {self.run_id} finished. Run teardown routine..."
                     )
 
-                    logger.remove(sink_id)
-                    self._program_run.logs = log_capture.getvalue()
                     monitoring_scope.cancel()
         except anyio.get_cancelled_exc_class():
+            # Stopped before the program began, e.g. while its controllers were created
+            if self._program_run.state is api.models.ProgramRunState.PREPARING:
+                self._program_run.end_time = timestamp.now_utc()
+                with anyio.CancelScope(shield=True):
+                    await self._set_program_state(
+                        api.models.ProgramRunState.STOPPED, on_state_change, self._nova
+                    )
             raise
         except Exception as exc:  # pylint: disable=broad-except
             # Handle any exceptions raised during entering the robot cell context
@@ -599,13 +706,18 @@ class ProgramRunner(ABC):
         finally:
             try:
                 if self._nova is not None:
-                    await _cleanup_preconditions(
-                        nova=self._nova,
-                        preconditions=self._preconditions,
-                        controller_ids=created_controller_ids,
-                    )
-                    await self._nova.close()
+                    # A stopped run is still cancelled here; clean up regardless
+                    with anyio.CancelScope(shield=True):
+                        await _cleanup_preconditions(
+                            nova=self._nova,
+                            preconditions=self._preconditions,
+                            controller_ids=created_controller_ids,
+                        )
+                        await self._nova.close()
             finally:
+                logger.remove(sink_id)
+                _end_log_capture(self._run_id)
+                self._program_run.logs = log_capture.getvalue()
                 if self._viewer is not None:
                     from nova.viewers import get_viewer_manager
 

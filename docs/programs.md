@@ -251,6 +251,21 @@ When `CELL_NAME` is set, NOVAx connects to that cell on startup and syncs your p
 to the NOVA store so they show up in the NOVA frontend. If `CELL_NAME` is unset, the app
 runs in local dev mode and programs are served but not synced to NOVA.
 
+### Running programs
+
+`POST /programs/{program}/start` starts a run and `POST /programs/{program}/stop` stops it.
+Different programs of one app can run at the same time, each with its own run, run events
+and output. A program that is already running cannot be started again: the second start
+returns `400` with `Program <id> is already running`. Stopping a program stops only that
+program's run, and shutting the app down stops all runs.
+
+Programs that run at the same time share the cell, so make sure they do not drive the same
+motion group at once.
+
+While several programs run, a run's `stdout` and `logs` contain what its program prints and
+logs, also from `asyncio.to_thread`. Output from a plain `threading.Thread` or from
+`loop.run_in_executor` cannot be told apart and appears only in the app's own output.
+
 ## 6. Deploy to a NOVA instance
 
 Build, push, and install the app onto your instance:
