@@ -40,4 +40,4 @@ pass `pipeline=[LiveBuffer(window_ms=500)]` (migration note). The buffer stays t
 for dense live targets and the wrong one for policy steps, which is written next to it.
 
 **2026-11-24:** `LiveBuffer` was removed (ADR 0013). Live targets go out alone, or through
-`ServoHorizon` (ADR 0022); the pipeline itself stands.
+`SpringServo` (ADR 0022); the pipeline itself stands.

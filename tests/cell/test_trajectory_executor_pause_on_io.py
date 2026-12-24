@@ -83,6 +83,7 @@ async def _run_to_the_pause(gateway: _FakeGateway, queues: dict[str, asyncio.Que
     for queue in queues.values():
         queue.put_nowait(running_state(0.5, at_milliseconds=20))
         queue.put_nowait(_paused_on_io(1.0, at_milliseconds=30))
+        queue.put_nowait(_paused_on_io(1.0, at_milliseconds=35))
 
 
 async def _wait_until_subscribed(nats: FakeNats) -> None:
@@ -117,6 +118,7 @@ async def test_execute_resumes_every_group_through_the_barrier_once_the_signal_c
     for queue in queues.values():
         queue.put_nowait(running_state(1.5, at_milliseconds=50))
         queue.put_nowait(ended_state(2.0, at_milliseconds=60))
+        queue.put_nowait(ended_state(2.0, at_milliseconds=65))
     await asyncio.wait_for(execute, timeout=5)
 
     for trajectory in ("traj-a", "traj-b"):

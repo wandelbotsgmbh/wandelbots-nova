@@ -4,7 +4,7 @@
     python jogging_joints.py --chunked          # 8-step chunks
     python jogging_joints.py --dual [--chunked] # two arms, mirror-symmetric
 
-Live targets (``set_target``) go through ``ServoHorizon``: a spring-damper follows the target and
+Live targets (``set_target``) go through ``SpringServo``: a spring-damper follows the target and
 its braking path goes out as a waypoint horizon, so the arm tracks the moving target smoothly, a
 little behind it.
 
@@ -17,7 +17,7 @@ import math
 import sys
 
 import nova
-from novapolicy import ServoHorizon, default_pipeline, jog_joints
+from novapolicy import SpringServo, default_pipeline, jog_joints
 
 DUAL = "--dual" in sys.argv
 CHUNKED = "--chunked" in sys.argv
@@ -55,7 +55,7 @@ async def main(ctx: nova.ProgramContext):
         joints[0] += sign[mg] * offset(t)
         return joints
 
-    pipeline = None if CHUNKED else [ServoHorizon(), *default_pipeline()]
+    pipeline = None if CHUNKED else [SpringServo(), *default_pipeline()]
     dt_s = DT_MS / 1000.0
     last_send_t = -math.inf
     async with jog_joints(groups, start_joint_position=homes, pipeline=pipeline) as jogger:

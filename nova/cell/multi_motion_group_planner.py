@@ -47,7 +47,7 @@ from nova.cell.motion_group import MotionGroup, _find_and_sort_best_joint_soluti
 from nova.cell.robot_cell import ActionsLike, _normalize_actions
 from nova.exceptions import NoInverseKinematicsSolutionFound, PlanTrajectoryFailed
 from nova.types import Pose
-from nova.utils.joint_trajectory import combine_multi_trajectories
+from nova.utils.joint_trajectory import as_one_motion, combine_multi_trajectories
 
 _WAIT_TIMESTEP = 0.050  # 50 ms, matching MotionGroup._build_wait_trajectory
 
@@ -237,7 +237,7 @@ class MultiMotionGroupPlanner:
             )
         if not isinstance(response.response, api.models.MultiJointTrajectory):
             raise ValueError("Multi-motion-group planning returned no trajectory")
-        return response.response
+        return as_one_motion(response.response)
 
     def _build_wait_segment(
         self, current: Mapping[str, tuple[float, ...]], wait_time: float

@@ -1,9 +1,9 @@
-"""Tests for combining synchronized multi-motion-group trajectories."""
+"""Tests for joint trajectory helpers."""
 
 import pytest
 
 from nova import api
-from nova.utils.joint_trajectory import combine_multi_trajectories
+from nova.utils.joint_trajectory import as_one_motion, combine_multi_trajectories
 
 
 def _segment(*keys: str, end: float = 1.0) -> api.models.MultiJointTrajectory:
@@ -26,3 +26,19 @@ def test_concatenates_shifting_the_seam():
     assert result.times == [0.0, 1.0, 2.0]
     assert result.locations == [0.0, 1.0, 2.0]
     assert len(result.joint_positions_by_motion_group_key["a"]) == 3
+
+
+def test_as_one_motion__rescales_locations_to_unit_span():
+    trajectory = api.models.JointTrajectory(
+        joint_positions=[[0.0] * 6] * 3, times=[0.0, 1.0, 2.0], locations=[0.0, 1.0, 4.0]
+    )
+
+    assert as_one_motion(trajectory).locations == [0.0, 0.25, 1.0]
+
+
+def test_as_one_motion__flat_locations__spread_evenly():
+    trajectory = api.models.JointTrajectory(
+        joint_positions=[[0.0] * 6] * 3, times=[0.0, 1.0, 2.0], locations=[0.0, 0.0, 0.0]
+    )
+
+    assert as_one_motion(trajectory).locations == [0.0, 0.5, 1.0]

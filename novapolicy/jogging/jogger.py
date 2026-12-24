@@ -58,6 +58,16 @@ def trajectory_elapsed_ms(now_ms: float, anchor_ms: float, previous_ms: float) -
 # ---------------------------------------------------------------------------
 
 
+def _session_mode(mode: JoggingMode, pipeline: Sequence[object] | None) -> JoggingMode:
+    """The waypoints the sessions send: the jogger's own, or joint positions when a module turns
+    TCP targets into joints (``sends_joints``, e.g. ``CartesianServo``; ADR 0024)."""
+    converts = any(getattr(m, "sends_joints", False) for m in pipeline or ())
+    if converts and mode != "cartesian":
+        msg = "CartesianServo follows TCP poses: use it with jog_tcp, not jog_joints"
+        raise ValueError(msg)
+    return "joint" if converts else mode
+
+
 class _BaseJogger:
     """Shared logic for joint and TCP joggers: one session per motion group, live targets and
     chunks. A subclass names its mode and how a target becomes waypoint values."""
@@ -84,7 +94,7 @@ class _BaseJogger:
             config=config, stop_conditions=stop_conditions, pipeline=pipeline
         )
         sessions = self._lifecycle.build({
-            mg: (self._MODE, tcp) for mg, tcp in motion_groups.items()
+            mg: (_session_mode(self._MODE, pipeline), tcp) for mg, tcp in motion_groups.items()
         })
         self._sessions = {mg: sessions[mg.id] for mg in self._mg_list}
         if start_joint_position is not None and not isinstance(start_joint_position, dict):
@@ -310,7 +320,7 @@ class _BaseJogger:
         """Set the live target — where the robot should be *now*: joint positions for
         :func:`jog_joints`, a ``Pose`` for :func:`jog_tcp`; a dict per motion group for several.
 
-        Each target goes out as one waypoint; a ``ServoHorizon`` in the pipeline sends a braking
+        Each target goes out as one waypoint; a ``SpringServo`` in the pipeline sends a braking
         horizon toward it instead.
 
         Raises:
@@ -438,7 +448,7 @@ def jog_joints(
             per motion group for several.
         pipeline: The modules between the targets and NOVA, in order, exactly as given;
             ``None`` runs :func:`~novapolicy.pipeline.defaults.default_pipeline`. Extend that list
-            to add one, e.g. ``[ServoHorizon(), *default_pipeline()]``.
+            to add one, e.g. ``[SpringServo(), *default_pipeline()]``.
 
     Returns:
         A :class:`JointJogger` async context manager.

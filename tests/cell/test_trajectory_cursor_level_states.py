@@ -339,7 +339,10 @@ async def test_stepping_on_after_forward_to_is_not_resolved_by_the_re_published_
     try:
         first = cursor.forward_to(1.0)
         await feed(
-            _state(False, _running(0.5)), _state(False, _ended(1.0)), _state(True, _ended(1.0))
+            _state(False, _running(0.5)),
+            _state(False, _ended(1.0)),
+            _state(True, _ended(1.0)),
+            _state(True, _ended(1.0)),
         )
         async with asyncio.timeout(5):
             assert (await first).final_location == 1.0

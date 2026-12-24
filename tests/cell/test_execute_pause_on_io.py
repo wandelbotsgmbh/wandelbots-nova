@@ -59,7 +59,8 @@ class _PausingController:
                 else:
                     self._upstream.feed(_with_tcp(paused_on_io_state(1.0)))  # stale
                     self._upstream.feed(_with_tcp(running_state(1.5)))
-                    self._upstream.feed(_with_tcp(ended_state(2.0)))
+                    for _ in range(2):
+                        self._upstream.feed(_with_tcp(ended_state(2.0)))
 
 
 def _pause_condition() -> api.models.PauseOnIO:

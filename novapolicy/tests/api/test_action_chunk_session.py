@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import replace
 from datetime import UTC, datetime
 import itertools
 import logging
@@ -40,9 +41,9 @@ from novapolicy.pipeline.defaults import default_pipeline
 from novapolicy.pipeline.modules.drop_late import DropLate
 from novapolicy.pipeline.modules.hold_padding import HoldPadding
 from novapolicy.transport.action_chunks import PendingChunk
-from novapolicy.transport.clock import ServerMs
+from novapolicy.transport.clock import SINGLE_STEP_MARGIN_MS, ServerMs
 from novapolicy.transport.lifecycle import SessionLifecycle
-from novapolicy.transport.session import MIN_LEAD_MS, ActionChunkSession
+from novapolicy.transport.session import MIN_LEAD_MS, ActionChunkSession, _PlaybackClock
 from novapolicy.types import ActionChunkConfig, JoggingNotSupportedError, MotionError
 
 if TYPE_CHECKING:
@@ -670,6 +671,33 @@ def test_one_step_waypoints_are_spaced_by_the_policy_step_despite_bursty_observa
         due = [session._playback.due_ms(1_800 + k * step, step, 2_200 + k * step) for k in range(5)]
         assert all(d >= 2_200 + k * step for k, d in enumerate(due))
         assert all(0.5 * step < b - a < 1.5 * step for a, b in itertools.pairwise(due))
+
+
+def test_a_one_step_target_stays_a_round_trip_and_the_margin_ahead_of_the_clock(caplog):
+    """The session clock lags the server by one way and the waypoint needs the other to get
+    there. Past ``max_expected_latency_ms`` a one-step target is dated a measured round trip
+    plus the controller's margin after "now", so it still runs (later, with a warning) instead
+    of arriving after it was due, which left the arm standing still."""
+    config = ActionChunkConfig(max_expected_latency_ms=100)
+    with (
+        _built(config=config) as (session, _server),
+        _server_now(session) as now,
+    ):
+        now.return_value = 1_000
+        session._clock.round_trip._samples.append(160.0)
+        pending = PendingChunk(
+            steps=[[0.1] * 6], dt_ms=1000 / 30, lead=True, observed_at_ms=ServerMs(990), sequence=1
+        )
+        with caplog.at_level(logging.WARNING):
+            stamps = session._schedule(pending)[1]
+        assert stamps[0] >= 1_000 + 160 + SINGLE_STEP_MARGIN_MS  # not 990 + 100
+        assert "one-step targets need 237 ms after their observation" in caplog.text
+        assert session._late.held_back == 1
+        # A quick link leaves the configured latency in charge.
+        session._clock.round_trip._samples.clear()
+        session._clock.round_trip._samples.append(10.0)
+        session._playback = _PlaybackClock()
+        assert session._schedule(replace(pending, sequence=2))[1][0] == 990 + 100
 
 
 def test_a_grid_puts_one_step_targets_on_its_multiples_and_leaves_chunks_alone():
@@ -1397,6 +1425,23 @@ async def test_the_session_reads_joint_limits_only_for_a_joint_clamp(clamp: bool
             assert sent[:3] == ([1.0, -1.0, 0.5] if clamp else [2.0, -2.0, 0.5])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("servo", [True, False])
+async def test_the_session_reads_motion_limits_only_for_a_module_that_uses_them(servo: bool):
+    """A SpringServo gets the robot's speed limits, read once at the start (ADR 0023);
+    without one the session makes no extra call."""
+    from novapolicy.mapping.motion_limits import MotionLimits
+    from novapolicy.pipeline.modules.spring_servo import SpringServo
+
+    limits = MotionLimits(tcp_velocity=250.0)
+    pipeline = [SpringServo(), *_unpadded()] if servo else _unpadded()
+    fetch = AsyncMock(return_value=limits)
+    with patch(f"{_SESSION}.fetch_motion_limits", fetch):
+        async with _started(pipeline=pipeline) as (session, _server):
+            assert fetch.await_count == (1 if servo else 0)
+            assert session._module_context().motion_limits is (limits if servo else None)
+
+
 # ---------------------------------------------------------------------------
 # Stop handshake (ADR 0019)
 # ---------------------------------------------------------------------------
@@ -1537,3 +1582,26 @@ def test_a_tcp_session_takes_six_values_per_step_before_it_starts():
         session.update_chunk(steps=[[0.0] * 7], dt_ms=50.0)
     session.update_chunk(steps=[[500.0, 0.0, 300.0, 0.0, 3.14, 0.0]], dt_ms=50.0)
     assert session.queued_chunk_count == 1
+
+
+@pytest.mark.asyncio
+async def test_the_session_reads_the_controllers_cycle_for_the_grid():
+    """A grid or a module that times on the cycle gets the description's cycle (ADR 0021); an
+    unreadable description keeps the default instead of stopping the run."""
+    from types import SimpleNamespace
+
+    from novapolicy.pipeline.base import Timestamps
+
+    with _built(pipeline=[Timestamps(grid_ms=32.0), DropLate()]) as (session, server):
+        session._motion_group.get_description = AsyncMock(
+            return_value=SimpleNamespace(cycle_time=24)
+        )
+        try:
+            await session.start()
+            assert session._timestamps.effective_grid_ms == 24.0
+            assert session._module_context().cycle_ms == 24.0
+        finally:
+            await session.stop()
+            server.stop()
+    async with _started(pipeline=[Timestamps(grid_ms=32.0), DropLate()]) as (session, _server):
+        assert session._timestamps.effective_grid_ms == 32.0  # the description unreadable

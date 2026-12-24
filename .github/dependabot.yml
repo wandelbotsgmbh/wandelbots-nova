@@ -1,37 +1,59 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+# Dependabot configuration.
+# Options: https://docs.github.com/en/code-security/dependabot
+#   (see "Dependabot options reference")
+#
+# Goal: at most a handful of PRs per week, each updated in place instead of new ones piling up.
+# - One `uv` entry covers every lockfile, so each group yields one PR across all directories.
+# - Groups are matched top to bottom; a dependency lands in the first group that matches it.
+# - Security fixes are grouped too; without that group Dependabot opens one PR per
+#   vulnerable package and ignores `open-pull-requests-limit`.
 version: 2
 updates:
   - package-ecosystem: "uv"
-    directory: "/"
+    directories:
+      - "/"
+      - "/novapolicy"
+      - "/examples/your-nova-app"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 1
+      day: "monday"
+    # Skip releases younger than a week: avoids churn from quick follow-up patch releases and
+    # gives the ecosystem time to catch broken or compromised releases.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 4
     versioning-strategy: auto
     commit-message:
-      # "fix" so release-please cuts a patch release for dependency bumps
+      # "fix" so release-please cuts a patch release for runtime dependency bumps;
+      # dev-only bumps don't affect users, so they don't trigger a release.
       prefix: "fix"
+      prefix-development: "chore"
       include: "scope"
     groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      # Linters/type checkers add rules in minor releases and need code fixes; keeping them
+      # separate stops them from blocking every other bump.
+      lint-tools:
+        patterns:
+          - "ruff"
+          - "ty"
+      rerun:
+        patterns:
+          - "rerun-sdk"
       minor-patch:
         update-types:
           - "minor"
           - "patch"
-        exclude-patterns:
-          - "rerun-sdk"
-      development-dependencies:
-        dependency-type: "development"
-        exclude-patterns:
-          - "rerun-sdk"
-      production-dependencies:
-        dependency-type: "production"
-        exclude-patterns:
-          - "rerun-sdk"
-      framework-updates:
         patterns:
-          - "rerun-sdk"
+          - "*"
+      major:
+        update-types:
+          - "major"
+        patterns:
+          - "*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

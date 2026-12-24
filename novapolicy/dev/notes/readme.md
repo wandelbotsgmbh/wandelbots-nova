@@ -24,7 +24,7 @@ folder, and the `▶` bullet marker was dropped.
 > [docs/jogging.md](../../docs/jogging.md).
 
 > A hand reverses faster than the arm can brake, and a lone live target makes the arm overshoot a
-> sudden stop. `ServoHorizon` runs a critically damped spring-damper on the live targets and sends
+> sudden stop. `SpringServo` runs a critically damped spring-damper on the live targets and sends
 > its path, braking onto the newest target, as a 400 ms horizon
 > ([jogging.md](../../docs/jogging.md#following-a-hand-servohorizon),
 > [ADR 0022](../adr/0022-servo-horizon-for-live-targets.md)):

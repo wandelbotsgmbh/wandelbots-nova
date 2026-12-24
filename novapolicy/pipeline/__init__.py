@@ -14,6 +14,7 @@ from novapolicy.pipeline.base import (
 from novapolicy.pipeline.defaults import default_pipeline
 from novapolicy.pipeline.modules import (
     Bridge,
+    CartesianServo,
     DropLate,
     EaseIn,
     EndpointRamp,
@@ -21,11 +22,13 @@ from novapolicy.pipeline.modules import (
     JointClamp,
     ServoHorizon,
     Smoothing,
+    SpringServo,
     TimestepTimeline,
 )
 
 __all__ = [
     "Bridge",
+    "CartesianServo",
     "ChunkModule",
     "DropLate",
     "EaseIn",
@@ -35,6 +38,7 @@ __all__ = [
     "ModuleContext",
     "ServoHorizon",
     "Smoothing",
+    "SpringServo",
     "Timestamps",
     "TimestepTimeline",
     "WaypointFilter",

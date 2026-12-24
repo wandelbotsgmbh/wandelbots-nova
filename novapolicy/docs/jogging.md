@@ -85,7 +85,7 @@ By default each live target goes out as a single waypoint, due `max_expected_lat
 current `elapsed` (`ActionChunkConfig`, 100 ms by default). The robot steers toward it without knowing what
 comes next, so a target that stops or reverses suddenly, such as a hand, can make it overshoot.
 For a smooth path that brakes onto the target, add
-[`ServoHorizon`](#following-a-hand-servohorizon) to the pipeline. To keep the robot moving between
+[`SpringServo`](#following-a-hand-servohorizon) to the pipeline. To keep the robot moving between
 targets, set `ActionChunkConfig.delay_until_braking_ms` (see
 [Short chunks are padded](#short-chunks-are-padded)).
 
@@ -156,16 +156,16 @@ has already passed cannot be reached, so they are dropped at send time and the r
 chunk whose waypoints have all passed is dropped. The waypoints that are sent keep their
 timestamps, so the trajectory is not distorted.
 
-## Following a hand (`ServoHorizon`)
+## Following a hand (`SpringServo`)
 
 In teleoperation the target is a hand, which can stop and reverse faster than the arm can brake.
-`ServoHorizon` puts a spring-damper between the target and NOVA. It follows the newest target,
+`SpringServo` puts a spring-damper between the target and NOVA. It follows the newest target,
 rounds off motion the arm cannot follow, and sends its own braking path as a 400 ms horizon.
 
 ```python
-from novapolicy import ServoHorizon, default_pipeline, jog_tcp
+from novapolicy import SpringServo, default_pipeline, jog_tcp
 
-pipeline = [ServoHorizon(), *default_pipeline()]
+pipeline = [SpringServo(), *default_pipeline()]
 async with jog_tcp(mg, tcp="Flange", pipeline=pipeline) as jogger:
     async for state in jogger:
         jogger.set_target(read_hand_pose())
@@ -173,11 +173,46 @@ async with jog_tcp(mg, tcp="Flange", pipeline=pipeline) as jogger:
 
 - With the defaults it settles without overshoot and follows a target at constant speed about
   `lookahead_s` (0.115 s) behind.
+- It never asks for more than 85% (`robot_limit_fraction`) of the speed and acceleration limits
+  the robot reports for its current operation mode: the TCP limits for `jog_tcp`, each joint's
+  for `jog_joints`. They are read once when the session starts and logged.
+- In TCP mode the joints' limits are not checked: near a singularity or at full reach a joint
+  can saturate although the TCP is within its limits, and the arm then overshoots when the hand
+  stops. Lower `linear_speed` and `linear_acceleration` if that happens.
 - It applies to `set_target` only. A chunk passes through unchanged and resets it.
 - Run the client next to NOVA where you can. Network delay adds to the lag.
 
 Its settings (gain, horizon, speed and acceleration limits) are described in
 [pipeline.md](pipeline.md).
+
+### Within every speed limit (`CartesianServo`)
+
+`SpringServo` limits the TCP only. When the controller's TCP limit is lowered, it also limits
+the elbow, and a fast hand can make NOVA pause the motion (`Elbow linear velocity ... exceeds
+limit`). `CartesianServo` follows the same TCP targets in joint space, with the arm's
+kinematics from its DH parameters, and keeps the joints, the TCP, the elbow and the flange within
+their limits by slowing the whole motion along the same line:
+
+```python
+from novapolicy import CartesianServo, default_pipeline, jog_tcp
+
+async with jog_tcp(mg, tcp="Flange", pipeline=[CartesianServo(), *default_pipeline()]) as jogger:
+    async for state in jogger:
+        jogger.set_target(read_hand_pose())  # a Pose; NOVA gets joint waypoints
+```
+
+- With it in the pipeline, `jog_tcp` sends joint waypoints; `set_chunk` is refused. It needs a
+  motion group whose description has DH parameters (every arm
+  in NOVA's catalog). At start it checks them against the TCP pose the controller streams and
+  refuses to run if they disagree (a wrong TCP, mounting or model).
+- Speeds use 85% of the robot's limits (`speed_fraction`), joint accelerations half of what
+  NOVA's follower allows (`acceleration_fraction`). Every point of the arm, not only the TCP,
+  stays under the lowest of the TCP, elbow and flange limits.
+- It slows before a singularity and stops a joint before its position limit.
+- Over a network, set `ActionChunkConfig(max_expected_latency_ms=...)` above the worst round trip:
+  a chunk that arrives late makes the arm jump (200 ms worked over a 45 ms link). Better, run the
+  client next to NOVA.
+- Design and measurements: [ADR 0024](../dev/adr/0024-cartesian-servo-for-tcp-targets.md).
 
 ## The send pipeline (`pipeline=[...]`)
 
@@ -188,10 +223,10 @@ same kind `PolicyExecutor` uses. Without `pipeline=` the joggers run `default_pi
 An explicit list is exactly what runs. To add a module, extend the defaults:
 
 ```python
-from novapolicy import EaseIn, ServoHorizon, default_pipeline, jog_joints
+from novapolicy import EaseIn, SpringServo, default_pipeline, jog_joints
 
 async with jog_joints(
-    mg, pipeline=[ServoHorizon(), *default_pipeline(), EaseIn(duration_s=1.0)]
+    mg, pipeline=[SpringServo(), *default_pipeline(), EaseIn(duration_s=1.0)]
 ) as jogger:
     ...
 ```
@@ -336,10 +371,10 @@ of their own.
 
 | script | what it shows |
 | --- | --- |
-| `jogging_joints.py` | joint 0 oscillates as live targets through `ServoHorizon`; `--chunked` sends 8-step chunks with an amplitude envelope, `--dual` drives two arms |
-| `jogging_tcp.py` | the TCP traces a 50 mm circle, eased by its phase, as live poses through `ServoHorizon`; `--chunked` sends 100-step chunks at 10 ms, `--dual` two arms circling in opposite directions |
+| `jogging_joints.py` | joint 0 oscillates as live targets through `SpringServo`; `--chunked` sends 8-step chunks with an amplitude envelope, `--dual` drives two arms |
+| `jogging_tcp.py` | the TCP traces a 50 mm circle, eased by its phase, as live poses through `SpringServo`; `--chunked` sends 100-step chunks at 10 ms, `--dual` two arms circling in opposite directions |
 | `jogging_keyboard.py` | hold a key and the TCP moves: live targets on the default pipeline |
-| `jogging_quest.py` | a mocked Meta Quest controller drives the TCP through `ServoHorizon`; `--script within\|beyond\|seam\|all` picks the motion, `--speed 0.5` plays it at half speed, `--raw` sends each pose alone |
+| `jogging_quest.py` | a mocked Meta Quest controller drives the TCP through `SpringServo`; `--script within\|beyond\|seam\|all` picks the motion, `--speed 0.5` plays it at half speed, `--raw` sends each pose alone |
 
 With `viewer=nova.viewers.Rerun()` on the program, jogging is shown live in Rerun. See
 [rerun.md](rerun.md).
@@ -378,8 +413,8 @@ last waypoint and the state stays `RUNNING`.
 | warning "step(s) were already due when sent and were dropped" | the network or the policy is slower than the lead: raise `ActionChunkConfig(max_expected_latency_ms=...)`, e.g. to 150 over a remote network; at the stop the log counts how many steps were dropped |
 | warning "step(s) were acknowledged by NOVA only after they were due"; the arm lags or stands still | the way to NOVA is slower than the lead allows, so NOVA skips the steps: raise `ActionChunkConfig(max_expected_latency_ms=...)` to cover the policy's inference and the network, or run the program next to NOVA |
 | `JoggingNotSupportedError` when the session opens | upgrade NOVA: action chunk streaming needs api-gateway 26.6 or newer |
-| the robot brakes toward every live target and moves in jerks | add `ServoHorizon` to the pipeline, or send chunks |
-| the robot overshoots and rings when a hand stops in teleoperation | use `ServoHorizon` instead of sending each pose alone |
+| the robot brakes toward every live target and moves in jerks | add `SpringServo` to the pipeline, or send chunks |
+| the robot overshoots and rings when a hand stops in teleoperation | use `SpringServo` instead of sending each pose alone |
 | the robot lunges at the start of a time-based motion | add `EaseIn(duration_s=1.0)` at the end of the pipeline, or start the motion at zero velocity |
 | the robot keeps moving or stops abruptly at the end | shape the motion to end at rest; see [Closing the session](#closing-the-session) |
 | chunks make the arm swing back and forth around the set speed | send chunks less often, or use live targets; do not replace a long chunk every iteration |

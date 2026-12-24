@@ -109,11 +109,11 @@ How it keeps one timeline ([ADR 0013](../adr/0013-live-buffer-replays-measured-t
   the robot executes, so before the session starts or while its state stream stalls nothing ages
   out. A 100 Hz caller fills a 500 ms window with about 50 samples.
 
-## ServoHorizon: control law, limits and measurements
+## SpringServo: control law, limits and measurements
 
 In teleoperation the live target is a hand that stops and reverses harder than the arm can
 brake. The replayed past of a `LiveBuffer` asks for the same accelerations and adds its window
-to the lag. `ServoHorizon` ([ADR 0022](../adr/0022-servo-horizon-for-live-targets.md)) puts a
+to the lag. `SpringServo` ([ADR 0022](../adr/0022-servo-horizon-for-live-targets.md)) puts a
 spring-damper between the target and NOVA instead: the newest target is the spring's
 reference, the spring runs on the client in 2 ms steps up to the time the target is due, and
 then on with the target held. That path, braking onto the target, goes out as the chunk:
@@ -132,7 +132,7 @@ then on with the target held. That path, braking onto the target, goes out as th
   of the `input` stage since `LiveBuffer` was removed (2026-11-24).
 
 Measured on a virtual UR10e with the Quest mock's fast part (flicks, a 0.9 m/s zigzag, wrist
-rolls, up to 11 m/s²). With the client on the NOVA instance, `ServoHorizon()` tracked within
+rolls, up to 11 m/s²). With the client on the NOVA instance, `SpringServo()` tracked within
 7 mm rms (24 to 26 mm at most) with no overshoot, about 190 ms behind the hand. Each pose alone
 did not settle (95 to 101 mm rms): the zigzag set the arm ringing by about ±60 mm, for half a
 second after the hand had stopped. Over a remote network, 19 mm rms against 34 mm for each pose
@@ -164,7 +164,7 @@ absolute timeline and unreachable waypoints are dropped at send time.
 
 ## The send pipeline: stages, contract and EaseIn measurement
 
-Modules before `Timestamps()` work on chunks (`ServoHorizon`, `HoldPadding`);
+Modules before `Timestamps()` work on chunks (`SpringServo`, `HoldPadding`);
 filters after it choose which timed waypoints go out without retiming them (`DropLate`);
 waypoint modules last may change the values only (`EaseIn`). `Timestamps()` may be left out; it
 then sits after the last chunk module. Each motion group runs its own copy. See

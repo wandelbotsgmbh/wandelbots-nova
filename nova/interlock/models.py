@@ -20,6 +20,9 @@ _SAFE = re.compile(r"[^a-zA-Z0-9_=.-]")
 #: NATS KV bucket, one per cell.  Mirrors ``nova_cells_{cell}_programs``.
 BUCKET_TEMPLATE = "nova_cells_{cell}_interlocks"
 
+#: NATS KV bucket holding one ``owners.<robot>`` key per claimed robot id.
+OWNERS_BUCKET_TEMPLATE = "nova_cells_{cell}_interlock_owners"
+
 
 def _clean(value: str) -> str:
     """NATS KV keys allow ``[-/_=.a-zA-Z0-9]``; we additionally exclude ``/`` and
@@ -89,6 +92,11 @@ class LockRecord(pydantic.BaseModel):
     label: str = ""
     """Free-text, e.g. the program step that took the lock. Diagnostics only."""
 
+    owner: str = ""
+    """Session of the :class:`~nova.interlock.RobotOwnership` claim the lock was taken
+    under.  Empty only in records written by an SDK from before claims were required;
+    clear those with :class:`~nova.interlock.InterlockOperator` once the robots are clear."""
+
     acquired_at: datetime.datetime = pydantic.Field(
         default_factory=lambda: datetime.datetime.now(datetime.timezone.utc)
     )
@@ -107,6 +115,10 @@ class Grant(pydantic.BaseModel):
     run_id: str
     revisions: dict[str, int]
     """KV key -> revision at the moment we took it.  Release is conditional on these."""
+
+    request_id: str | None = None
+    """The ``request_id`` passed to ``acquire``.  A retried acquire with the same id
+    returns this grant instead of raising :class:`AlreadyHeldError`."""
 
     @property
     def keys(self) -> list[str]:
@@ -174,3 +186,77 @@ class ForeignRelease(InterlockError):
         self.records = records
         detail = ", ".join(f"{k} held by {v.holder}/{v.run_id}" for k, v in records.items())
         super().__init__(f"{holder} attempted to release locks it no longer holds: {detail}")
+
+
+class GrantLost(InterlockError):
+    """A retried ``acquire`` found its grant no longer held as granted.
+
+    Some key of the grant was released or changed hands behind this client's back,
+    typically an operator ``force_release``.  Nothing was changed in the bucket.
+    Treat as a program abort: this robot's view of the cell has diverged.
+
+    The client stops tracking the lost keys.  Keys of the grant that are still held
+    stay held, so a further ``acquire`` raises :class:`AlreadyHeldError` until they
+    are released: :meth:`InterlockClient.release_all` once the robot is clear.
+    """
+
+    def __init__(self, holder: str, records: dict[str, LockRecord | None]):
+        self.holder = holder
+        self.records = records
+        detail = ", ".join(
+            f"{k} {'free' if v is None else f'held by {v.holder}/{v.run_id}'}"
+            for k, v in records.items()
+        )
+        super().__init__(f"{holder} retried an acquire but its grant is gone: {detail}")
+
+
+class OwnershipConflict(InterlockError):
+    """Another live process owns this robot id, or its owner record is unreadable.
+
+    Stop the other process (``record`` says where it runs), then claim again.
+    """
+
+    def __init__(self, robot: str, record: object | None):
+        self.robot = robot
+        self.record = record
+        if record is None:
+            detail = "the owner record is unreadable; delete it after checking no process runs"
+        else:
+            detail = (
+                f"session {getattr(record, 'session', '?')} "
+                f"(pid {getattr(record, 'pid', '?')} on {getattr(record, 'host', '?')}) "
+                "is alive"
+            )
+        super().__init__(f"robot id {robot} is owned by another process: {detail}")
+
+
+class OwnershipLost(InterlockError):
+    """This process no longer owns the robot id: it never claimed it, released it,
+    or another process took over because this one did not answer liveness pings.
+
+    Stop acting for the robot.
+    """
+
+    def __init__(self, robot: str, record: object | None):
+        self.robot = robot
+        self.record = record
+        now = "nobody" if record is None else f"session {getattr(record, 'session', '?')}"
+        super().__init__(f"this process does not own robot id {robot} (owner now: {now})")
+
+
+class OwnershipUnanswerable(InterlockError):
+    """This process cannot answer liveness pings, so the robot id was not claimed.
+
+    A claim nobody can ping looks dead to every later claimant, which would then take
+    the robot id over from a live process.  The usual cause is a NATS user that may not
+    subscribe to or publish on ``nova.interlock.>``: the server refuses the
+    subscription, and the client only learns about it through its error callback.
+    """
+
+    def __init__(self, robot: str, subject: str):
+        self.robot = robot
+        self.subject = subject
+        super().__init__(
+            f"{robot}: liveness pings on {subject} are not answered by this process; "
+            "check that the NATS user may subscribe to and publish on nova.interlock.>"
+        )

@@ -265,3 +265,12 @@ class TestResponse:
         planner = MultiMotionGroupPlanner({"a": _motion_group(api_client, "a")})
         with pytest.raises(ValueError, match="no trajectory"):
             await planner.plan(multi_collision_free({"a": (1.0,) * 6}))
+
+    async def test_multi_waypoint_path__spans_one_location_unit(self):
+        # RRT reports one location unit per waypoint (0..2 here); one action is one unit.
+        api_client = _gateway(_ok("a"))
+        planner = MultiMotionGroupPlanner({"a": _motion_group(api_client, "a")})
+
+        result = await planner.plan(multi_collision_free({"a": (1.0,) * 6}))
+
+        assert result.locations == [0.0, 0.5, 1.0]

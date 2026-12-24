@@ -30,6 +30,7 @@ from novapolicy.mapping.schema import (
 )
 from novapolicy.pipeline import (
     Bridge,
+    CartesianServo,
     DropLate,
     EaseIn,
     EndpointRamp,
@@ -37,6 +38,7 @@ from novapolicy.pipeline import (
     JointClamp,
     ServoHorizon,
     Smoothing,
+    SpringServo,
     Timestamps,
     default_pipeline,
 )
@@ -98,6 +100,7 @@ __all__ = [
     "Bridge",
     "CallbackPolicyClient",
     "CameraSource",
+    "CartesianServo",
     "Clamp",
     "ContinuousExecution",
     "DropLate",
@@ -131,6 +134,7 @@ __all__ = [
     "SequentialExecution",
     "ServoHorizon",
     "Smoothing",
+    "SpringServo",
     "StopCondition",
     "StopContext",
     "TcpJogger",

@@ -7,6 +7,7 @@ import nats
 from nats import errors as nats_errors
 
 from nova.cell.cell import Cell
+from nova.cell.movement_controller.policy import default_execution_policy
 from nova.config import CELL_NAME, NovaConfig, default_config
 from nova.logging import logger
 
@@ -83,6 +84,9 @@ class Nova:
         """
 
         self._config = config or default_config
+        # Read NOVA_EXECUTION_POLICY / NOVA_STANDSTILL_* / NOVA_RESUME_* now, so a typo
+        # raises here at startup instead of at the first execute().
+        default_execution_policy()
 
         # many users rely on this private field, we will remove that after some time in v2
         self._api_client = ApiGateway(self._config)

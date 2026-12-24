@@ -1,6 +1,6 @@
-# 0021 One-step joint targets can be put on NOVA's cycle grid (opt-in)
+# 0021 One-step joint targets can be put on the controller's cycle grid (opt-in)
 
-Status: accepted, 2026-11-24. `Timestamps(grid_ms=...)` in `pipeline/base.py`, the resampling in
+Status: accepted, 2026-11-24; revised 2026-12-02 (the cycle is the controller's, not 8 ms). `Timestamps(grid_ms=...)` in `pipeline/base.py`, the resampling in
 `pipeline/placement.py` (`resample_on_grid`). It extends the placement step (contracts T1, T4).
 
 **Context.** An RL policy's targets are smooth and evenly paced, yet the virtual UR10e followed
@@ -55,7 +55,24 @@ two runs each, after the fix that keeps the robot's start in the path:
 | 16 ms | 0.165, 0.151 | 7.2, 6.0 | 44, 31 |
 | 32 ms | 0.079, 0.094 | 4.0, 5.2 | 21, 32 |
 
-For another policy rate, take the multiple of 8 ms closest to its step.
+For another policy rate, take the multiple of the cycle closest to its step; `grid_ms` is
+rounded to one (revision below).
+
+**Revision 2026-12-02: the controller's own cycle.** The cycle is not 8 ms everywhere. The
+motion group description reports it (`cycle_time`): UR 8 ms, KUKA 4, Yaskawa 16, FANUC 24 (ARC
+Mate 100iD) or 44 (CRX-10iA), measured on virtual robots. The session now reads it once at start,
+whenever the pipeline has a grid or a module that times on the cycle (`uses_cycle`), and a
+description it cannot read keeps 8 ms with a warning. `grid_ms` is rounded to the nearest
+multiple, at least one, of that cycle (`on_cycle`): 32 stays 32 on 8 and 16 ms cycles, becomes 24
+on a 24 ms cycle and 44 on a 44 ms one. `SpringServo` and `CartesianServo` (ADR 0024) put
+their first waypoint on the cycle and space their waypoints at the multiple nearest 32 ms.
+
+Measured with `CartesianServo` on the Quest mock (ADR 0024), the measured TCP against the path
+sent: on an 8 ms grid Yaskawa (16 ms) tracked at 11.3 mm rms with 48 velocity reversals against 6
+sent, FANUC ARC Mate (24 ms) at 4.6 mm, FANUC CRX (44 ms) at 38.9 mm with 197 reversals against 9;
+on their own cycle at 0.7-1.4, 0.5 and 0.5-0.7 mm, with as many reversals as sent. Waypoints
+between two cycles are what this ADR's grid avoids, so an 8 ms grid on a 16-44 ms controller put
+half or more of them there.
 
 **Consequences.** On the virtual robot the largest path deviation halves, with no overlap between
 the runs; the executed ripple drops by about 28%, with the runs' ranges touching. The policy's own step-to-step speed variation still reaches the arm.

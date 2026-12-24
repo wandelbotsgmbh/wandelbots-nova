@@ -194,3 +194,13 @@ policy/examples/**/*_clone.py
 # Local-only architecture scratch space: working notes and pre-draft analyses
 # that have not yet been distilled into an ADR (docs/architecture/adr/).
 docs/architecture/incoming/
+
+# Shared agent skills are installed locally from wb-int/ndx-skills (see AGENTS.md).
+# Only the repo-owned skills below are tracked.
+.agents/skills/*
+!.agents/skills/nova-api-v2/
+!.agents/skills/nova-ci/
+.claude/skills/*
+!.claude/skills/nova-api-v2
+!.claude/skills/nova-ci
+code-review-findings.md

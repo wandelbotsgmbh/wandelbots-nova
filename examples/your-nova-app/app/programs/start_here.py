@@ -20,6 +20,8 @@ automatically -- no manual import needed.
 
 import asyncio
 
+from pydantic import BaseModel
+
 import nova
 from nova import api, run_program
 from nova.actions import cartesian_ptp, circular, joint_ptp, linear
@@ -27,12 +29,18 @@ from nova.cell import virtual_controller
 from nova.types import MotionSettings, Pose
 
 
+class Greeting(BaseModel):
+    message: str
+    count: int
+
+
 @nova.program()
-async def p2(ctx: nova.ProgramContext, count: int = 3):
+async def p2(ctx: nova.ProgramContext, count: int = 3) -> Greeting:
+    """Say hello a few times. The return type becomes the program's output schema."""
     for i in range(count):
         print(f"Hello World {i + 1}/{count}")
         await asyncio.sleep(1)  # Simulate some work being done
-    return "Hello World"
+    return Greeting(message="Hello World", count=count)
 
 
 # Configure the robot program

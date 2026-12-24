@@ -21,6 +21,14 @@ What the driver does, per stop of the movement:
   the condition holds but leaves the robot paused at the same location, which looks
   exactly like the pause before it, so the operation may never resolve. Waiting for the
   release and starting again covers that and the ordinary second pause alike.
+- **resume not taken up** (the cursor saw nothing but the old IO pause for
+  :attr:`ExecutionPolicy.resume_detect_s` after a resume start although the condition
+  no longer holds): start once more, but never later than
+  :attr:`ExecutionPolicy.resume_window_s` after the release edge — a robot that sets
+  off long after the operator released the signal would surprise them. After that,
+  pause the robot from the SDK (so the controller cannot take the given-up start up
+  late, untracked) and wait for a new edge (the signal pausing and releasing again).
+  In strict mode, raise :class:`~nova.exceptions.ResumeNotTakenUp`.
 - **a watcher failed** (e.g. the NATS subscription for the bus-loss guard): pause the
   robot and raise the error at once, instead of moving on unguarded.
 - **the SDK's own pause failed** (it raised, or the robot did not settle within
@@ -31,11 +39,14 @@ What the driver does, per stop of the movement:
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from enum import Enum
 from typing import Generic, TypeVar
 
 from nova.cell.io_condition import IOConditionUnavailable
+from nova.cell.movement_controller.policy import ExecutionPolicy, default_execution_policy
+from nova.exceptions import ResumeNotTakenUp
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +63,7 @@ class _Stop(Enum):
     FINISHED = "finished"
     IO_PAUSE = "IO condition"
     SIGNAL_LOST = "signal source lost"
+    NOT_TAKEN_UP = "resume not taken up"
 
 
 class IOPauseDriver(Generic[R]):
@@ -69,6 +81,11 @@ class IOPauseDriver(Generic[R]):
         wait_for_hold: Returns once the condition holds; watched after every resume.
         wait_for_signal_loss: Returns once the condition's source is gone; watched while
             the robot moves.
+        resume_not_taken_up: Whether a resolved operation was a resume the controller
+            did not take up.
+        policy: Supplies ``strict`` and ``resume_window_s``; the process-wide default
+            when None.
+        clock: The monotonic clock the resume window is measured with.
     """
 
     def __init__(
@@ -82,6 +99,9 @@ class IOPauseDriver(Generic[R]):
         wait_for_release: Callable[[], Awaitable[None]] | None,
         wait_for_hold: Callable[[], Awaitable[None]] | None = None,
         wait_for_signal_loss: Callable[[], Awaitable[None]] | None = None,
+        resume_not_taken_up: Callable[[R], bool] = lambda _: False,
+        policy: ExecutionPolicy | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self._operation = asyncio.ensure_future(operation)
         self._start = start
@@ -91,6 +111,9 @@ class IOPauseDriver(Generic[R]):
         self._wait_for_release = wait_for_release
         self._wait_for_hold = wait_for_hold
         self._wait_for_signal_loss = wait_for_signal_loss
+        self._resume_not_taken_up = resume_not_taken_up
+        self._policy = policy if policy is not None else default_execution_policy()
+        self._clock = clock
 
     async def run(self) -> bool:
         """Drive until the movement finished or stopped for good.
@@ -104,13 +127,34 @@ class IOPauseDriver(Generic[R]):
             IOConditionUnavailable: The signal source went away under a stop condition,
                 or a watcher could not observe it; the robot was paused first. Also
                 when the SDK's own pause failed, so the robot may still be moving.
+            ResumeNotTakenUp: The controller ignored a resume and the policy is strict,
+                or no new signal edge can be observed.
         """
         operation = self._operation
         resumed = False
+        # The release edge the current resume answers, and whether it was retried.
+        edge_at: float | None = None
+        retried = False
         while True:
             stop = await self._next_stop(operation, watch_hold=resumed)
             if stop is _Stop.FINISHED:
                 return True
+            if stop is _Stop.NOT_TAKEN_UP:
+                if self._retry_resume(edge_at, retried):
+                    retried = True
+                    operation = asyncio.ensure_future(self._start())
+                    continue
+                assert self._wait_for_hold is not None  # else _retry_resume raised
+                # Pause before waiting for the new edge: the controller may still take
+                # the given-up start up late, and nothing would track that movement.
+                # A pause clears the start on the controller in every state, so the
+                # robot stands until the operator's new edge starts it again.
+                await self._pause_and_settle(
+                    because="the controller did not take up the resume and its start must "
+                    "not be taken up late"
+                )
+                await self._wait_for_hold()
+                stop = _Stop.IO_PAUSE
             if self._wait_for_release is None:
                 if stop is _Stop.SIGNAL_LOST:
                     raise IOConditionUnavailable(
@@ -126,6 +170,8 @@ class IOPauseDriver(Generic[R]):
                 self._location(),
             )
             await self._wait_for_release()
+            edge_at = self._clock()
+            retried = False
             logger.info("Pause signal cleared — resuming movement")
             # The start re-carries pause_on_io and the IO overlay, so the pause is
             # re-armed and remaining path outputs stay attached.
@@ -160,7 +206,14 @@ class IOPauseDriver(Generic[R]):
             if error is not None:
                 logger.debug(f"Movement operation ended with an error: {error!r}")
                 return _Stop.FINISHED  # the owner surfaces it
-            return _Stop.IO_PAUSE if self._paused_on_io(operation.result()) else _Stop.FINISHED
+            result = operation.result()
+            if self._resume_not_taken_up(result):
+                hold = watchers.get(_Stop.IO_PAUSE)
+                if hold is not None and hold in done and hold.exception() is None:
+                    # Not ignored: the condition came back before the robot moved.
+                    return _Stop.IO_PAUSE
+                return _Stop.NOT_TAKEN_UP
+            return _Stop.IO_PAUSE if self._paused_on_io(result) else _Stop.FINISHED
 
         # A watcher fired while the operation is still open. The next start or pause
         # supersedes it; nobody awaits it any more.
@@ -179,13 +232,57 @@ class IOPauseDriver(Generic[R]):
             return stop
         raise AssertionError("asyncio.wait returned without a completed awaitable")
 
-    async def _pause_and_settle(self) -> None:
+    def _retry_resume(self, edge_at: float | None, retried: bool) -> bool:
+        """Decide on a resume the controller did not take up.
+
+        Returns:
+            True to send one more start; False to wait for a new edge.
+
+        Raises:
+            ResumeNotTakenUp: In strict mode, or when no new edge can be observed.
+        """
+        location = self._location()
+        if self._policy.strict:
+            raise ResumeNotTakenUp(
+                f"the controller did not take up the resume at location {location} although "
+                "the pause signal allows motion"
+            )
+        elapsed = self._clock() - edge_at if edge_at is not None else float("inf")
+        if not retried and elapsed < self._policy.resume_window_s:
+            logger.warning(
+                "Resume at location %s not taken up although the signal allows motion — "
+                "sending the start once more (%.0f ms after the signal was released)",
+                location,
+                elapsed * 1000,
+            )
+            return True
+        if self._wait_for_hold is None:
+            raise ResumeNotTakenUp(
+                f"the controller did not take up the resume at location {location} within "
+                f"{self._policy.resume_window_s:.1f} s of the signal release, and a new signal "
+                "edge cannot be observed"
+            )
+        logger.warning(
+            "Resume at location %s not taken up within %.1f s of the signal release — "
+            "set the signal to pause and release it again to continue",
+            location,
+            self._policy.resume_window_s,
+        )
+        return False
+
+    async def _pause_and_settle(
+        self, because: str = "the pause signal can no longer be watched"
+    ) -> None:
         """Pause the robot from the SDK and wait until it stands.
+
+        Args:
+            because: Why the SDK pauses, for the error when the pause fails.
 
         Raises:
             IOConditionUnavailable: The pause failed or did not settle in time. The
                 controller is not evaluating the condition (or the SDK cannot watch
-                it), so nothing guards the robot; the execution must end now.
+                it, or must keep a given-up start from being taken up), so nothing
+                guards the robot; the execution must end now.
         """
         try:
             pause = self._pause()
@@ -205,9 +302,8 @@ class IOPauseDriver(Generic[R]):
                 reason,
             )
             raise IOConditionUnavailable(
-                f"The SDK had to pause the robot because the pause signal can no longer be "
-                f"watched, but {reason}; the robot may still be moving at location "
-                f"{self._location()}"
+                f"The SDK had to pause the robot because {because}, but {reason}; the "
+                f"robot may still be moving at location {self._location()}"
             ) from error
 
 

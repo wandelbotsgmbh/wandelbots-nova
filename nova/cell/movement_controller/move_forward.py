@@ -31,7 +31,11 @@ def move_forward(context: MovementControllerContext) -> MovementControllerFuncti
     resumes the same way once the signal is back. After every resume it also
     watches the condition itself (``context.wait_for_pause_on_io_hold``): a start
     that reaches the controller while the condition holds again leaves the robot
-    paused in a way the state stream cannot tell from the previous pause.
+    paused in a way the state stream cannot tell from the previous pause. A
+    resume the controller does not take up while the signal allows motion is
+    started once more within :attr:`ExecutionPolicy.resume_window_s` of the
+    release edge; after that the adapter waits for a new edge (strict mode:
+    ``ResumeNotTakenUp``).
 
     Without a release waiter (``execute(..., resume_on_io_release=False)``, or a
     context built by hand) the condition is a stop condition: the execution ends
@@ -63,6 +67,8 @@ def move_forward(context: MovementControllerContext) -> MovementControllerFuncti
         initial_location=0.0,
         detach_on_standstill=True,
         emit_motion_events=False,
+        policy=context.execution_policy,
+        prismatic_joints=context.prismatic_joints,
     )
     # Starting immediately is move_forward policy, not a cursor capability.
     driver = _OneShotDriver(cursor, cursor.forward(), context)
@@ -109,6 +115,9 @@ class _OneShotDriver:
             wait_for_release=context.wait_for_pause_on_io_release,
             wait_for_hold=context.wait_for_pause_on_io_hold,
             wait_for_signal_loss=context.wait_for_pause_signal_loss,
+            resume_not_taken_up=lambda result: result.resume_not_taken_up,
+            policy=cursor.policy,
+            clock=cursor.clock,
         )
         self.error: BaseException | None = None
 

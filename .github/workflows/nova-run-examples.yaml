@@ -1,18 +1,29 @@
 ---
 name: "@wandelbots/wandelbots-nova: Run integration tests & examples"
 
+# Draft PRs skip the instance and the integration tests (integration-summary fails until the PR is
+# marked ready); they run once the PR is marked ready.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
 
+permissions:
+  contents: read
+
+# One group per pull request: a new push replaces that PR's older pending run, but no
+# other PR's run can cancel it. In-progress runs are not cancelled, because setup-instance
+# only outputs the instance ID after the instance is ready; a cancelled setup would leave
+# an instance behind that cleanup-instance cannot delete.
 concurrency:
-  group: run-examples-workflow
+  group: run-examples-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
   # This job creates a NOVA instance and captures the connection details
   setup-instance:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -97,13 +108,15 @@ jobs:
           uv run python ./nova/helper_scripts/create_motion_group_models.py
 
       - name: Commit and push if changed
+        env:
+          TARGET_BRANCH: ${{ github.head_ref }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add nova/cell/motion_group_models.py
           if ! git diff --cached --quiet; then
             git commit -m "chore: update motion group models"
-            git push origin HEAD:${{ github.head_ref }}
+            git push origin "HEAD:${TARGET_BRANCH}"
           fi
 
   # This job runs the integration tests and examples
@@ -121,7 +134,9 @@ jobs:
           # failing tests; otherwise every passing test dumps the per-API-call INFO
           # logs and the result log becomes huge.
           - id: integration
-            run_cmd: "pytest -rs -v -m integration"
+            run_cmd: "pytest -rfEs -v -m integration"
+            # retries only re-run the tests that failed instead of the whole ~15 min suite
+            retry_args: "--lf"
           # each example gets its own matrix entry
           - id: start_here
             run_cmd: "python examples/start_here.py"
@@ -185,14 +200,15 @@ jobs:
             echo "❌ NOVA_ACCESS_TOKEN is empty. Aborting."; exit 1; }
 
           # generic retry wrapper for *all* commands
-          n=0; max=3
+          n=0; max=3; extra_args=""
           until [ "$n" -ge "$max" ]; do
-            echo -e "\nAttempt $((n+1))/$max : ${{ matrix.run_cmd }}"
-            if PYTHONPATH=. NOVA_API=$NOVA_API NOVA_ACCESS_TOKEN=$NOVA_ACCESS_TOKEN uv run ${{ matrix.run_cmd }}; then
+            echo -e "\nAttempt $((n+1))/$max : ${{ matrix.run_cmd }} ${extra_args}"
+            if PYTHONPATH=. NOVA_API=$NOVA_API NOVA_ACCESS_TOKEN=$NOVA_ACCESS_TOKEN uv run ${{ matrix.run_cmd }} ${extra_args}; then
               echo "Succeeded on attempt $((n+1))"
               break
             fi
             n=$((n+1))
+            extra_args="${{ matrix.retry_args }}"
             echo "Retrying in 5 s…"; sleep 5
           done
           if [ "$n" -ge "$max" ]; then
@@ -223,7 +239,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check integration results
+        env:
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
+          # Drafts must never pass this required check: marking a draft ready re-runs the workflow
+          # on the same commit, and a green draft result would count until the new run reports.
+          # The result check below already fails (test-integration is skipped); this only
+          # explains why.
+          if [ "$IS_DRAFT" = "true" ]; then
+            echo "::error::Draft PR: integration tests run once the PR is marked ready for review."
+            echo "Re-running this draft run won't help; mark the PR ready or re-run its ready run."
+            exit 1
+          fi
           if [ "${{ needs.test-integration.result }}" != "success" ]; then
             echo "Integration tests failed"
             exit 1
@@ -232,7 +259,7 @@ jobs:
 
   # This job cleans up the NOVA instance
   cleanup-instance:
-    if: ${{ always() }}
+    if: ${{ always() && needs.setup-instance.outputs.PORTAL_PROD_INSTANCE_ID != '' }}
     needs: [setup-instance, test-integration]
     runs-on: ubuntu-latest
     steps:

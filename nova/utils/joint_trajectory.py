@@ -1,4 +1,24 @@
+from typing import TypeVar
+
+import numpy as np
+
 from nova import api
+
+_Trajectory = TypeVar("_Trajectory", api.models.JointTrajectory, api.models.MultiJointTrajectory)
+
+
+def as_one_motion(trajectory: _Trajectory) -> _Trajectory:
+    """Rescale a trajectory's locations so it spans exactly one location unit.
+
+    Collision-free (RRT) planning returns one location unit per internal waypoint, but the
+    SDK maps each motion action to one location unit (see ``TrajectoryCursor``).
+    """
+    locations = np.asarray(trajectory.locations, dtype=float)
+    span = locations[-1] - locations[0]
+    rescaled = (
+        (locations - locations[0]) / span if span > 0 else np.linspace(0.0, 1.0, len(locations))
+    )
+    return trajectory.model_copy(update={"locations": rescaled.tolist()})
 
 
 def combine_trajectories(
