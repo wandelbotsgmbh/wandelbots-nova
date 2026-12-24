@@ -167,6 +167,14 @@ behavior changes.** Update it when you touch any of:
 Verify example code and commands against the current SDK before editing, and keep them consistent
 with `examples/your-nova-app/`.
 
+## Specs (`openspec/`)
+
+Detailed specs for planned SDK changes live in `openspec/changes/<id>/` ([OpenSpec](https://openspec.dev):
+proposal, specs with scenarios, design, tasks); `openspec validate <id> --strict` checks them. A change
+that spans several repos is decided first as an ADR in the NDX team brain, and the change here covers
+only the SDK's part. Implement against the change's scenarios, and archive it with
+`openspec archive <id>` once its PRs are merged.
+
 ## Bundled agent skills (`nova/agent_skills/`)
 
 The SDK ships the customer-facing `nova-app-review` skill in the wheel. Customers install it with

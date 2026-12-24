@@ -1,0 +1,13 @@
+schema: spec-driven
+
+# Detailed specs for the SDK live here, next to the code.
+context: |
+  A change that spans several repos is decided first as an ADR in the NDX team brain;
+  a change here derived from it covers only the SDK's part and must not contradict the
+  ADR's requirements. Follow AGENTS.md (docs/programs.md, NOVA API v2 rules).
+
+rules:
+  proposal:
+    - Start with the Jira key and, if the change comes from an ADR, its id
+  tasks:
+    - Each task names the test file or command that proves it is done
