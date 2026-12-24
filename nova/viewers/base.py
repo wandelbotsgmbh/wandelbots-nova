@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from nova.api import models
     from nova.cell.motion_group import MotionGroup
     from nova.core.nova import Nova
+    from nova.viewers.plan import PlannedMotion
 
 
 class Viewer(ABC):
@@ -33,6 +34,31 @@ class Viewer(ABC):
         """Clean up the viewer after program execution."""
         pass
 
+    async def log_plan(self, plan: PlannedMotion) -> None:
+        """Show a plan, of an action list or of a command routine, successful or failed.
+
+        Override this to show both. The default only keeps viewers working that override the
+        deprecated :meth:`log_planning_success` and :meth:`log_planning_failure`: it passes a
+        plan of an action list on to them (``plan.actions`` is set for this) and ignores the
+        plans of command routines.
+
+        Args:
+            plan: The plan; ``plan.error`` is set when planning failed
+        """
+        if plan.actions is None:
+            return
+        if plan.error is not None:
+            await self.log_planning_failure(
+                actions=plan.actions, error=plan.error, tcp=plan.tcp, motion_group=plan.motion_group
+            )
+        elif plan.trajectory is not None:
+            await self.log_planning_success(
+                actions=plan.actions,
+                trajectory=plan.trajectory,
+                tcp=plan.tcp,
+                motion_group=plan.motion_group,
+            )
+
     async def log_planning_success(
         self,
         actions: Sequence[Action],
@@ -40,7 +66,10 @@ class Viewer(ABC):
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log successful planning results.
+        """Log successful planning results of an action list.
+
+        .. deprecated::
+            Override :meth:`log_plan` instead, which also shows command routines.
 
         Args:
             actions: List of actions that were planned
@@ -57,7 +86,10 @@ class Viewer(ABC):
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log planning failure results.
+        """Log planning failure results of an action list.
+
+        .. deprecated::
+            Override :meth:`log_plan` instead, which also shows command routines.
 
         Args:
             actions: List of actions that failed to plan

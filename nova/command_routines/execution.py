@@ -148,17 +148,23 @@ async def plan_routine(
     scope: ControllerScope, routine: CommandRoutine, motion_group: MotionGroup | str | None = None
 ) -> api.models.PlanCommandRoutineResponse:
     """Let NOVA plan ``routine`` on the controller of ``scope``; nothing moves."""
+    from nova.viewers.plan import show_routine_plan
+
     sent = _to_send(scope, routine, _motion_group_id(motion_group))
     _check_supported(routine)
     try:
-        return await scope.api.command_routines_api.plan_command_routine(
+        plan = await scope.api.command_routines_api.plan_command_routine(
             cell=scope.cell,
             plan_command_routine_request=api.models.PlanCommandRoutineRequest(
                 command_routine=sent, controller=scope.controller
             ),
         )
     except api.ApiException as exc:
-        raise error_from_api_exception(exc) from exc
+        error = error_from_api_exception(exc)
+        show_routine_plan(scope, sent, error=error)
+        raise error from exc
+    show_routine_plan(scope, sent, plan=plan)
+    return plan
 
 
 async def start_routine(

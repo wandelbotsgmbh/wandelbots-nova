@@ -155,6 +155,117 @@ class TestSetupBlueprint:
             # Should send blueprint with all motion groups
             mock_send.assert_called_once_with(["group1", "group2", "group3"], True)
 
+    @pytest.mark.asyncio
+    async def test_a_controller_that_cannot_be_read_is_left_out(self):
+        """A controller restarting or being removed does not keep the others from the layout."""
+        mock_nova = Mock()
+        mock_cell = Mock()
+        gone = Mock(id="gone")
+        gone.motion_groups = AsyncMock(side_effect=Exception("(404) ControllerNotFound"))
+        here = Mock(id="here")
+        group = Mock()
+        group.id = "0@here"
+        here.motion_groups = AsyncMock(return_value=[group])
+        mock_nova.cell.return_value = mock_cell
+        mock_cell.controllers = AsyncMock(return_value=[gone, here])
+
+        with (
+            patch("nova_rerun_bridge.nova_rerun_bridge.rr"),
+            patch("nova_rerun_bridge.nova_rerun_bridge.logger") as mock_logger,
+            patch("nova_rerun_bridge.nova_rerun_bridge.send_blueprint") as mock_send,
+            patch.object(NovaRerunBridge, "log_coordinate_system"),
+        ):
+            bridge = NovaRerunBridge(mock_nova, spawn=False)
+            await bridge.setup_blueprint()
+
+            mock_send.assert_called_once_with(["0@here"], True)
+            mock_logger.warning.assert_called_once()
+
+
+class TestLogTargets:
+    """The targets of a plan are drawn as points, labelled by what each step is."""
+
+    @pytest.mark.asyncio
+    async def test_points_follow_the_targets(self):
+        from nova.types import Pose
+        from nova.viewers import Target
+
+        with (
+            patch("nova_rerun_bridge.nova_rerun_bridge.rr") as mock_rr,
+            patch("nova_rerun_bridge.nova_rerun_bridge.logger"),
+            patch("nova_rerun_bridge.nova_rerun_bridge.robot_frame", return_value=(None, None)),
+        ):
+            bridge = NovaRerunBridge(Mock(), spawn=False)
+            bridge._joint_to_pose = AsyncMock(return_value=Pose((1, 2, 3, 0, 0, 0)))
+            motion_group = Mock(id="0@ur")
+
+            await bridge.log_targets(
+                [
+                    Target("set_io"),  # nothing before it: left out
+                    Target("joint_ptp", joints=(0.0,) * 6),
+                    Target("set_io"),  # where the joint target is
+                    Target("linear", pose=Pose((4, 5, 6, 0, 0, 0))),
+                ],
+                motion_group=motion_group,
+                tcp="Flange",
+            )
+
+            bridge._joint_to_pose.assert_awaited_once_with((0.0,) * 6, motion_group, "Flange")
+            [points] = [c.args[0] for c in mock_rr.Points3D.call_args_list]
+            assert points == [[1, 2, 3], [1, 2, 3], [4, 5, 6]]
+            labels = mock_rr.Points3D.call_args.kwargs["labels"]
+            assert labels == ["0: joint_ptp", "1: set_io", "2: linear"]
+
+    @pytest.mark.asyncio
+    async def test_steps_after_an_unplaced_target_are_not_drawn_at_an_earlier_pose(self):
+        from nova.types import Pose
+        from nova.viewers import Target
+
+        with (
+            patch("nova_rerun_bridge.nova_rerun_bridge.rr") as mock_rr,
+            patch("nova_rerun_bridge.nova_rerun_bridge.logger"),
+            patch("nova_rerun_bridge.nova_rerun_bridge.robot_frame", return_value=(None, None)),
+        ):
+            bridge = NovaRerunBridge(Mock(), spawn=False)
+
+            await bridge.log_targets(
+                [
+                    Target("linear", pose=Pose((1, 2, 3, 0, 0, 0))),
+                    Target("linear", unplaced=True),  # a Dataset pose: left out
+                    Target("set_io"),  # where the unplaced target is: left out
+                    Target("linear", pose=Pose((4, 5, 6, 0, 0, 0))),
+                    Target("set_io"),
+                ]
+            )
+
+            [points] = [c.args[0] for c in mock_rr.Points3D.call_args_list]
+            assert points == [[1, 2, 3], [4, 5, 6], [4, 5, 6]]
+
+    @pytest.mark.asyncio
+    async def test_joint_targets_need_a_motion_group(self):
+        from nova.viewers import Target
+
+        with (
+            patch("nova_rerun_bridge.nova_rerun_bridge.rr") as mock_rr,
+            patch("nova_rerun_bridge.nova_rerun_bridge.logger"),
+        ):
+            bridge = NovaRerunBridge(Mock(), spawn=False)
+
+            await bridge.log_targets([Target("joint_ptp", joints=(0.0,) * 6)])
+
+            mock_rr.Points3D.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_log_actions_needs_actions(self):
+        with (
+            patch("nova_rerun_bridge.nova_rerun_bridge.rr"),
+            patch("nova_rerun_bridge.nova_rerun_bridge.logger"),
+        ):
+            bridge = NovaRerunBridge(Mock(), spawn=False)
+
+            with pytest.raises(ValueError, match="No actions"):
+                await bridge.log_actions([])
+
 
 class TestStateStreaming:
     @pytest.mark.asyncio

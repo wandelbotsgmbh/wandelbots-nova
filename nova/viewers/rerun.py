@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from typing import TYPE_CHECKING, Sequence, cast
 
 if TYPE_CHECKING:
@@ -13,8 +14,9 @@ if TYPE_CHECKING:
 
 from .base import Viewer
 from .manager import register_viewer
+from .plan import PlannedMotion, from_actions
 from .protocol import NovaRerunBridgeProtocol
-from .utils import downsample_trajectory, extract_collision_setups_from_actions
+from .utils import downsample_trajectory
 
 logger = logging.getLogger(__name__)
 
@@ -212,20 +214,13 @@ class Rerun(Viewer):
                     "Could not log safety zones for motion group %s: %s", motion_group_id, e
                 )
 
-    async def _log_planning_results(
-        self,
-        actions: Sequence[Action],
-        trajectory: api.models.JointTrajectory,
-        tcp: str | None,
-        motion_group: MotionGroup,
-    ) -> None:
-        """Log planning results including actions, trajectory, and collision scenes.
+    async def log_plan(self, plan: PlannedMotion) -> None:
+        """Show a plan in the Rerun viewer: its targets, trajectory and collision scenes.
+
+        A failed plan also shows NOVA's feedback and the error.
 
         Args:
-            actions: List of actions that were planned
-            trajectory: The resulting trajectory
-            tcp: TCP used for planning
-            motion_group: The motion group used for planning
+            plan: The plan, of an action list or of a command routine
         """
         if not self._bridge:
             return
@@ -233,36 +228,46 @@ class Rerun(Viewer):
         # Lazy initialization - setup bridge on first use
         await self._ensure_bridge_initialized()
 
-        try:
-            # Log actions
-            await self._bridge.log_actions(actions=list(actions), motion_group=motion_group)
+        # Ensure safety zones are logged for this motion group (only on first use)
+        await self._ensure_safety_zones_logged(plan.motion_group)
 
-            # Downsample trajectory for visualization performance
-            # Uses adaptive sampling that keeps more points at high-curvature regions
-            downsampled_trajectory = downsample_trajectory(
-                trajectory, sample_interval_ms=self.trajectory_sample_interval_ms
+        try:
+            await self._bridge.log_targets(
+                list(plan.targets), motion_group=plan.motion_group, tcp=plan.tcp
             )
 
-            # Log trajectory with tool asset if configured for this TCP
-            if tcp is not None:
-                tool_asset = self._resolve_tool_asset(tcp)
+            collision_setups = dict(plan.collision_setups)
+            if (
+                plan.trajectory is not None
+                and plan.trajectory.joint_positions
+                and plan.tcp is not None
+            ):
+                # Downsample trajectory for visualization performance
+                # Uses adaptive sampling that keeps more points at high-curvature regions
                 await self._bridge.log_trajectory(
-                    trajectory=downsampled_trajectory,
-                    tcp=tcp,
-                    motion_group=motion_group,
-                    collision_setups=extract_collision_setups_from_actions(actions),
-                    tool_asset=tool_asset,
+                    trajectory=downsample_trajectory(
+                        plan.trajectory, sample_interval_ms=self.trajectory_sample_interval_ms
+                    ),
+                    tcp=plan.tcp,
+                    motion_group=plan.motion_group,
+                    collision_setups=collision_setups,
+                    tool_asset=self._resolve_tool_asset(plan.tcp),
                 )
 
-            # Log collision scenes from actions if configured
-            if self.show_collision_scenes:
-                collision_setups = extract_collision_setups_from_actions(actions)
-                if collision_setups:
-                    # Log collision scenes using the sync method
-                    self._bridge.log_collision_setups(collision_setups=collision_setups)
+            if plan.failure is not None and plan.failure.error_feedback is not None:
+                await self._bridge.log_error_feedback(plan.failure)
+
+            if plan.error is not None:
+                import rerun as rr
+
+                error_message = f"Planning failed: {type(plan.error).__name__}: {plan.error}"
+                rr.log("planning/errors", rr.TextLog(error_message, level=rr.TextLogLevel.ERROR))
+
+            if self.show_collision_scenes and collision_setups:
+                self._bridge.log_collision_setups(collision_setups=collision_setups)
 
         except Exception as e:
-            logger.error("Failed to log planning results in Rerun viewer: %s", e)
+            logger.warning("Failed to log plan in Rerun viewer: %s", e)
 
     async def log_planning_success(
         self,
@@ -271,7 +276,10 @@ class Rerun(Viewer):
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log successful planning results to Rerun viewer.
+        """Log successful planning results of an action list to the Rerun viewer.
+
+        .. deprecated::
+            Use :meth:`log_plan` with :func:`nova.viewers.plan.from_actions`.
 
         Args:
             actions: List of actions that were planned
@@ -279,16 +287,13 @@ class Rerun(Viewer):
             tcp: TCP used for planning
             motion_group: The motion group used for planning
         """
-        # Lazy initialization - setup bridge on first use
-        await self._ensure_bridge_initialized()
-
-        # Ensure safety zones are logged for this motion group (only on first use)
-        await self._ensure_safety_zones_logged(motion_group)
-
-        # Log the planning results
-        await self._log_planning_results(
-            actions=actions, trajectory=trajectory, tcp=tcp, motion_group=motion_group
+        warnings.warn(
+            "Rerun.log_planning_success() is deprecated; use "
+            "Rerun.log_plan(from_actions(...)) instead.",
+            DeprecationWarning,
+            stacklevel=2,
         )
+        await self.log_plan(from_actions(actions, motion_group, tcp, trajectory=trajectory))
 
     async def log_planning_failure(
         self,
@@ -297,70 +302,24 @@ class Rerun(Viewer):
         tcp: str | None,
         motion_group: MotionGroup,
     ) -> None:
-        """Log planning failure to Rerun viewer.
+        """Log planning failure of an action list to the Rerun viewer.
+
+        .. deprecated::
+            Use :meth:`log_plan` with :func:`nova.viewers.plan.from_actions`.
 
         Args:
             actions: List of actions that failed to plan
             error: The planning error that occurred
-
             tcp: TCP used for planning
             motion_group: The motion group used for planning
         """
-        if not self._bridge:
-            return
-
-        # Lazy initialization - setup bridge on first use
-        await self._ensure_bridge_initialized()
-
-        # Ensure safety zones are logged for this motion group (only on first use)
-        await self._ensure_safety_zones_logged(motion_group)
-
-        try:
-            # Log the failed actions
-            await self._bridge.log_actions(list(actions), motion_group=motion_group)
-
-            # Handle specific PlanTrajectoryFailed errors which have additional data
-            from nova import api
-            from nova.exceptions import PlanTrajectoryFailed
-
-            if isinstance(error, PlanTrajectoryFailed):
-                # Log the trajectory from the failed plan
-                if hasattr(error.error, "joint_trajectory") and error.error.joint_trajectory:
-                    downsampled_trajectory = downsample_trajectory(
-                        error.error.joint_trajectory,  # ty: ignore[invalid-argument-type]
-                        sample_interval_ms=self.trajectory_sample_interval_ms,
-                    )
-                    if tcp is not None:
-                        await self._bridge.log_trajectory(
-                            trajectory=downsampled_trajectory,
-                            tcp=tcp,
-                            motion_group=motion_group,
-                            collision_setups=extract_collision_setups_from_actions(actions),
-                        )
-
-                # Log error feedback if available
-                if hasattr(error.error, "error_feedback") and error.error.error_feedback:
-                    if isinstance(error.error, api.models.PlanTrajectoryFailedResponse):
-                        await self._bridge.log_error_feedback(error.error)
-                    else:
-                        # TODO: handle collision free failed response
-                        logger.warning("Collision free failed response not supported yet")
-
-            # Log error information as text
-            import rerun as rr
-
-            error_message = f"Planning failed: {type(error).__name__}: {str(error)}"
-            rr.log("planning/errors", rr.TextLog(error_message, level=rr.TextLogLevel.ERROR))
-
-            # Log collision scenes from actions if configured (they might be relevant to the failure)
-            if self.show_collision_scenes:
-                collision_setups = extract_collision_setups_from_actions(actions)
-                if collision_setups:
-                    # Log collision scenes using the sync method
-                    self._bridge.log_collision_setups(collision_setups=collision_setups)
-
-        except Exception as e:
-            logger.warning("Failed to log planning failure in Rerun viewer: %s", e)
+        warnings.warn(
+            "Rerun.log_planning_failure() is deprecated; use "
+            "Rerun.log_plan(from_actions(...)) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        await self.log_plan(from_actions(actions, motion_group, tcp, error=error))
 
     def get_bridge(self) -> NovaRerunBridgeProtocol | None:
         """Get the underlying NovaRerunBridge instance.

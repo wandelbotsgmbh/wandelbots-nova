@@ -62,6 +62,19 @@ The routine's own context is used; the methods take no arguments that override i
 Per-command motion settings take precedence over the routine's default settings. The robot must be
 at the routine's start joint position, so move it there first.
 
+## Seeing a routine
+
+A program with a viewer (`@nova.program(viewer=nova.viewers.Rerun())`) shows the routines NOVA
+plans for it, like an action list: the planned trajectory, the routine's targets and the collision
+setups of its `motion_group_setup`.
+
+- **Shown:** every `plan_routine`, and every `execute_routine` or `start_routine` called without
+  a `plan`. A plan you pass in was already shown when you made it.
+- **On failure:** NOVA's error and, where NOVA reports it, the trajectory up to where planning
+  stopped.
+- **Left out:** targets the viewer cannot place, such as the poses of an unresolved Dataset
+  routine, and the I/O writes and waits that follow one before the next target it can place.
+
 ## From code
 
 ```python

@@ -171,9 +171,10 @@ class TestRerunViewer:
         mock_motion_group = Mock()
         mock_motion_group.id = "mg1"
 
-        await viewer.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
+        with pytest.warns(DeprecationWarning):
+            await viewer.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
 
         # Should call log_trajectory on the bridge (trajectory may be unchanged since it's small)
         mock_bridge.log_trajectory.assert_called_once()
@@ -202,7 +203,8 @@ class TestRerunViewer:
         mock_motion_group = Mock()
         mock_motion_group.id = "mg1"
 
-        await viewer.log_planning_failure(mock_actions, mock_error, mock_tcp, mock_motion_group)
+        with pytest.warns(DeprecationWarning):
+            await viewer.log_planning_failure(mock_actions, mock_error, mock_tcp, mock_motion_group)
 
         # Should handle the error gracefully
         assert True  # If we get here, no exception was raised
@@ -383,7 +385,7 @@ class TestViewerManager:
 
     @pytest.mark.asyncio
     async def test_log_planning_success(self):
-        """Should log planning success to all viewers."""
+        """Should pass the plan of an action list to all viewers."""
         manager = ViewerManager()
         viewer1 = AsyncMock(spec=Viewer)
         viewer2 = AsyncMock(spec=Viewer)
@@ -397,26 +399,23 @@ class TestViewerManager:
         mock_tcp = "tcp1"
         mock_motion_group = Mock()
 
-        await manager.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
+        with pytest.warns(DeprecationWarning):
+            await manager.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
 
-        viewer1.log_planning_success.assert_called_once_with(
-            actions=mock_actions,
-            trajectory=mock_trajectory,
-            tcp=mock_tcp,
-            motion_group=mock_motion_group,
-        )
-        viewer2.log_planning_success.assert_called_once_with(
-            actions=mock_actions,
-            trajectory=mock_trajectory,
-            tcp=mock_tcp,
-            motion_group=mock_motion_group,
-        )
+        for viewer in (viewer1, viewer2):
+            viewer.log_plan.assert_awaited_once()
+            plan = viewer.log_plan.await_args.args[0]
+            assert plan.actions == mock_actions
+            assert plan.trajectory is mock_trajectory
+            assert plan.tcp == mock_tcp
+            assert plan.motion_group is mock_motion_group
+            assert plan.error is None
 
     @pytest.mark.asyncio
     async def test_log_planning_failure(self):
-        """Should log planning failures to all viewers."""
+        """Should pass the failed plan of an action list to all viewers."""
         manager = ViewerManager()
         viewer1 = AsyncMock(spec=Viewer)
         viewer2 = AsyncMock(spec=Viewer)
@@ -430,14 +429,18 @@ class TestViewerManager:
         mock_tcp = "tcp1"
         mock_motion_group = Mock()
 
-        await manager.log_planning_failure(mock_actions, mock_error, mock_tcp, mock_motion_group)
+        with pytest.warns(DeprecationWarning):
+            await manager.log_planning_failure(
+                mock_actions, mock_error, mock_tcp, mock_motion_group
+            )
 
-        viewer1.log_planning_failure.assert_called_once_with(
-            actions=mock_actions, error=mock_error, tcp=mock_tcp, motion_group=mock_motion_group
-        )
-        viewer2.log_planning_failure.assert_called_once_with(
-            actions=mock_actions, error=mock_error, tcp=mock_tcp, motion_group=mock_motion_group
-        )
+        for viewer in (viewer1, viewer2):
+            viewer.log_plan.assert_awaited_once()
+            plan = viewer.log_plan.await_args.args[0]
+            assert plan.actions == mock_actions
+            assert plan.error is mock_error
+            assert plan.tcp == mock_tcp
+            assert plan.motion_group is mock_motion_group
 
     @pytest.mark.asyncio
     async def test_error_handling_continues_on_failure(self):
@@ -447,7 +450,7 @@ class TestViewerManager:
         viewer2 = AsyncMock(spec=Viewer)
 
         # Make viewer1 raise an exception
-        viewer1.log_planning_success.side_effect = Exception("Test error")
+        viewer1.log_plan.side_effect = Exception("Test error")
 
         manager.register_viewer(viewer1)
         manager.register_viewer(viewer2)
@@ -459,13 +462,39 @@ class TestViewerManager:
         mock_motion_group = Mock()
 
         # Should not raise exception despite viewer1 failing
-        await manager.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
+        with pytest.warns(DeprecationWarning):
+            await manager.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
 
         # Verify both viewers were called
-        viewer1.log_planning_success.assert_called_once()
-        viewer2.log_planning_success.assert_called_once()
+        viewer1.log_plan.assert_called_once()
+        viewer2.log_plan.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_log_plan_returns_at_once_and_keeps_the_order(self):
+        """Plans are drawn in the background, one after the other, in the order logged."""
+        manager = ViewerManager()
+        release = asyncio.Event()
+        drawn: list[str] = []
+
+        async def draw(plan):
+            if plan == "first":
+                await release.wait()
+            drawn.append(plan)
+
+        viewer = AsyncMock(spec=Viewer)
+        viewer.log_plan.side_effect = draw
+        manager.register_viewer(viewer)
+
+        manager.log_plan("first")  # type: ignore[arg-type]
+        manager.log_plan("second")  # type: ignore[arg-type]
+        await asyncio.sleep(0.01)
+        assert drawn == []
+
+        release.set()
+        await manager.flush()
+        assert drawn == ["first", "second"]
 
     def test_configure_viewers_error_propagation(self):
         """Should propagate exceptions from viewer configure calls."""
@@ -610,12 +639,16 @@ class TestViewerIntegration:
         mock_tcp = "tcp1"
         mock_motion_group = Mock()
 
-        await manager.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
+        with pytest.warns(DeprecationWarning):
+            await manager.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
 
         mock_error = Exception("Test error")
-        await manager.log_planning_failure(mock_actions, mock_error, mock_tcp, mock_motion_group)
+        with pytest.warns(DeprecationWarning):
+            await manager.log_planning_failure(
+                mock_actions, mock_error, mock_tcp, mock_motion_group
+            )
 
         # Cleanup
         manager.cleanup_viewers()
@@ -935,10 +968,12 @@ class TestViewerEdgeCases:
         mock_error = Exception("Test error")
 
         # All operations should work without errors even without bridge
-        await viewer.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
-        await viewer.log_planning_failure(mock_actions, mock_error, mock_tcp, mock_motion_group)
+        with pytest.warns(DeprecationWarning):
+            await viewer.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
+        with pytest.warns(DeprecationWarning):
+            await viewer.log_planning_failure(mock_actions, mock_error, mock_tcp, mock_motion_group)
         await viewer.setup_after_preconditions()
 
         # Bridge should never have been called
@@ -972,12 +1007,14 @@ class TestViewerEdgeCases:
         mock_motion_group.id = "mg1"
 
         # Call multiple times
-        await viewer.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
-        await viewer.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
+        with pytest.warns(DeprecationWarning):
+            await viewer.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
+        with pytest.warns(DeprecationWarning):
+            await viewer.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
 
         # Safety zones should only be logged once
         assert mock_bridge.log_safety_zones.call_count == 1
@@ -1000,9 +1037,10 @@ class TestViewerEdgeCases:
         mock_motion_group = Mock()
         mock_motion_group.id = "mg1"
 
-        await viewer.log_planning_success(
-            mock_actions, mock_trajectory, mock_tcp, mock_motion_group
-        )
+        with pytest.warns(DeprecationWarning):
+            await viewer.log_planning_success(
+                mock_actions, mock_trajectory, mock_tcp, mock_motion_group
+            )
 
         # Safety zones should not be logged
         mock_bridge.log_safety_zones.assert_not_called()

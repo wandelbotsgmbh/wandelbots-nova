@@ -12,10 +12,10 @@ from loguru import logger
 
 from nova import MotionGroup, api
 from nova.actions import Action
-from nova.actions.io import WriteAction
-from nova.actions.motions import CollisionFreeMotion, Motion
+from nova.actions.motions import CollisionFreeMotion
 from nova.core.nova import Nova
 from nova.types.pose import Pose
+from nova.viewers.plan import PlanFailure, Target, targets_from_actions
 from nova_rerun_bridge.blueprint import send_blueprint
 from nova_rerun_bridge.collision_scene import log_collision_setups
 from nova_rerun_bridge.consts import TIME_INTERVAL_NAME
@@ -162,8 +162,14 @@ class NovaRerunBridge:
 
         motion_groups = []
         for controller in controllers:
-            for motion_group in await controller.motion_groups():
-                motion_groups.append(motion_group.id)
+            # A controller of the cell that is restarting or being removed cannot be read; the
+            # layout goes without it rather than the viewer without the plan it is set up for.
+            try:
+                groups = await controller.motion_groups()
+            except Exception as exc:  # noqa: BLE001  # a blueprint is not worth a run
+                logger.warning("Leaving controller {} out of the layout: {}", controller.id, exc)
+                continue
+            motion_groups.extend(motion_group.id for motion_group in groups)
 
         rr.reset_time()
         rr.set_time(TIME_INTERVAL_NAME, duration=0)
@@ -362,9 +368,7 @@ class NovaRerunBridge:
             stacklevel=2,
         )
 
-    async def log_error_feedback(
-        self, error_feedback: api.models.PlanTrajectoryFailedResponse
-    ) -> None:
+    async def log_error_feedback(self, error_feedback: PlanFailure) -> None:
         """Draw why a plan failed, so the viewer says more than "it failed"."""
         if isinstance(error_feedback.error_feedback, api.models.FeedbackJointLimitExceeded):
             await self._log_joint_limit_exceeded(error_feedback)
@@ -470,9 +474,7 @@ class NovaRerunBridge:
             task.cancel()
         self._streaming_tasks.clear()
 
-    async def _log_joint_limit_exceeded(
-        self, error_feedback: api.models.PlanTrajectoryFailedResponse
-    ) -> None:
+    async def _log_joint_limit_exceeded(self, error_feedback: PlanFailure) -> None:
         """Report the joint that hit its limit, and where the arm was when it did.
 
         The feedback names a joint index and the whole pose at the violation, and
@@ -529,6 +531,43 @@ class NovaRerunBridge:
         Raises:
             ValueError: If no actions are provided
         """
+        if not isinstance(actions, list):
+            actions = [actions]
+
+        if len(actions) == 0:
+            raise ValueError("No actions provided")
+
+        await self.log_targets(
+            targets_from_actions(actions),
+            show_connection=show_connection,
+            show_labels=show_labels,
+            motion_group=motion_group,
+            tcp=tcp,
+        )
+
+    async def log_targets(
+        self,
+        targets: list[Target],
+        show_connection: bool = False,
+        show_labels: bool = False,
+        motion_group: Optional[MotionGroup] = None,
+        tcp: Optional[str] = None,
+    ) -> None:
+        """Log the targets of a plan as points in the Rerun viewer.
+
+        Joint targets are converted to poses using forward kinematics with the specified TCP.
+        A target without a pose or joints (an IO write, a wait) is drawn where the target
+        before it is.
+
+        Args:
+            targets: The targets, e.g. of :class:`nova.viewers.PlannedMotion`
+            show_connection: Whether to draw lines connecting consecutive target points
+            show_labels: Whether to display target kind labels on points
+            motion_group: Motion group for forward kinematics (required for joint targets)
+            tcp: TCP identifier to use for forward kinematics. If None and motion_group
+                 is provided, uses the first available TCP. Should match the TCP used
+                 for trajectory planning to ensure consistency.
+        """
         rr.reset_time()
 
         # Use motion group specific timing if available
@@ -539,91 +578,62 @@ class NovaRerunBridge:
             # Fallback to time 0 if no motion group provided
             rr.set_time(TIME_INTERVAL_NAME, duration=0.0)
 
-        if not isinstance(actions, list):
-            actions = [actions]
-
-        if len(actions) == 0:
-            raise ValueError("No actions provided")
-
         # Determine the TCP to use - if not provided, get the first available TCP
         if tcp is None and motion_group is not None:
             tcp_names = await motion_group.tcp_names()
             tcp = tcp_names[0] if tcp_names else "Flange"
 
+        from nova_rerun_bridge.colors import colors
+
         positions = []
         point_colors = []
         labels = []
 
-        # Keep track of the last pose for write actions
+        # Keep track of the last pose for targets without their own
         last_pose = None
         last_joints = None
 
-        # Process each action to get its pose
-        for i, action in enumerate(actions):
-            pose = None
-            action_type = getattr(action, "type", type(action).__name__)
-
-            if isinstance(action, WriteAction):
-                # Write actions use the last pose or joint config
-                if last_pose is not None:
-                    pose = last_pose
-                elif last_joints is not None and motion_group is not None and tcp is not None:
-                    # Use forward kinematics to convert joint config to pose
-                    pose = await self._joint_to_pose(last_joints, motion_group, tcp)
-                else:
-                    # Skip write actions without a previous pose/joint config
-                    continue
-
-            elif isinstance(action, CollisionFreeMotion) and isinstance(action.target, Pose):
-                pose = action.target
+        for i, target in enumerate(targets):
+            if target.unplaced:
+                # Where it goes is unknown, so are the steps without a place after it
+                last_pose = None
+                continue
+            if target.pose is not None:
+                pose = target.pose
                 last_pose = pose
-
-            elif isinstance(action, Motion):
-                if hasattr(action, "target"):
-                    if isinstance(action.target, Pose):
-                        # Cartesian motion
-                        pose = action.target
-                        last_pose = pose
-                    elif (
-                        isinstance(action.target, tuple)
-                        and motion_group is not None
-                        and tcp is not None
-                    ):
-                        # Joint motion - use forward kinematics
-                        pose = await self._joint_to_pose(action.target, motion_group, tcp)
-                        last_joints = action.target
-                        last_pose = pose
-                    else:
-                        # Skip actions without a usable target
-                        continue
-                else:
-                    # Skip actions without a target
+            elif target.joints is not None:
+                if motion_group is None or tcp is None:
                     continue
+                # Joint target - use forward kinematics
+                pose = await self._joint_to_pose(target.joints, motion_group, tcp)
+                last_joints = target.joints
+                last_pose = pose
+            elif last_pose is not None:
+                # IO writes, waits and markers happen where the target before them is
+                pose = last_pose
             else:
-                # Skip other action types that we don't know how to handle
+                # Skip targets without a previous pose
                 continue
 
-            logger.debug(f"Action {i}: {action_type}, Pose: {pose}")
+            logger.debug(f"Target {i}: {target.kind}, Pose: {pose}")
             positions.append([pose.position.x, pose.position.y, pose.position.z])
 
-            # Determine action type and color using better color palette
-            from nova_rerun_bridge.colors import colors
-
-            if isinstance(action, WriteAction):
-                point_colors.append(tuple(colors[0]))  # Light purple for IO actions
-            elif action_type == "joint_ptp":
+            # Determine target kind and color using better color palette
+            if target.pose is None and target.joints is None:
+                point_colors.append(tuple(colors[0]))  # Light purple for IO and waits
+            elif target.kind == "joint_ptp":
                 point_colors.append(tuple(colors[2]))  # Medium purple for joint motions
-            elif action_type == "cartesian_ptp":
+            elif target.kind == "cartesian_ptp":
                 point_colors.append(tuple(colors[4]))  # Deeper purple for cartesian motions
-            elif action_type == "linear":
+            elif target.kind == "linear":
                 point_colors.append(tuple(colors[6]))  # Dark purple for linear motions
-            elif action_type == "circular":
+            elif target.kind == "circular":
                 point_colors.append(tuple(colors[8]))  # Very dark purple for circular motions
             else:
-                point_colors.append(tuple(colors[10]))  # Darkest color for other actions
+                point_colors.append(tuple(colors[10]))  # Darkest color for other targets
 
-            # Create descriptive label with ID and action type (only if needed)
-            labels.append(f"{len(positions) - 1}: {action_type}")
+            # Create descriptive label with ID and target kind (only if needed)
+            labels.append(f"{len(positions) - 1}: {target.kind}")
 
         entity_path = f"motion/{motion_group.id}/actions" if motion_group else "motion/actions"
 

@@ -18,6 +18,7 @@ from .manager import register_viewer as _register_viewer
 from .manager import (
     setup_active_viewers_after_preconditions as _setup_active_viewers_after_preconditions,
 )
+from .plan import PlannedMotion, Target
 from .protocol import NovaRerunBridgeProtocol
 from .rerun import Rerun
 from .utils import extract_collision_setups_from_actions as _extract_collision_setups_from_actions
@@ -27,6 +28,8 @@ __all__ = [
     "ViewerManager",
     "Rerun",
     "NovaRerunBridgeProtocol",
+    "PlannedMotion",
+    "Target",
     "get_viewer_manager",
     # Internal functions (prefixed with underscore)
     "_configure_active_viewers",
