@@ -1,6 +1,8 @@
 import warnings
 from typing import Any, Callable, Coroutine, Optional
 
+from anyio import to_thread
+
 from nova.cell.robot_cell import RobotCell
 from nova.config import NovaConfig
 from nova.logging import logger
@@ -167,14 +169,18 @@ class ProgramManager:
         if not self.is_program_running(program_id):
             raise RuntimeError(f"Program {program_id} is not running")
 
-        self._runners.pop(program_id).stop(sync=True)
+        runner = self._runners[program_id]
+        runner.stop()
+        # Wait in a worker thread, so other programs and requests are served meanwhile
+        await to_thread.run_sync(runner.join)
+        self._drop_finished_runners()
 
     async def stop_all_programs(self):
         """Stop every running program, e.g. when the app shuts down.
 
         Signals all runs before waiting for any, and keeps going if one fails to stop.
         """
-        runners = [self._runners.pop(program_id) for program_id in self.running_programs]
+        runners = [self._runners[program_id] for program_id in self.running_programs]
         for runner in runners:
             try:
                 runner.stop()
@@ -182,6 +188,9 @@ class ProgramManager:
                 pass  # finished in the meantime
         for runner in runners:
             try:
-                runner.join()
-            except Exception as e:
-                logger.error(f"Program {runner.program_id} did not stop cleanly: {e}")
+                await to_thread.run_sync(runner.join)
+            except Exception:
+                pass  # the program's own error, already logged and kept in its run
+            if runner.is_running():
+                logger.error(f"Program {runner.program_id} did not stop cleanly")
+        self._drop_finished_runners()

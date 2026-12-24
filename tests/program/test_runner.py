@@ -1,14 +1,28 @@
+import asyncio
 import contextlib
+import sys
+import threading
+from types import SimpleNamespace
 
+import anyio
 import pytest
+from loguru import logger
 from pydantic import BaseModel
 
 import nova
 from nova import api, run_program
+from nova.cell import virtual_controller
 from nova.cell.simulation import SimulatedRobotCell
 from nova.program.exceptions import NotPlannableError
 from nova.program.function import Program, ProgramOutputError
-from nova.program.runner import ProgramRunner, ProgramStatus, PythonProgramRunner
+from nova.program.runner import (
+    ProgramRunner,
+    ProgramStatus,
+    PythonProgramRunner,
+    _cleanup_preconditions,
+    _ensure_preconditions,
+)
+from nova.program.utils import capture_stdout
 
 
 @nova.program()
@@ -126,27 +140,133 @@ def test_simple_program():
     assert runner.program_run.error is None
 
 
-async def test_cleanup_keeps_controllers_that_other_runs_use():
-    from types import SimpleNamespace
+def _fake_nova(ensured: list[str], deleted: list[str], delete_started=None, delete_done=None):
+    async def ensure_controller(controller_config):
+        ensured.append(controller_config.name)
+        return SimpleNamespace(id=controller_config.name)
 
-    from nova.program.runner import _acquire_controllers, _cleanup_preconditions
+    async def delete_robot_controller(name):
+        await anyio.sleep(0)
+        if delete_started is not None:
+            delete_started.set()
+            await delete_done.wait()
+        deleted.append(name)
 
-    deleted = []
-
-    async def delete_robot_controller(controller_id):
-        deleted.append(controller_id)
-
-    nova_ = SimpleNamespace(
-        cell=lambda: SimpleNamespace(delete_robot_controller=delete_robot_controller)
+    return SimpleNamespace(
+        cell=lambda: SimpleNamespace(
+            ensure_controller=ensure_controller, delete_robot_controller=delete_robot_controller
+        )
     )
-    preconditions = nova.ProgramPreconditions(controllers=[], cleanup_controllers=True)
-    _acquire_controllers(["shared-ctrl"])  # run A
-    _acquire_controllers(["shared-ctrl"])  # run B
 
-    await _cleanup_preconditions(nova_, preconditions, ["shared-ctrl"])  # A ends
+
+def _preconditions(cleanup: bool) -> nova.ProgramPreconditions:
+    return nova.ProgramPreconditions(
+        controllers=[
+            virtual_controller(
+                name="shared-ctrl", manufacturer=api.models.Manufacturer.UNIVERSALROBOTS
+            )
+        ],
+        cleanup_controllers=cleanup,
+    )
+
+
+@pytest.mark.parametrize("cleanup_first, cleanup_last", [(True, True), (True, False)])
+async def test_last_run_deletes_shared_controller_if_any_run_asked(cleanup_first, cleanup_last):
+    ensured, deleted = [], []
+    nova_ = _fake_nova(ensured, deleted)
+    first, last = _preconditions(cleanup_first), _preconditions(cleanup_last)
+    ids_first = await _ensure_preconditions(nova_, first)
+    ids_last = await _ensure_preconditions(nova_, last)
+
+    await _cleanup_preconditions(nova_, first, ids_first)
     assert deleted == []
-    await _cleanup_preconditions(nova_, preconditions, ["shared-ctrl"])  # B ends
+    await _cleanup_preconditions(nova_, last, ids_last)
     assert deleted == ["shared-ctrl"]
+
+
+async def test_ensure_waits_for_a_pending_delete_of_the_controller():
+    ensured, deleted = [], []
+    delete_started, delete_done = asyncio.Event(), asyncio.Event()
+    nova_ = _fake_nova(ensured, deleted, delete_started, delete_done)
+    preconditions = _preconditions(cleanup=True)
+    ids_a = await _ensure_preconditions(nova_, preconditions)
+
+    cleanup_a = asyncio.create_task(_cleanup_preconditions(nova_, preconditions, ids_a))
+    await delete_started.wait()
+    ensure_b = asyncio.create_task(_ensure_preconditions(nova_, preconditions))
+    await asyncio.sleep(0.3)
+    assert ensured == ["shared-ctrl"]  # run B has not ensured while A deletes
+
+    delete_done.set()
+    ids_b = await ensure_b
+    await cleanup_a
+    assert ensured == ["shared-ctrl", "shared-ctrl"]
+    assert deleted == ["shared-ctrl"]
+    await _cleanup_preconditions(nova_, preconditions, ids_b)
+    assert deleted == ["shared-ctrl", "shared-ctrl"]
+
+
+async def test_cancelled_release_frees_all_controllers():
+    ensured, deleted = [], []
+    nova_ = _fake_nova(ensured, deleted)
+    preconditions = nova.ProgramPreconditions(
+        controllers=[
+            virtual_controller(name=name, manufacturer=api.models.Manufacturer.UNIVERSALROBOTS)
+            for name in ("ctrl-a", "ctrl-b")
+        ],
+        cleanup_controllers=True,
+    )
+    ids = await _ensure_preconditions(nova_, preconditions)
+
+    with anyio.CancelScope() as scope:
+        scope.cancel()
+        await _cleanup_preconditions(nova_, preconditions, ids)
+
+    with anyio.fail_after(2):  # a stuck claim would wait forever
+        ids = await _ensure_preconditions(nova_, preconditions)
+    await _cleanup_preconditions(nova_, preconditions, ids)
+    assert sorted(deleted) == ["ctrl-a", "ctrl-b"]
+
+
+class _FailingRobotCell(SimulatedRobotCell):
+    async def __aenter__(self):
+        raise RuntimeError("cannot open robot cell")
+
+
+def test_log_sink_is_removed_when_run_fails_before_the_program():
+    handlers_before = set(logger._core.handlers)  # type: ignore[attr-defined]
+    runner = PythonProgramRunner(hello_world_program, robot_cell_override=_FailingRobotCell())
+    with pytest.raises(RuntimeError, match="cannot open robot cell"):
+        runner.start(sync=True)
+
+    assert runner.state == api.models.ProgramRunState.FAILED
+    assert set(logger._core.handlers) == handlers_before  # type: ignore[attr-defined]
+    assert "cannot open robot cell" in (runner.program_run.logs or "")
+
+
+def test_captured_stdout_keeps_the_real_streams_attributes():
+    real = sys.stdout
+    with capture_stdout():
+        assert sys.stdout.encoding == real.encoding
+        assert sys.stdout.isatty() == real.isatty()
+    assert sys.stdout is real
+
+
+def _print_from_thread(text: str) -> None:
+    thread = threading.Thread(target=print, args=[text])
+    thread.start()
+    thread.join()
+
+
+def test_prints_from_plain_threads_go_to_the_only_capture():
+    with capture_stdout() as only:
+        _print_from_thread("from a thread")
+    assert "from a thread" in only.getvalue()
+
+    with capture_stdout() as first:
+        with capture_stdout() as second:
+            _print_from_thread("not attributable")
+    assert "not attributable" not in first.getvalue() + second.getvalue()
 
 
 class _PickResult(BaseModel):

@@ -1,7 +1,7 @@
 import io
 import sys
 import threading
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TextIO
@@ -22,26 +22,41 @@ class Tee(io.StringIO):
 
 _stdout_capture: ContextVar[Tee | None] = ContextVar("_stdout_capture", default=None)
 _stdout_lock = threading.Lock()
-_stdout_users = 0
+_stdout_captures: list[Tee] = []
+# The only active capture, if exactly one is active; read without the lock
+_sole_stdout_capture: Tee | None = None
 
 
-class _ContextStdout(io.TextIOBase):
-    """Process-wide stdout that writes to the capture of the current context, if any."""
+class _ContextStdout:
+    """Process-wide stdout that writes to the capture of the current context, if any.
+
+    Writes from a context without a capture, e.g. a plain `threading.Thread` started by a
+    program, go to the capture only while it is the only one. Every other attribute
+    (`encoding`, `isatty()`, `fileno()`, ...) is the real stream's.
+    """
 
     def __init__(self, fallback: TextIO) -> None:
         self.fallback = fallback
 
     def _target(self) -> TextIO:
-        return _stdout_capture.get() or self.fallback
+        return _stdout_capture.get() or _sole_stdout_capture or self.fallback
 
     def write(self, string: str) -> int:
         return self._target().write(string)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        self._target().writelines(lines)
 
     def flush(self) -> None:
         self._target().flush()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.fallback, name)
+
+
+def _set_sole_stdout_capture() -> None:
+    global _sole_stdout_capture
+    _sole_stdout_capture = _stdout_captures[0] if len(_stdout_captures) == 1 else None
 
 
 @contextmanager
@@ -51,21 +66,22 @@ def capture_stdout() -> Iterator[Tee]:
     Unlike `contextlib.redirect_stdout`, captures of runs that overlap in different threads
     stay separate, and `sys.stdout` is restored once the last capture ends.
     """
-    global _stdout_users
     with _stdout_lock:
         # Someone else (e.g. pytest) may have replaced sys.stdout since the last capture began.
         if not isinstance(sys.stdout, _ContextStdout):
             sys.stdout = _ContextStdout(sys.stdout)
-        _stdout_users += 1
         tee = Tee(sys.stdout.fallback)
+        _stdout_captures.append(tee)
+        _set_sole_stdout_capture()
     token = _stdout_capture.set(tee)
     try:
         yield tee
     finally:
         _stdout_capture.reset(token)
         with _stdout_lock:
-            _stdout_users -= 1
-            if _stdout_users == 0 and isinstance(sys.stdout, _ContextStdout):
+            _stdout_captures.remove(tee)
+            _set_sole_stdout_capture()
+            if not _stdout_captures and isinstance(sys.stdout, _ContextStdout):
                 sys.stdout = sys.stdout.fallback
 
 

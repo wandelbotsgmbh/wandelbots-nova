@@ -262,6 +262,10 @@ program's run, and shutting the app down stops all runs.
 Programs that run at the same time share the cell, so make sure they do not drive the same
 motion group at once.
 
+While several programs run, a run's `stdout` and `logs` contain what its program prints and
+logs, also from `asyncio.to_thread`. Output from a plain `threading.Thread` or from
+`loop.run_in_executor` cannot be told apart and appears only in the app's own output.
+
 ## 6. Deploy to a NOVA instance
 
 Build, push, and install the app onto your instance:

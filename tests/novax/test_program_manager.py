@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 
@@ -344,3 +345,54 @@ async def test_stop_all_programs_continues_after_a_failing_stop(monkeypatch):
 
     assert runner_b.state == api.models.ProgramRunState.STOPPED
     assert manager.running_programs == []
+
+
+@pytest.mark.asyncio
+async def test_stop_program_does_not_block_the_event_loop(monkeypatch):
+    manager = ProgramManager(robot_cell_override=SimulatedRobotCell())
+    manager.register_program(wait_a)
+    await manager.start_program("wait_a", inputs={"seconds": 30})
+    runner = manager._runners["wait_a"]
+    join = runner.join
+
+    def slow_join():
+        time.sleep(0.5)  # e.g. a long teardown
+        join()
+
+    monkeypatch.setattr(runner, "join", slow_join)
+    ticks = 0
+
+    async def tick():
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0.05)
+
+    ticker = asyncio.create_task(tick())
+    await manager.stop_program("wait_a")
+    ticker.cancel()
+
+    assert ticks >= 5
+    assert runner.state == api.models.ProgramRunState.STOPPED
+
+
+class _SlowToOpenRobotCell(SimulatedRobotCell):
+    async def __aenter__(self):
+        await asyncio.sleep(30)
+        return await super().__aenter__()
+
+
+@pytest.mark.asyncio
+async def test_program_stopped_while_preparing_can_start_again():
+    manager = ProgramManager(robot_cell_override=_SlowToOpenRobotCell())
+    manager.register_program(wait_a)
+    await manager.start_program("wait_a", inputs={"seconds": 0})
+    runner = manager._runners["wait_a"]
+    await asyncio.sleep(0.3)
+
+    await manager.stop_program("wait_a")
+
+    assert runner.state == api.models.ProgramRunState.STOPPED
+    assert manager.running_programs == []
+    await manager.start_program("wait_a", inputs={"seconds": 0})
+    await manager.stop_program("wait_a")
