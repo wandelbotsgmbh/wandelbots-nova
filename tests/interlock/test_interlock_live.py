@@ -24,7 +24,7 @@ import socket
 import subprocess
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator
 
 import nats
 import pytest
@@ -57,7 +57,7 @@ def _free_port() -> int:
 
 
 @contextlib.contextmanager
-def _nats_server(*args: str) -> Iterator[str]:
+def _nats_server(*args: str) -> Generator[str, None, None]:
     """A throwaway nats-server started with *args*; yields its URL."""
     assert NATS_SERVER is not None
     port = _free_port()

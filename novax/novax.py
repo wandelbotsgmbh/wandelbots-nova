@@ -4,7 +4,7 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import ModuleType
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncGenerator, Optional
 
 from fastapi import APIRouter, FastAPI
 
@@ -138,7 +138,7 @@ class Novax:
         self._program_manager.deregister_program(program_id)
 
     @asynccontextmanager
-    async def program_store_lifespan(self, router: APIRouter) -> AsyncIterator[None]:
+    async def program_store_lifespan(self, router: APIRouter) -> AsyncGenerator[None, None]:
         """
         Lifespan context manager for FastAPI application lifecycle.
         Handles startup and shutdown events.

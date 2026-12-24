@@ -47,7 +47,7 @@ from novapolicy.transport.session import MIN_LEAD_MS, ActionChunkSession, _Playb
 from novapolicy.types import ActionChunkConfig, JoggingNotSupportedError, MotionError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
+    from collections.abc import AsyncGenerator, Callable, Generator, Sequence
     from typing import Any
 
 _SESSION = "novapolicy.transport.session"
@@ -254,7 +254,7 @@ def _build_session(
 
 
 @contextlib.contextmanager
-def _built(**kwargs: Any) -> Iterator[tuple[ActionChunkSession, FakeJoggingServer]]:
+def _built(**kwargs: Any) -> Generator[tuple[ActionChunkSession, FakeJoggingServer], None, None]:
     """``_build_session(**kwargs)``, with its SDK patches undone afterwards."""
     session, server = _build_session(**kwargs)
     try:
@@ -267,7 +267,7 @@ def _built(**kwargs: Any) -> Iterator[tuple[ActionChunkSession, FakeJoggingServe
 @contextlib.asynccontextmanager
 async def _started(
     *, ready: bool = True, **kwargs: Any
-) -> AsyncIterator[tuple[ActionChunkSession, FakeJoggingServer]]:
+) -> AsyncGenerator[tuple[ActionChunkSession, FakeJoggingServer], None]:
     """A built session, started (and ready unless ``ready=False``), stopped even on failure."""
     with _built(**kwargs) as (session, server):
         try:

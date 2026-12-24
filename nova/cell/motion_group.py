@@ -512,7 +512,7 @@ class MotionGroup(AbstractRobot):
                 external_tool_coordinate_system=resolved_external_tool_coordinate_system,
             ),
         )
-        return response.joints  # ty: ignore[invalid-return-type]
+        return response.joints  # ty: ignore[invalid-explicit-return]
 
     async def forward_kinematics(
         self,
@@ -657,7 +657,7 @@ class MotionGroup(AbstractRobot):
                 raise ValueError("No motion to stop")
             # FIXME: `motion_api` does not exist on ApiGateway in the v2 API, so this
             # call raises AttributeError if reached. Tracked by the TODO above.
-            await self._api_client.motion_api.stop_execution(  # ty: ignore[unresolved-attribute]
+            await self._api_client.motion_api.stop_execution(  # ty: ignore[missing-attribute]
                 cell=self._cell, motion=self._current_motion
             )
             logger.debug(f"Motion {self.current_motion} stopped.")

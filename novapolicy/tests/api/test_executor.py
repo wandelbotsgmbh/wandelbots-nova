@@ -10,7 +10,7 @@ robot in a unit test. Nothing reaches into the executor's private fields.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Generator, Iterator
 import contextlib
 from dataclasses import dataclass
 import gc
@@ -214,7 +214,7 @@ def _disable_rerun() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _patched_robot(**session_class: object) -> Iterator[MagicMock]:
+def _patched_robot(**session_class: object) -> Generator[MagicMock, None, None]:
     """Patch the executor's robot transport (configured by ``session_class``) and e-stop
     monitor; yields the e-stop monitor."""
     estop = MagicMock(start=AsyncMock(), stop=AsyncMock(), error=None)

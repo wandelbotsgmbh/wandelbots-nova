@@ -35,7 +35,7 @@ class TestViewerBaseClass:
     def test_viewer_is_abstract(self):
         """Viewer should be abstract and not instantiable."""
         with pytest.raises(TypeError):
-            Viewer()
+            Viewer()  # ty: ignore[abstract-class-instantiation]
 
     def test_viewer_has_required_methods(self):
         """Viewer should define required abstract methods."""

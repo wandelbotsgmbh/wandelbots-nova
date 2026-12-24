@@ -15,7 +15,7 @@ app = "app.register_programs:main"
 
 [dependency-groups]
 dev = [
-    "ruff>=0.16.8",
+    "ruff>=0.17.6",
     # Enables fast file watching for `uvicorn --reload` (Skaffold hot-reload loop).
     "watchfiles>=0.24",
 ]
