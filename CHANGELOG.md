@@ -1,6 +1,19 @@
 # CHANGELOG
 
 
+## [7.0.1](https://github.com/wandelbotsgmbh/wandelbots-nova/compare/v7.0.0...v7.0.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **deps-dev:** bump cross-spawn from 7.0.6 to 7.1.2 in the npm_and_yarn group across 1 directory ([#601](https://github.com/wandelbotsgmbh/wandelbots-nova/issues/601)) ([8387dd1](https://github.com/wandelbotsgmbh/wandelbots-nova/commit/8387dd1fb2462e13366101d4bce61c3a887cc7ee))
+* **deps:** bump rerun-sdk from 0.43.2 to 0.45.0 in the rerun group across 1 directory ([#594](https://github.com/wandelbotsgmbh/wandelbots-nova/issues/594)) ([6df533c](https://github.com/wandelbotsgmbh/wandelbots-nova/commit/6df533cf2e674610959ddea20a101c4bad3c2fae))
+
+
+### Chores
+
+* **deps-dev:** bump the lint-tools group across 2 directories with 2 updates ([#604](https://github.com/wandelbotsgmbh/wandelbots-nova/issues/604)) ([0c89eac](https://github.com/wandelbotsgmbh/wandelbots-nova/commit/0c89eac1763095c7b8083ed54ad6b2a9b4d9b540))
+
 ## [7.0.0](https://github.com/wandelbotsgmbh/wandelbots-nova/compare/v6.1.0...v7.0.0) (2026-12-11)
 
 
