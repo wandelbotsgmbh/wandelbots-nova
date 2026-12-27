@@ -6,6 +6,8 @@ import logging
 from typing import TYPE_CHECKING, Sequence, cast
 
 if TYPE_CHECKING:
+    import rerun as rr
+
     from nova import api
     from nova.actions import Action
     from nova.cell.motion_group import MotionGroup
@@ -52,6 +54,11 @@ class Rerun(Viewer):
                 }
             )
         )
+
+        # Your own recording stream: the Rerun app, another Rerun instance, a file
+        recording = rr.RecordingStream("my-app")
+        recording.connect_grpc("rerun+http://rerun-host:9876/proxy")
+        @nova.program(viewer=nova.viewers.Rerun(recording=recording))
     """
 
     def __init__(
@@ -66,13 +73,16 @@ class Rerun(Viewer):
         tcp_tools: dict[str, str] | None = None,
         trajectory_sample_interval_ms: float = 50.0,
         wall_clock: bool = False,
+        recording: rr.RecordingStream | None = None,
     ) -> None:
         """
         Initialize the Rerun viewer.
 
         Args:
-            application_id: Optional application ID for the rerun recording
-            spawn: Whether to spawn a rerun viewer process automatically
+            application_id: Optional application ID for the rerun recording. Not allowed
+                with *recording*.
+            spawn: Whether to spawn a rerun viewer process automatically. Ignored with
+                *recording*.
             show_safety_zones: Whether to visualize safety zones for motion groups
             show_collision_scenes: Whether to show collision scenes
             show_collision_link_chain: Whether to show robot collision mesh geometry
@@ -88,8 +98,16 @@ class Rerun(Viewer):
                 The default drops the time a robot spent waiting (for a lock, a signal, another
                 robot), so robots that took turns in reality replay as moving at the same time.
                 Enable this for multi-robot coordination programs. (default: False)
+            recording: Recording stream, set up by you, that receives the whole
+                visualization (``rr.RecordingStream`` with a spawned viewer, a gRPC
+                connection, a file or memory). The viewer uses it as it is and also
+                visualizes runs started through the operator into it. Without it, the
+                bridge sets up its own connection from the environment, as before.
         """
+        if recording is not None and application_id is not None:
+            raise ValueError("application_id can't be set together with recording")
         self.application_id: str | None = application_id
+        self.recording: rr.RecordingStream | None = recording
         self.spawn: bool = spawn
         self.show_safety_zones: bool = show_safety_zones
         self.show_collision_scenes: bool = show_collision_scenes
@@ -111,11 +129,12 @@ class Rerun(Viewer):
     def configure(self, nova: Nova) -> None:
         """Configure rerun integration for program execution."""
         # Skip Rerun viewer entirely when running via operator/novax
-        # to minimize overhead - Rerun is only for local debugging
+        # to minimize overhead - Rerun is only for local debugging,
+        # unless the programmer chose a recording stream to visualize into
         try:
             from nova.program.runner import is_operator_execution_var
 
-            if is_operator_execution_var.get(False):
+            if is_operator_execution_var.get(False) and self.recording is None:
                 logger.debug("Skipping Rerun viewer configuration - running via operator/novax")
                 return
         except (ImportError, LookupError):
@@ -144,6 +163,7 @@ class Rerun(Viewer):
                 show_collision_tool=self.show_collision_tool,
                 show_safety_link_chain=self.show_safety_link_chain,
                 wall_clock=self.wall_clock,
+                recording=self.recording,
             )
             self._bridge = cast(NovaRerunBridgeProtocol, bridge)
         except ImportError:
@@ -350,7 +370,11 @@ class Rerun(Viewer):
             import rerun as rr
 
             error_message = f"Planning failed: {type(error).__name__}: {str(error)}"
-            rr.log("planning/errors", rr.TextLog(error_message, level=rr.TextLogLevel.ERROR))
+            rr.log(
+                "planning/errors",
+                rr.TextLog(error_message, level=rr.TextLogLevel.ERROR),
+                recording=self.recording,
+            )
 
             # Log collision scenes from actions if configured (they might be relevant to the failure)
             if self.show_collision_scenes:

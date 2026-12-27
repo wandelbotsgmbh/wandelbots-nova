@@ -18,11 +18,16 @@ def get_blueprint(motion_group_list: list[str]) -> rrb.Blueprint:
     )
 
 
-def send_blueprint(motion_group_list: list[str], include_coordinate_system: bool = True) -> None:
+def send_blueprint(
+    motion_group_list: list[str],
+    include_coordinate_system: bool = True,
+    recording: rr.RecordingStream | None = None,
+) -> None:
     """Send blueprint with 3D view.
 
     Args:
         motion_group_list: List of motion group names
         include_coordinate_system: Currently unused flag to align with caller expectations.
+        recording: Recording stream to send it to; the global one by default.
     """
-    rr.send_blueprint(get_blueprint(motion_group_list))
+    rr.send_blueprint(get_blueprint(motion_group_list), recording=recording)

@@ -20,6 +20,7 @@ from nova_rerun_bridge.blueprint import send_blueprint
 from nova_rerun_bridge.collision_scene import log_collision_setups
 from nova_rerun_bridge.consts import TIME_INTERVAL_NAME
 from nova_rerun_bridge.helper_scripts.code_server_helpers import get_rerun_address
+from nova_rerun_bridge.robot_visualizer import RobotVisualizer
 from nova_rerun_bridge.safety_zones import log_safety_zones
 from nova_rerun_bridge.stream_state import stream_motion_group
 from nova_rerun_bridge.trajectory import (
@@ -48,6 +49,18 @@ def _resolve_show_collision(
     return bool(link_chain or tool)
 
 
+class _RecordingLoggingHandler(rr.LoggingHandler):
+    """``rr.LoggingHandler`` that writes to one recording, not the global one."""
+
+    def __init__(self, path_prefix: str, recording: rr.RecordingStream) -> None:
+        super().__init__(path_prefix)
+        self.recording = recording
+
+    def emit(self, record) -> None:
+        with self.recording:
+            super().emit(record)
+
+
 class NovaRerunBridge:
     """Bridge between Nova and Rerun for visualization.
 
@@ -60,6 +73,9 @@ class NovaRerunBridge:
     Args:
         nova (Nova): Instance of Nova client
         spawn (bool, optional): Whether to spawn Rerun viewer. Defaults to True.
+            Ignored with *recording*.
+        recording_id (str, optional): Recording id of the connection the bridge
+            sets up. Defaults to ``nova_<timestamp>``. Not allowed with *recording*.
         state_sample_interval_ms: Target interval between live robot-state samples.
         wall_clock (bool, optional): Place each trajectory on the timeline at the
             real elapsed time since this bridge was created instead of directly
@@ -68,6 +84,13 @@ class NovaRerunBridge:
             spent waiting, so two robots that took turns in reality replay as
             moving simultaneously. Use wall-clock timing for programs whose point
             is the coordination between robots. Defaults to False.
+        recording (rr.RecordingStream, optional): Recording stream that receives
+            everything the bridge logs, set up by the caller (spawn, connect,
+            save, memory). The bridge uses it as it is: it sets up no connection
+            of its own, doesn't make it the global recording and leaves it open
+            when closed. Without it, the bridge initializes the global recording
+            from the environment: saved to ``nova.rrd`` behind the VS Code proxy,
+            else a spawned viewer unless *spawn* is off or it runs in CI.
     """
 
     def __init__(
@@ -82,9 +105,14 @@ class NovaRerunBridge:
         state_sample_interval_ms: float = 1000.0 / 30.0,
         tcp_tools: dict[str, str] | None = None,
         wall_clock: bool = False,
+        recording: rr.RecordingStream | None = None,
     ) -> None:
+        if recording is not None and recording_id is not None:
+            raise ValueError("recording_id can't be set together with recording")
         # Store the Nova instance for API calls
         self.nova = nova
+        self.recording = recording
+        """The caller's recording stream; ``None`` logs to the global one."""
         self.tcp_tools: dict[str, str] = tcp_tools or {}
         """Tool mesh per TCP id, exported onto that TCP's frame in the URDF so
         the tool rides the robot instead of being drawn beside it."""
@@ -92,6 +120,8 @@ class NovaRerunBridge:
         # Timing per motion group: one clock each, so plans logged one after
         # another line up instead of landing on top of each other.
         self._timeline = MotionGroupTimeline()
+        # Robot visualizers per motion group, bound to this bridge's recording.
+        self._visualizers: dict[str, RobotVisualizer] = {}
         # Wall-clock mode: trajectories start at the real elapsed time instead
         self.wall_clock = wall_clock
         self._wall_clock_origin = time.monotonic()
@@ -107,6 +137,11 @@ class NovaRerunBridge:
         self.state_sample_interval_ms = state_sample_interval_ms
 
         self._log_sink_id: int | None = None
+        if recording is not None:
+            # The caller owns the stream and its sinks: only attach loguru to it.
+            self._log_sink_id = logger.add(sink=_RecordingLoggingHandler("logs/handler", recording))
+            return
+
         recording_id = recording_id or f"nova_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
         # In CI/GitHub Actions we should never attempt to spawn/connect the Rerun viewer.
@@ -165,10 +200,10 @@ class NovaRerunBridge:
             for motion_group in await controller.motion_groups():
                 motion_groups.append(motion_group.id)
 
-        rr.reset_time()
-        rr.set_time(TIME_INTERVAL_NAME, duration=0)
+        rr.reset_time(recording=self.recording)
+        rr.set_time(TIME_INTERVAL_NAME, duration=0, recording=self.recording)
 
-        send_blueprint(motion_groups, True)
+        send_blueprint(motion_groups, True, recording=self.recording)
         self.log_coordinate_system()
 
     def log_coordinate_system(self) -> None:
@@ -203,6 +238,7 @@ class NovaRerunBridge:
                 radii=rr.Radius.ui_points([5.0]),
             ),
             static=True,
+            recording=self.recording,
         )
 
     def log_collision_setups(
@@ -214,7 +250,7 @@ class NovaRerunBridge:
         #         cell=self.nova.cell()._cell_id
         #     )
         # )
-        log_collision_setups(collision_setups)
+        log_collision_setups(collision_setups, recording=self.recording)
         return collision_setups
 
     async def log_collision_setup(self, setup_id: str) -> dict[str, api.models.CollisionSetup]:
@@ -235,16 +271,18 @@ class NovaRerunBridge:
         if setup_id not in collision_setups:
             raise ValueError(f"Collision setup with ID {setup_id} not found")
 
-        log_collision_setups({setup_id: collision_setups[setup_id]})
+        log_collision_setups({setup_id: collision_setups[setup_id]}, recording=self.recording)
         return {setup_id: collision_setups[setup_id]}
 
     async def log_safety_zones(self, motion_group: MotionGroup) -> None:
-        rr.reset_time()
-        rr.set_time(TIME_INTERVAL_NAME, duration=0)
+        rr.reset_time(recording=self.recording)
+        rr.set_time(TIME_INTERVAL_NAME, duration=0, recording=self.recording)
 
         motion_group_description = await motion_group.get_description()
         log_safety_zones(
-            motion_group_id=motion_group.id, motion_group_description=motion_group_description
+            motion_group_id=motion_group.id,
+            motion_group_description=motion_group_description,
+            recording=self.recording,
         )
 
     async def log_motion(
@@ -288,6 +326,8 @@ class NovaRerunBridge:
                 tool_asset=tool_asset,
                 tool_assets=self.tcp_tools or None,
                 timeline=self._timeline,
+                visualizers=self._visualizers,
+                recording=self.recording,
                 show_safety_link_chain=self.show_safety_link_chain,
                 show_collision=self.show_collision,
             )
@@ -384,6 +424,7 @@ class NovaRerunBridge:
                         labels=["Out of Workspace"],
                     ),
                     static=True,
+                    recording=self.recording,
                 )
 
         if isinstance(error_feedback.error_feedback, api.models.FeedbackCollision):
@@ -417,6 +458,7 @@ class NovaRerunBridge:
                         colors=[(255, 0, 0, 255)],
                     ),
                     static=True,
+                    recording=self.recording,
                 )
 
                 rr.log(
@@ -427,6 +469,7 @@ class NovaRerunBridge:
                         colors=[(0, 0, 255, 255)],
                     ),
                     static=True,
+                    recording=self.recording,
                 )
 
                 # Log normal vector as arrow
@@ -444,6 +487,7 @@ class NovaRerunBridge:
                         colors=[(255, 255, 0, 255)],
                     ),
                     static=True,
+                    recording=self.recording,
                 )
 
     async def start_streaming(self, motion_group: MotionGroup) -> None:
@@ -460,6 +504,7 @@ class NovaRerunBridge:
                 target_frequency=1000.0 / self.state_sample_interval_ms,
                 show_collision=self.show_collision,
                 tool_assets=self.tcp_tools or None,
+                recording=self.recording,
             )
         )
         self._streaming_tasks[motion_group] = task
@@ -499,8 +544,17 @@ class NovaRerunBridge:
             )
             + f" | pose [deg]: {detail}"
         )
-        rr.log("logs/motion", rr.TextLog(message, level=rr.TextLogLevel.ERROR))
-        rr.log("motion/errors/FeedbackJointLimitExceeded", rr.TextDocument(message), static=True)
+        rr.log(
+            "logs/motion",
+            rr.TextLog(message, level=rr.TextLogLevel.ERROR),
+            recording=self.recording,
+        )
+        rr.log(
+            "motion/errors/FeedbackJointLimitExceeded",
+            rr.TextDocument(message),
+            static=True,
+            recording=self.recording,
+        )
         logger.error(message)
 
     async def log_actions(
@@ -529,15 +583,15 @@ class NovaRerunBridge:
         Raises:
             ValueError: If no actions are provided
         """
-        rr.reset_time()
+        rr.reset_time(recording=self.recording)
 
         # Use motion group specific timing if available
         if motion_group is not None:
             motion_group_time = self._timeline.times.get(motion_group.id, 0.0)
-            rr.set_time(TIME_INTERVAL_NAME, duration=motion_group_time)
+            rr.set_time(TIME_INTERVAL_NAME, duration=motion_group_time, recording=self.recording)
         else:
             # Fallback to time 0 if no motion group provided
-            rr.set_time(TIME_INTERVAL_NAME, duration=0.0)
+            rr.set_time(TIME_INTERVAL_NAME, duration=0.0, recording=self.recording)
 
         if not isinstance(actions, list):
             actions = [actions]
@@ -633,10 +687,15 @@ class NovaRerunBridge:
         # robot draws every action marker down at the world origin instead of at
         # the arm it belongs to.
         if positions and motion_group is not None:
-            transform, anchor = robot_frame(motion_group.id, last_joints)
+            transform, anchor = robot_frame(motion_group.id, last_joints, self._visualizers)
             positions = place_points(positions, transform)
             if anchor:
-                rr.log(entity_path, rr.CoordinateFrame(frame=anchor), static=True)
+                rr.log(
+                    entity_path,
+                    rr.CoordinateFrame(frame=anchor),
+                    static=True,
+                    recording=self.recording,
+                )
 
         # Log all positions with labels and colors
         if positions:
@@ -653,6 +712,7 @@ class NovaRerunBridge:
                     radii=rr.Radius.ui_points([8.0]),
                 ),
                 static=True,
+                recording=self.recording,
             )
 
             # Log connections between consecutive actions if show_connection is True
@@ -669,6 +729,7 @@ class NovaRerunBridge:
                         radii=rr.Radius.ui_points([2.0]),
                     ),
                     static=True,
+                    recording=self.recording,
                 )
 
     async def _joint_to_pose(

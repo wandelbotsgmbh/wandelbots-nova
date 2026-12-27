@@ -58,8 +58,27 @@ class TestNovaRerunBridgeInit:
         # Should call rr.init with custom recording ID when spawn=True
         mock_rr.init.assert_called_once()
         args, kwargs = mock_rr.init.call_args
+        assert kwargs.get("application_id") == "nova"
         assert kwargs.get("recording_id") == custom_id
         assert kwargs.get("spawn") is True
+
+    @patch("nova_rerun_bridge.nova_rerun_bridge.rr")
+    @patch("nova_rerun_bridge.nova_rerun_bridge.logger")
+    @patch("nova_rerun_bridge.nova_rerun_bridge.os.environ", {"CI": "true"})
+    def test_ci_spawns_no_viewer(self, mock_logger, mock_rr):
+        NovaRerunBridge(Mock(), spawn=True)
+
+        mock_rr.init.assert_not_called()
+
+    @patch("nova_rerun_bridge.nova_rerun_bridge.rr")
+    @patch("nova_rerun_bridge.nova_rerun_bridge.logger")
+    @patch(
+        "nova_rerun_bridge.nova_rerun_bridge.os.environ", {"CI": "true", "NOVA_RERUN_SPAWN": "1"}
+    )
+    def test_ci_spawns_a_viewer_when_asked_to(self, mock_logger, mock_rr):
+        NovaRerunBridge(Mock(), spawn=True)
+
+        assert mock_rr.init.call_args.kwargs.get("spawn") is True
 
     @pytest.mark.parametrize("interval_ms", [0.0, -1.0, float("inf"), float("nan")])
     @patch("nova_rerun_bridge.nova_rerun_bridge.rr")
@@ -98,7 +117,7 @@ class TestSetupBlueprint:
             await bridge.setup_blueprint()
 
             # Should send blueprint with motion groups
-            mock_send.assert_called_once_with(["test_group"], True)
+            mock_send.assert_called_once_with(["test_group"], True, recording=None)
             mock_log_coord.assert_called_once()
 
     @pytest.mark.asyncio
@@ -153,7 +172,7 @@ class TestSetupBlueprint:
             await bridge.setup_blueprint()
 
             # Should send blueprint with all motion groups
-            mock_send.assert_called_once_with(["group1", "group2", "group3"], True)
+            mock_send.assert_called_once_with(["group1", "group2", "group3"], True, recording=None)
 
 
 class TestStateStreaming:
@@ -181,6 +200,7 @@ class TestStateStreaming:
             target_frequency=100.0,
             show_collision=False,
             tool_assets=None,
+            recording=None,
         )
 
 
@@ -210,7 +230,7 @@ class TestCollisionSetups:
         ):
             bridge = NovaRerunBridge(mock_nova, spawn=False)
             result = bridge.log_collision_setups(collision_setups=mock_collision_setups)
-            mock_log.assert_called_once_with(mock_collision_setups)
+            mock_log.assert_called_once_with(mock_collision_setups, recording=None)
             assert result == mock_collision_setups
 
     @pytest.mark.asyncio
@@ -242,7 +262,7 @@ class TestCollisionSetups:
 
             # Should log only the specific setup
             expected_setup = {"setup1": {"data": "setup1_data"}}
-            mock_log.assert_called_once_with(expected_setup)
+            mock_log.assert_called_once_with(expected_setup, recording=None)
             assert result == expected_setup
 
     @pytest.mark.asyncio
@@ -297,7 +317,9 @@ class TestSafetyZones:
             mock_rr.reset_time.assert_called_once()
             mock_rr.set_time.assert_called_once()
             mock_log.assert_called_once_with(
-                motion_group_id="test_group", motion_group_description=mock_motion_group_description
+                motion_group_id="test_group",
+                motion_group_description=mock_motion_group_description,
+                recording=None,
             )
 
     def test_log_safety_zones_direct(self):

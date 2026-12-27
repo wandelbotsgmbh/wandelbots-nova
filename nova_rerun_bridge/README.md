@@ -44,6 +44,38 @@ await bridge.setup_blueprint()
 await bridge.log_trajectory(joint_trajectory, tcp, motion_group)
 ```
 
+## 📡 Choose where the visualization goes
+
+Without further arguments the bridge sets up the connection itself: it saves
+to `nova.rrd` behind the VS Code proxy and otherwise spawns a local viewer (not
+in CI, unless `NOVA_RERUN_SPAWN=1`). To send it somewhere else, such as the
+Rerun app in your cell, another Rerun instance, a file or memory, create a
+[recording stream](https://rerun.io/docs/reference/sdk/operating-modes) and pass
+it in:
+
+```python
+import rerun as rr
+
+recording = rr.RecordingStream("my-app")
+# or recording.save(...), .spawn(), .memory_recording()
+recording.connect_grpc("rerun+http://rerun-host:9876/proxy")
+
+bridge = NovaRerunBridge(nova, recording=recording)
+
+
+# The same for a program
+@nova.program(viewer=nova.viewers.Rerun(recording=recording))
+async def main(ctx: nova.ProgramContext): ...
+```
+
+Everything the bridge logs, its log lines included, then goes into that stream
+and nowhere else. The stream stays yours: the bridge doesn't make it the global
+recording, connects nothing else and leaves it open when it closes. Log your own
+entities with `rr.log(..., recording=recording)`. `recording_id` (bridge) and
+`application_id` (viewer) can't be combined with `recording`, and `spawn` is
+ignored then. A viewer with a recording also visualizes runs started through
+the operator, which a viewer without one skips.
+
 # ✨ Features
 
 - 🤖 Real-time 3D robot visualization (see a [list](https://wandelbotsgmbh.github.io/wandelbots-js-react-components/?path=/story/3d-view-robot-supported-models) of supported robots)

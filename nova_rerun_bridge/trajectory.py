@@ -71,16 +71,21 @@ def place_points(points: list, transform) -> list:
     return placed.tolist()
 
 
-def robot_frame(motion_group_id: str, joints: Sequence[float] | None = None):
+def robot_frame(
+    motion_group_id: str,
+    joints: Sequence[float] | None = None,
+    visualizers: dict[str, RobotVisualizer] | None = None,
+):
     """``(transform, anchor)`` for drawing reported poses of one motion group.
 
     A pose reported for a motion group is relative to whatever that motion group
     is mounted on, so anything drawn from one has to be moved into the robot's
     frame and joined to its frame graph — an entity outside that graph is not
     drawn at all. Returns ``(None, None)`` before the motion group has a
-    visualizer, i.e. before anything has been logged for it.
+    visualizer in *visualizers* (the shared cache by default), i.e. before
+    anything has been logged for it.
     """
-    visualizer = _visualizer_cache.get(motion_group_id)
+    visualizer = (_visualizer_cache if visualizers is None else visualizers).get(motion_group_id)
     if visualizer is None:
         return None, None
     pose = {motion_group_id: list(joints)} if joints else {}
@@ -97,6 +102,8 @@ async def log_motion(
     tool_asset: str | None = None,
     tool_assets: dict[str, str] | None = None,
     timeline: MotionGroupTimeline | None = None,
+    visualizers: dict[str, RobotVisualizer] | None = None,
+    recording: rr.RecordingStream | None = None,
     show_safety_link_chain: bool = True,
     show_collision: bool | None = False,
     show_collision_link_chain: bool | None = None,
@@ -118,6 +125,10 @@ async def log_motion(
         timeline: The motion group clocks to read and advance; a caller that
             logs through :class:`~nova_rerun_bridge.NovaRerunBridge` shares its
             one, so the bridge's own accessors see the same times
+        visualizers: The robot visualizers per motion group to reuse and fill;
+            the shared cache by default. A visualizer logs to the recording it
+            was built for, so a caller with its own *recording* brings its own.
+        recording: Recording stream to log to; the global one by default
         tool_asset: Tool mesh for *tcp*, if the caller has one
         tool_assets: Tool meshes per TCP, for a robot with more than one tool.
             Every TCP is its own frame in the URDF, so each mesh rides the arm
@@ -129,6 +140,7 @@ async def log_motion(
         show_collision_tool: Deprecated, use show_collision
     """
     clock = timeline if timeline is not None else _timeline
+    cache = visualizers if visualizers is not None else _visualizer_cache
     time_offset = clock.start(motion_group.id, timing_mode, time_offset)
 
     if show_collision_link_chain is not None or show_collision_tool is not None:
@@ -187,11 +199,11 @@ async def log_motion(
         kinematic_chain_offset=motion_group_description.kinematic_chain_offset,
     )
 
-    rr.reset_time()
-    rr.set_time(TIME_INTERVAL_NAME, duration=time_offset)
+    rr.reset_time(recording=recording)
+    rr.set_time(TIME_INTERVAL_NAME, duration=time_offset, recording=recording)
 
     # Get or create visualizer from cache
-    if motion_group.id not in _visualizer_cache:
+    if motion_group.id not in cache:
         # Build tcp geometries
         tcp_geometries: dict[str, api.models.Collider] = {}
         if motion_group_description.safety_tool_colliders is not None:
@@ -206,11 +218,13 @@ async def log_motion(
 
         # Exported onto the TCP's frame, so the tool rides the arm.
         tools = tool_assets or ({tcp: tool_asset} if tool_asset else None)
-        urdf = await UrdfRobotVisualizer.for_motion_group(motion_group, tool_assets=tools)
+        urdf = await UrdfRobotVisualizer.for_motion_group(
+            motion_group, recording=recording, tool_assets=tools
+        )
         if urdf is not None:
             # Which tool is mounted is not in the URDF; it is in this call.
             urdf.active_tcp = tcp
-        _visualizer_cache[motion_group.id] = RobotVisualizer(
+        cache[motion_group.id] = RobotVisualizer(
             urdf=urdf,
             robot=robot,
             robot_motion_group_id=motion_group.id,
@@ -220,9 +234,10 @@ async def log_motion(
             base_entity_path=f"motion/{motion_group_id}",
             show_safety_link_chain=show_safety_link_chain,
             show_collision=show_collision,
+            recording=recording,
         )
 
-    visualizer = _visualizer_cache[motion_group.id]
+    visualizer = cache[motion_group.id]
     if visualizer.urdf is not None:
         # A later motion may run a different tool; the safety volumes follow it.
         visualizer.urdf.active_tcp = tcp
@@ -236,6 +251,7 @@ async def log_motion(
         robot=robot,
         visualizer=visualizer,
         timer_offset=time_offset,
+        recording=recording,
     )
 
     times = getattr(trajectory, "times", None)
@@ -263,6 +279,7 @@ async def log_trajectory(
     visualizer: RobotVisualizer,
     timer_offset: float,
     tool_asset: str | None = None,
+    recording: rr.RecordingStream | None = None,
 ):
     """
     Process a single trajectory point and log relevant data.
@@ -271,8 +288,8 @@ async def log_trajectory(
     frame in the URDF, which is what makes it ride the robot. Pass it to
     :func:`log_motion`, which exports it there.
     """
-    rr.reset_time()
-    rr.set_time(TIME_INTERVAL_NAME, duration=timer_offset)
+    rr.reset_time(recording=recording)
+    rr.set_time(TIME_INTERVAL_NAME, duration=timer_offset, recording=recording)
 
     times_column = get_times_column(trajectory, timer_offset)
     motion_group_id = motion_group.id
@@ -308,7 +325,7 @@ async def log_trajectory(
     def anchor_to_robot(entity_path: str) -> None:
         """Join the robot's frame graph, so the view keeps this entity."""
         if anchor:
-            rr.log(entity_path, rr.CoordinateFrame(frame=anchor), static=True)
+            rr.log(entity_path, rr.CoordinateFrame(frame=anchor), static=True, recording=recording)
 
     positions = in_robot_frame([[p.position.x, p.position.y, p.position.z] for p in tcp_poses])
 
@@ -316,9 +333,14 @@ async def log_trajectory(
     rr.log(
         f"motion/{motion_group_id}/trajectory",
         rr.LineStrips3D([positions], colors=[[1.0, 1.0, 1.0, 1.0]]),
+        recording=recording,
     )
 
-    rr.log("logs/motion", rr.TextLog(f"{motion_group_id}/{motion_id}", level=rr.TextLogLevel.INFO))
+    rr.log(
+        "logs/motion",
+        rr.TextLog(f"{motion_group_id}/{motion_id}", level=rr.TextLogLevel.INFO),
+        recording=recording,
+    )
 
     # Calculate and log joint positions
     line_segments_batch = []
@@ -331,10 +353,12 @@ async def log_trajectory(
         f"motion/{motion_group_id}/dh_parameters",
         indexes=[times_column],
         columns=rr.LineStrips3D.columns(strips=line_segments_batch),
+        recording=recording,
     )
     rr.log(
         f"motion/{motion_group_id}/dh_parameters",
         rr.LineStrips3D.from_fields(clear_unset=True, colors=[0.5, 0.5, 0.5, 1.0]),
+        recording=recording,
     )
 
     # Log the robot geometries. Naming the motion group matters for a robot the
@@ -350,6 +374,7 @@ async def log_trajectory(
         times_column=times_column,
         positions=positions,
         frame=anchor,
+        recording=recording,
     )
 
 
@@ -360,6 +385,7 @@ def log_tcp_pose(
     tool_asset: str | None = None,
     positions: list | None = None,
     frame: str | None = None,
+    recording: rr.RecordingStream | None = None,
 ):
     """
     Log TCP pose (position + orientation) data.
@@ -382,13 +408,14 @@ def log_tcp_pose(
     # onto the TCP's frame in the URDF, which puts it on the robot.
     tcp_entity_path = f"/motion/{motion_group_id}/tcp_position"
     if frame:
-        rr.log(tcp_entity_path, rr.CoordinateFrame(frame=frame), static=True)
-    rr.log(tcp_entity_path, rr.TransformAxes3D(axis_length=100))
+        rr.log(tcp_entity_path, rr.CoordinateFrame(frame=frame), static=True, recording=recording)
+    rr.log(tcp_entity_path, rr.TransformAxes3D(axis_length=100), recording=recording)
 
     rr.send_columns(
         tcp_entity_path,
         indexes=[times_column],
         columns=rr.Transform3D.columns(translation=positions, quaternion=orientations),
+        recording=recording,
     )
 
 

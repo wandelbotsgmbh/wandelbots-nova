@@ -20,7 +20,9 @@ except ImportError:  # pragma: no cover
 
 
 def log_safety_zones(
-    motion_group_id: str, motion_group_description: api.models.MotionGroupDescription
+    motion_group_id: str,
+    motion_group_description: api.models.MotionGroupDescription,
+    recording: rr.RecordingStream | None = None,
 ) -> None:
     """Log the safety zones the controller reports.
 
@@ -64,9 +66,10 @@ def log_safety_zones(
                     line_segments, radii=rr.Radius.ui_points(0.75), colors=[list(outline_color)]
                 ),
                 static=True,
+                recording=recording,
             )
             if keep_out:
-                log_zone_body(f"{entity_path}/body", polygons)
+                log_zone_body(f"{entity_path}/body", polygons, recording=recording)
 
 
 def encloses_space(polygons: list, flatness: float = 1e-3) -> bool:
@@ -82,7 +85,9 @@ def encloses_space(polygons: list, flatness: float = 1e-3) -> bool:
     return bool(singular[0] > 0 and singular[2] / singular[0] > flatness)
 
 
-def log_zone_body(entity_path: str, polygons: list) -> None:
+def log_zone_body(
+    entity_path: str, polygons: list, recording: rr.RecordingStream | None = None
+) -> None:
     """Fill a zone's outline with a see-through body."""
     try:
         vertices, triangles, normals = HullVisualizer.compute_hull_mesh(polygons)
@@ -98,6 +103,7 @@ def log_zone_body(entity_path: str, polygons: list) -> None:
             albedo_factor=scene_colors.ZONE_KEEP_OUT,
         ),
         static=True,
+        recording=recording,
     )
 
 
