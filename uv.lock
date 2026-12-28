@@ -3304,7 +3304,7 @@ wheels = [
 
 [[package]]
 name = "rerun-sdk"
-version = "0.45.0"
+version = "0.47.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -3315,10 +3315,10 @@ dependencies = [
     { name = "typing-extensions" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/26/21008e3e481119631021e023b6ddbdfda74126a8a83ac2397f133b953463/rerun_sdk-0.45.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:703b76cb50d8a27c3fd07e01a3bb5a078211618c93505122f27e7493ca46b788", size = 164281842, upload-time = "2026-12-03T14:24:25.883Z" },
-    { url = "https://files.pythonhosted.org/packages/01/6f/048c28c700df406fdcd5a18cbf4cdccd54750266b76f72c03f8bb0d0fe01/rerun_sdk-0.45.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:d16888bdbb2de74d7da0cb9a149d30d8db6a5c5da30ddbdd0c68be57747b3a3a", size = 177894929, upload-time = "2026-12-03T14:24:34.972Z" },
-    { url = "https://files.pythonhosted.org/packages/14/32/0bc97394697614982bc2e05bda655f58c20a1b5292d792058bd59c9bc659/rerun_sdk-0.45.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:23b7aadb5e1a926fb5b5947f613a55a64b29bffb77bc7404b77e96905a62087e", size = 182619844, upload-time = "2026-12-03T14:24:42.266Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/3b/c84ef88fd585bbe61ddb6689256e28d30aaec6cd29318c8572c38c7a8a3d/rerun_sdk-0.45.0-cp311-abi3-win_amd64.whl", hash = "sha256:24f02de62cae30fcc8f57a1a4e510b28d691078ac3d9ae43c0f4ac649f7b55af", size = 159352954, upload-time = "2026-12-03T14:24:49.666Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/17/3aa33c65b856d9ffc2f022c2b0dddfa10ae4729f38f2d27134b4dd3faf58/rerun_sdk-0.47.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:f4e568e412106c032d3701430d9747caaa8fa02800387372421fd10831532548", size = 168354181, upload-time = "2026-12-16T15:29:57.753Z" },
+    { url = "https://files.pythonhosted.org/packages/78/0d/13ef4c23ba75faf3f6b41a7d8601b56e5bb914b1ab399901c7b2e536313a/rerun_sdk-0.47.0-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:69ab111e8dcd6c804f0bacd68516a1b8c629d995f4db363ba6d9d67d5d6e72f7", size = 182397507, upload-time = "2026-12-16T15:30:06.578Z" },
+    { url = "https://files.pythonhosted.org/packages/54/0d/94e97fddd9ae7ac399b7848d8d4a7c8f40fb945167174e8759340cc0daa4/rerun_sdk-0.47.0-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:8506c05b264e59944ce971686e3269884f16d3902834253578bb80897f96f26a", size = 186725705, upload-time = "2026-12-16T15:30:16.733Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/5e/17f438adeca10df2717fc65a985a418326926a4dbc0b55aba3fd268f0f7a/rerun_sdk-0.47.0-cp310-abi3-win_amd64.whl", hash = "sha256:61a0a67bbbb3850db5efcd4f5747bca01e4c245c70b9e7e7f3f690d418f10f36", size = 162632963, upload-time = "2026-12-16T15:30:26.302Z" },
 ]
 
 [[package]]
@@ -4046,8 +4046,8 @@ requires-dist = [
     { name = "requests", marker = "extra == 'novapolicy-gr00t'", specifier = ">=2.33.1" },
     { name = "requests", marker = "extra == 'novapolicy-leapp'", specifier = ">=2.33.1" },
     { name = "requests", marker = "extra == 'novapolicy-lerobot'", specifier = ">=2.33.1" },
-    { name = "rerun-sdk", marker = "extra == 'benchmark'", specifier = "==0.45.0" },
-    { name = "rerun-sdk", marker = "extra == 'nova-rerun-bridge'", specifier = "==0.45.0" },
+    { name = "rerun-sdk", marker = "extra == 'benchmark'", specifier = "==0.47.0" },
+    { name = "rerun-sdk", marker = "extra == 'nova-rerun-bridge'", specifier = "==0.47.0" },
     { name = "safetensors", marker = "extra == 'novapolicy-leapp'", specifier = ">=0.5.0" },
     { name = "scipy", specifier = ">=1.14.1,<2" },
     { name = "trimesh", marker = "extra == 'benchmark'", specifier = ">=4.5.3" },
